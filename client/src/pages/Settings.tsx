@@ -659,6 +659,11 @@ function CleaningTab() {
       </div>
       <div className="card">
         <h3>Profiles without posts ({data.empty_creators.length})</h3>
+        {!!data.mention_only_creators && (
+          <p className="hint">
+            {data.mention_only_creators} profile(s) made from @mentions are not listed: they own no posts by design and show the posts that mention them.
+          </p>
+        )}
         <div className="row wrap">
           {data.empty_creators.map((c: any) => (
             <Link key={c.id} className="btn secondary small" to={`/u/${c.handle}`}>

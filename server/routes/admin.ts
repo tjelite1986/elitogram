@@ -196,14 +196,23 @@ admin.get('/cleaning', requirePerm('cleaning'), (_req, res) => {
     )
     .all();
   const empty = db
-    .prepare('SELECT c.id, c.handle FROM creators c WHERE c.deleted = 0 AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.creator_id = c.id AND p.deleted = 0) ORDER BY c.handle LIMIT 200')
+    .prepare(
+      `SELECT c.id, c.handle FROM creators c WHERE c.deleted = 0 AND COALESCE(c.origin, '') != 'mention'
+       AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.creator_id = c.id AND p.deleted = 0) ORDER BY c.handle LIMIT 200`,
+    )
     .all();
+  // Profiles made for an @mention own no posts by design; their page lists the posts that mention them.
+  const mentionOnly = db
+    .prepare("SELECT COUNT(*) FROM creators c WHERE c.deleted = 0 AND c.origin = 'mention' AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.creator_id = c.id AND p.deleted = 0)")
+    .pluck()
+    .get();
   res.json({
     deleted: deleted.map((d) => ({ ...d, thumb: d.media_id ? `/m/${d.media_id}/t` : null })),
     deleted_total: db.prepare('SELECT COUNT(*) FROM posts WHERE deleted = 1').pluck().get(),
     missing,
     missing_total: db.prepare('SELECT COUNT(*) FROM media WHERE missing = 1').pluck().get(),
     empty_creators: empty,
+    mention_only_creators: mentionOnly,
   });
 });
 
