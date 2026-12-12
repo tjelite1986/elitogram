@@ -66,7 +66,8 @@ admin.get('/duplicates', requirePerm('duplicates'), (req, res) => {
   const status = ['open', 'ignored', 'resolved'].includes(String(req.query.status)) ? String(req.query.status) : 'open';
   const groups = db.prepare('SELECT id, status, created_at FROM dup_groups WHERE status = ? ORDER BY created_at DESC LIMIT 100').all(status) as any[];
   const members = db.prepare(
-    `SELECT dm.media_id, dm.distance, m.post_id, m.width, m.height, m.size, p.deleted, p.caption, p.created_at, c.handle
+    `SELECT dm.media_id, dm.distance, m.post_id, m.width, m.height, m.size, p.deleted, p.caption, p.created_at, c.handle,
+       (SELECT COUNT(*) FROM media x WHERE x.post_id = m.post_id) AS media_count
      FROM dup_members dm JOIN media m ON m.id = dm.media_id JOIN posts p ON p.id = m.post_id LEFT JOIN creators c ON c.id = p.creator_id
      WHERE dm.group_id = ? ORDER BY m.width * m.height DESC`,
   );
@@ -82,6 +83,76 @@ admin.post('/duplicates/:id', requirePerm('duplicates'), (req, res) => {
   if (!['open', 'ignored', 'resolved'].includes(status)) throw new HttpError(400, 'Invalid status');
   db.prepare('UPDATE dup_groups SET status = ?, decided_at = ?, decided_by = ? WHERE id = ?').run(status, now(), req.user!.id, id);
   res.json({ ok: true });
+});
+
+type DupMember = { media_id: number; post_id: number; area: number; size: number; created_at: number; deleted: number; media_count: number };
+
+function dupGroupMembers(groupId: number): DupMember[] {
+  return db
+    .prepare(
+      `SELECT dm.media_id, m.post_id, COALESCE(m.width, 0) * COALESCE(m.height, 0) AS area, COALESCE(m.size, 0) AS size, p.created_at, p.deleted,
+         (SELECT COUNT(*) FROM media x WHERE x.post_id = m.post_id) AS media_count
+       FROM dup_members dm JOIN media m ON m.id = dm.media_id JOIN posts p ON p.id = m.post_id WHERE dm.group_id = ?`,
+    )
+    .all(groupId) as DupMember[];
+}
+
+/** The member to keep: largest image, then largest file, then the oldest post. The client uses the same order. */
+function dupKeeper(live: DupMember[]): DupMember {
+  return [...live].sort((a, b) => b.area - a.area || b.size - a.size || a.created_at - b.created_at || a.post_id - b.post_id)[0];
+}
+
+/** Soft-deletes posts (restorable under Cleaning) and marks the group resolved, in one transaction. */
+function resolveDupGroup(groupId: number, postIds: number[], userId: number): number {
+  const del = db.prepare('UPDATE posts SET deleted = 1, deleted_at = ? WHERE id = ? AND deleted = 0');
+  const t = now();
+  let deleted = 0;
+  db.transaction(() => {
+    for (const id of postIds) deleted += del.run(t, id).changes;
+    db.prepare("UPDATE dup_groups SET status = 'resolved', decided_at = ?, decided_by = ? WHERE id = ?").run(t, userId, groupId);
+  })();
+  postIds.forEach(indexPost);
+  return deleted;
+}
+
+// Deletes the chosen posts of one group and resolves it.
+admin.post('/duplicates/:id/resolve', requirePerm('duplicates'), (req, res) => {
+  const id = intParam(req.params.id);
+  if (!db.prepare('SELECT 1 FROM dup_groups WHERE id = ?').get(id)) throw new HttpError(404, 'Group not found');
+  const ids = [...new Set((Array.isArray(req.body?.deletePostIds) ? req.body.deletePostIds : []).map(Number))] as number[];
+  const members = dupGroupMembers(id);
+  const inGroup = new Set(members.map((m) => m.post_id));
+  if (ids.some((p) => !Number.isInteger(p) || !inGroup.has(p))) throw new HttpError(400, 'A post is not part of this group');
+  res.json({ ok: true, deleted: resolveDupGroup(id, ids, req.user!.id) });
+});
+
+// Resolves every open group within a likeness: keeps the best member and deletes the other posts.
+// Groups where a post to delete holds more than one image are skipped, since deleting it would take the others too.
+admin.post('/duplicates-auto-clean', requirePerm('duplicates'), (req, res) => {
+  const maxDistance = Math.min(Math.max(Number(req.body?.maxDistance ?? 0) | 0, 0), 64);
+  const dryRun = req.body?.dryRun !== false;
+  const groups = db
+    .prepare(
+      `SELECT g.id FROM dup_groups g JOIN dup_members dm ON dm.group_id = g.id
+       WHERE g.status = 'open' GROUP BY g.id HAVING MAX(dm.distance) <= ? ORDER BY g.id`,
+    )
+    .pluck()
+    .all(maxDistance) as number[];
+  let resolved = 0;
+  let posts = 0;
+  let skipped = 0;
+  for (const gid of groups) {
+    const live = dupGroupMembers(gid).filter((m) => !m.deleted);
+    const keeper = live.length ? dupKeeper(live) : null;
+    const victims = [...new Set(live.filter((m) => m.post_id !== keeper?.post_id).map((m) => m.post_id))];
+    if (live.some((m) => victims.includes(m.post_id) && m.media_count > 1)) {
+      skipped++;
+      continue;
+    }
+    resolved++;
+    posts += dryRun ? victims.length : resolveDupGroup(gid, victims, req.user!.id);
+  }
+  res.json({ dryRun, maxDistance, groups: groups.length, resolved, posts, skipped });
 });
 
 // --- Cleaning -----------------------------------------------------------------

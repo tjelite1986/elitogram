@@ -334,23 +334,165 @@ function ImportTab() {
 
 // --- Duplicates ------------------------------------------------------------------
 
-function DuplicatesTab() {
-  const [status, setStatus] = useState('open');
-  const { data, error, reload } = useLoad<any>(`/api/admin/duplicates?status=${status}`, [status]);
+type DupMember = { media_id: number; post_id: number; width: number; height: number; size: number; deleted: boolean; caption: string; created_at: number; handle: string | null; media_count: number; thumb: string };
+
+/** Same order as the server's dupKeeper: largest image, then largest file, then the oldest post. */
+function dupKeeper(live: DupMember[]): DupMember | undefined {
+  const area = (m: DupMember) => (m.width || 0) * (m.height || 0);
+  return [...live].sort((a, b) => area(b) - area(a) || (b.size || 0) - (a.size || 0) || a.created_at - b.created_at || a.post_id - b.post_id)[0];
+}
+
+function defaultDeletion(members: DupMember[]): number[] {
+  const live = members.filter((m) => !m.deleted);
+  const keep = dupKeeper(live);
+  return [...new Set(live.filter((m) => m.post_id !== keep?.post_id).map((m) => m.post_id))];
+}
+
+const LIKENESS = [
+  { value: 0, label: 'Exact copies' },
+  { value: 2, label: 'Nearly identical' },
+  { value: 5, label: 'All lookalikes' },
+];
+
+function DupAutoClean({ onDone }: { onDone: () => void }) {
+  const [maxDistance, setMaxDistance] = useState(0);
+  const [preview, setPreview] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const confirm = useConfirm();
   const toast = useToast();
-  const decide = async (id: number, s: string) => {
+  useEffect(() => {
+    let live = true;
+    setPreview(null);
+    post('/api/admin/duplicates-auto-clean', { maxDistance, dryRun: true })
+      .then((r) => live && setPreview(r))
+      .catch((err) => toast({ text: errorText(err), error: true }));
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [maxDistance]);
+  const run = async () => {
+    const ok = await confirm({
+      title: `Delete ${preview.posts} post(s) in ${preview.resolved} group(s)?`,
+      body: 'Each group keeps its best image (largest, then oldest). The other posts are deleted and can be restored under Cleaning.',
+      confirmLabel: 'Delete duplicates',
+      danger: true,
+    });
+    if (!ok) return;
+    setBusy(true);
     try {
-      await post(`/api/admin/duplicates/${id}`, { status: s });
-      reload();
+      const r = await post('/api/admin/duplicates-auto-clean', { maxDistance, dryRun: false });
+      toast({ text: `${r.posts} posts deleted, ${r.resolved} groups resolved${r.skipped ? `, ${r.skipped} skipped` : ''}` });
+      onDone();
+      setPreview(await post('/api/admin/duplicates-auto-clean', { maxDistance, dryRun: true }));
+    } catch (err) {
+      toast({ text: errorText(err), error: true });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="card">
+      <h3>Auto-clean</h3>
+      <p className="muted">Keeps the best image in every open group and deletes the rest. Groups with multi-image posts are skipped; handle those below.</p>
+      <div className="row wrap">
+        {LIKENESS.map((l) => (
+          <button key={l.value} className={`btn small${maxDistance === l.value ? '' : ' secondary'}`} onClick={() => setMaxDistance(l.value)}>
+            {l.label}
+          </button>
+        ))}
+      </div>
+      <p className="hint">
+        {preview
+          ? `${preview.groups} group(s) match: ${preview.posts} post(s) would be deleted in ${preview.resolved} group(s)${preview.skipped ? `, ${preview.skipped} skipped` : ''}.`
+          : 'Counting...'}
+      </p>
+      <button className="btn danger small" disabled={busy || !preview?.resolved} onClick={run}>
+        {busy ? 'Deleting...' : `Delete ${preview?.posts ?? 0} duplicate(s)`}
+      </button>
+    </div>
+  );
+}
+
+function DupGroup({ group, editable, onChange }: { group: { id: number; members: DupMember[] }; editable: boolean; onChange: () => void }) {
+  const [selected, setSelected] = useState<number[]>(() => (editable ? defaultDeletion(group.members) : []));
+  const [busy, setBusy] = useState(false);
+  const toast = useToast();
+  const toggle = (postId: number) => setSelected((s) => (s.includes(postId) ? s.filter((x) => x !== postId) : [...s, postId]));
+  const decide = async (status: string) => {
+    try {
+      await post(`/api/admin/duplicates/${group.id}`, { status });
+      onChange();
     } catch (err) {
       toast({ text: errorText(err), error: true });
     }
   };
+  const resolve = async () => {
+    setBusy(true);
+    try {
+      const r = await post(`/api/admin/duplicates/${group.id}/resolve`, { deletePostIds: selected });
+      toast({ text: `${r.deleted} post(s) deleted` });
+      onChange();
+    } catch (err) {
+      toast({ text: errorText(err), error: true });
+      setBusy(false);
+    }
+  };
+  const multi = group.members.some((m) => selected.includes(m.post_id) && m.media_count > 1);
+  return (
+    <div className="card">
+      <div className="dup-grid">
+        {group.members.map((m) => {
+          const del = selected.includes(m.post_id);
+          const cls = m.deleted ? ' gone' : del ? ' del' : editable ? ' keep' : '';
+          return (
+            <div key={m.media_id} className={`dup-item${cls}`}>
+              <button type="button" className="dup-pick" disabled={!editable || m.deleted} onClick={() => toggle(m.post_id)} title={m.caption}>
+                <img src={m.thumb} alt="" />
+                {editable && !m.deleted && <span className="dup-tag">{del ? 'Delete' : 'Keep'}</span>}
+              </button>
+              <div className="hint">
+                <Link to={`/p/${m.post_id}`}>{m.handle || 'upload'}</Link> · {m.width}×{m.height}
+                {m.media_count > 1 ? ` · ${m.media_count} images` : ''}
+                {m.deleted ? ' · deleted' : ''}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      {multi && <p className="hint">A marked post holds more than one image; deleting it removes all of them.</p>}
+      <div className="row wrap" style={{ marginTop: 8 }}>
+        {editable && (
+          <button className="btn small danger" disabled={busy} onClick={resolve}>
+            {selected.length ? `Delete ${selected.length} & resolve` : 'Resolve (delete nothing)'}
+          </button>
+        )}
+        {editable && (
+          <button className="btn secondary small" onClick={() => decide('ignored')}>
+            Not duplicates
+          </button>
+        )}
+        {!editable && (
+          <button className="btn secondary small" onClick={() => decide('open')}>
+            Reopen
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function DuplicatesTab() {
+  const [status, setStatus] = useState('open');
+  const { data, error, reload } = useLoad<any>(`/api/admin/duplicates?status=${status}`, [status]);
   if (error) return <div className="card error">{error}</div>;
   return (
     <>
       <div className="card">
-        <p className="muted">The duplicate scan job reports images that look alike. Nothing is deleted automatically: open a post to delete it yourself, then mark the group resolved.</p>
+        <p className="muted">
+          The duplicate scan job groups images that look alike. Tap an image to switch between keep and delete, then resolve the group. Deleted posts can be
+          restored under Cleaning.
+        </p>
         <div className="row wrap">
           {['open', 'ignored', 'resolved'].map((s) => (
             <button key={s} className={`btn small${status === s ? '' : ' secondary'}`} onClick={() => setStatus(s)}>
@@ -359,39 +501,9 @@ function DuplicatesTab() {
           ))}
         </div>
       </div>
+      {status === 'open' && <DupAutoClean onDone={reload} />}
       {data?.items.length === 0 && <div className="empty">No {status} groups.</div>}
-      {data?.items.map((g: any) => (
-        <div key={g.id} className="card">
-          <div className="dup-grid">
-            {g.members.map((m: any) => (
-              <Link key={m.media_id} to={`/p/${m.post_id}`} title={m.caption}>
-                <img src={m.thumb} alt="" style={m.deleted ? { opacity: 0.35 } : undefined} />
-                <div className="hint">
-                  {m.handle || 'upload'} · {m.width}×{m.height}
-                  {m.deleted ? ' · deleted' : ''}
-                </div>
-              </Link>
-            ))}
-          </div>
-          <div className="row wrap" style={{ marginTop: 8 }}>
-            {status !== 'resolved' && (
-              <button className="btn small" onClick={() => decide(g.id, 'resolved')}>
-                Mark resolved
-              </button>
-            )}
-            {status !== 'ignored' && (
-              <button className="btn secondary small" onClick={() => decide(g.id, 'ignored')}>
-                Not duplicates (ignore)
-              </button>
-            )}
-            {status !== 'open' && (
-              <button className="btn secondary small" onClick={() => decide(g.id, 'open')}>
-                Reopen
-              </button>
-            )}
-          </div>
-        </div>
-      ))}
+      {data?.items.map((g: any) => <DupGroup key={`${status}-${g.id}`} group={g} editable={status === 'open'} onChange={reload} />)}
     </>
   );
 }
