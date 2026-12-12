@@ -8,6 +8,7 @@ import { purgePosts } from '../jobs/maintenance.js';
 import { deleteCookie, listCookies, saveCookieFile } from '../sync/cookies.js';
 import { downloaderVersions, syncInstagram, syncTikTok } from '../sync/sources.js';
 import { indexPost } from '../library.js';
+import { canEditPost } from './posts.js';
 import { config } from '../config.js';
 
 export const admin = Router();
@@ -85,12 +86,22 @@ admin.post('/duplicates/:id', requirePerm('duplicates'), (req, res) => {
   res.json({ ok: true });
 });
 
-type DupMember = { media_id: number; post_id: number; area: number; size: number; created_at: number; deleted: number; media_count: number };
+type DupMember = {
+  media_id: number;
+  post_id: number;
+  area: number;
+  size: number;
+  created_at: number;
+  deleted: number;
+  media_count: number;
+  uploader_id: number | null;
+  user_id: number | null;
+};
 
 function dupGroupMembers(groupId: number): DupMember[] {
   return db
     .prepare(
-      `SELECT dm.media_id, m.post_id, COALESCE(m.width, 0) * COALESCE(m.height, 0) AS area, COALESCE(m.size, 0) AS size, p.created_at, p.deleted,
+      `SELECT dm.media_id, m.post_id, COALESCE(m.width, 0) * COALESCE(m.height, 0) AS area, COALESCE(m.size, 0) AS size, p.created_at, p.deleted, p.uploader_id, p.user_id,
          (SELECT COUNT(*) FROM media x WHERE x.post_id = m.post_id) AS media_count
        FROM dup_members dm JOIN media m ON m.id = dm.media_id JOIN posts p ON p.id = m.post_id WHERE dm.group_id = ?`,
     )
@@ -123,13 +134,15 @@ admin.post('/duplicates/:id/resolve', requirePerm('duplicates'), (req, res) => {
   const members = dupGroupMembers(id);
   const inGroup = new Set(members.map((m) => m.post_id));
   if (ids.some((p) => !Number.isInteger(p) || !inGroup.has(p))) throw new HttpError(400, 'A post is not part of this group');
+  // Same rule as DELETE /posts/:id: the duplicates permission alone does not allow deleting other people's posts.
+  if (members.some((m) => ids.includes(m.post_id) && !canEditPost(req.user!, m))) throw new HttpError(403, 'Forbidden');
   res.json({ ok: true, deleted: resolveDupGroup(id, ids, req.user!.id) });
 });
 
 // Resolves every open group within a likeness: keeps the best member and deletes the other posts.
 // Groups where a post to delete holds more than one image are skipped, since deleting it would take the others too.
 admin.post('/duplicates-auto-clean', requirePerm('duplicates'), (req, res) => {
-  const maxDistance = Math.min(Math.max(Number(req.body?.maxDistance ?? 0) | 0, 0), 64);
+  const maxDistance = Math.min(Math.max(Number(req.body?.maxDistance ?? 0) | 0, 0), 5);
   const dryRun = req.body?.dryRun !== false;
   const groups = db
     .prepare(
@@ -145,7 +158,8 @@ admin.post('/duplicates-auto-clean', requirePerm('duplicates'), (req, res) => {
     const live = dupGroupMembers(gid).filter((m) => !m.deleted);
     const keeper = live.length ? dupKeeper(live) : null;
     const victims = [...new Set(live.filter((m) => m.post_id !== keeper?.post_id).map((m) => m.post_id))];
-    if (live.some((m) => victims.includes(m.post_id) && m.media_count > 1)) {
+    // Skip multi-image posts (deleting one takes its other images too) and posts this user may not delete.
+    if (live.some((m) => victims.includes(m.post_id) && (m.media_count > 1 || !canEditPost(req.user!, m)))) {
       skipped++;
       continue;
     }
