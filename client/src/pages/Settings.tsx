@@ -513,6 +513,8 @@ function DuplicatesTab() {
 function CleaningTab() {
   const { data, error, reload } = useLoad<any>('/api/admin/cleaning');
   const [selected, setSelected] = useState<number[]>([]);
+  const [purging, setPurging] = useState(false);
+  const [progress, setProgress] = useState('');
   const toast = useToast();
   const confirm = useConfirm();
   if (error) return <div className="card error">{error}</div>;
@@ -544,6 +546,35 @@ function CleaningTab() {
       toast({ text: errorText(err), error: true });
     }
   };
+  const purgeAll = async () => {
+    const ok = await confirm({
+      title: `Permanently remove all ${data.deleted_total} deleted post(s)?`,
+      body: 'Every deleted post is removed and its files deleted, unless another row still uses a file. This cannot be undone. A source that delivers the same post again can bring it back as new.',
+      confirmLabel: 'Remove all permanently',
+      danger: true,
+    });
+    if (!ok) return;
+    setPurging(true);
+    let total = { posts: 0, files: 0, kept: 0 };
+    try {
+      for (;;) {
+        const r = await post('/api/admin/cleaning/purge', { all: true, confirm: 'PURGE' });
+        total = { posts: total.posts + r.posts, files: total.files + r.files, kept: total.kept + r.kept };
+        setProgress(`${total.posts} removed, ${r.remaining} left`);
+        if (!r.remaining || !r.posts) break;
+      }
+      toast({ text: `${total.posts} posts removed, ${total.files} files deleted, ${total.kept} files kept (still in use)` });
+    } catch (err) {
+      toast({ text: errorText(err), error: true });
+    } finally {
+      setPurging(false);
+      setProgress('');
+      setSelected([]);
+      reload();
+    }
+  };
+  const shownIds = data.deleted.map((d: any) => d.id as number);
+  const allShown = shownIds.length > 0 && shownIds.every((id: number) => selected.includes(id));
   return (
     <>
       <div className="card">
@@ -553,10 +584,19 @@ function CleaningTab() {
           <button className="btn small" disabled={!selected.length} onClick={() => restore(selected)}>
             Restore selected
           </button>
-          <button className="btn danger small" disabled={!selected.length} onClick={purge}>
-            Remove permanently
+          <button className="btn danger small" disabled={!selected.length || purging} onClick={purge}>
+            Remove selected permanently
+          </button>
+          <button className="btn danger small" disabled={!data.deleted_total || purging} onClick={purgeAll}>
+            {purging ? progress || 'Removing...' : `Remove all ${data.deleted_total} permanently`}
           </button>
         </div>
+        {shownIds.length > 0 && (
+          <label className="row" style={{ gap: 6, margin: '4px 0' }}>
+            <input type="checkbox" checked={allShown} onChange={(e) => setSelected(e.target.checked ? shownIds : [])} />
+            Select all shown ({shownIds.length})
+          </label>
+        )}
         <div className="table-wrap">
           <table className="table">
             <tbody>

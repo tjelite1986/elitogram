@@ -211,9 +211,15 @@ admin.post(
   '/cleaning/purge',
   requirePerm('cleaning'),
   ah(async (req, res) => {
-    const ids = (Array.isArray(req.body?.ids) ? req.body.ids : []).map(Number).filter(Number.isInteger) as number[];
     if (req.body?.confirm !== 'PURGE') throw new HttpError(400, 'Purging needs confirm = "PURGE"');
-    res.json(await purgePosts(ids));
+    // all: purges every deleted post, a batch at a time; the caller repeats while remaining > 0.
+    const ids = (
+      req.body?.all === true
+        ? db.prepare('SELECT id FROM posts WHERE deleted = 1 ORDER BY id LIMIT 300').pluck().all()
+        : (Array.isArray(req.body?.ids) ? req.body.ids : []).map(Number).filter(Number.isInteger)
+    ) as number[];
+    const r = await purgePosts(ids);
+    res.json({ ...r, remaining: db.prepare('SELECT COUNT(*) FROM posts WHERE deleted = 1').pluck().get() });
   }),
 );
 
