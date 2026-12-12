@@ -485,6 +485,23 @@ function DupGroup({ group, editable, onChange }: { group: { id: number; members:
 function DuplicatesTab() {
   const [status, setStatus] = useState('open');
   const { data, error, reload } = useLoad<any>(`/api/admin/duplicates?status=${status}`, [status]);
+  const confirm = useConfirm();
+  const toast = useToast();
+  const reopenAll = async () => {
+    const ok = await confirm({
+      title: `Reopen all ${data?.counts?.[status] ?? 0} ${status} group(s)?`,
+      body: 'They move back to open. Posts that were deleted stay deleted; restore them under Cleaning.',
+      confirmLabel: 'Reopen all',
+    });
+    if (!ok) return;
+    try {
+      const r = await post('/api/admin/duplicates-reopen-all', { from: status });
+      toast({ text: `${r.reopened} group(s) reopened` });
+      reload();
+    } catch (err) {
+      toast({ text: errorText(err), error: true });
+    }
+  };
   if (error) return <div className="card error">{error}</div>;
   return (
     <>
@@ -499,6 +516,11 @@ function DuplicatesTab() {
               {s} ({data?.counts?.[s] ?? 0})
             </button>
           ))}
+          {status !== 'open' && !!data?.counts?.[status] && (
+            <button className="btn secondary small" onClick={reopenAll}>
+              Reopen all {status}
+            </button>
+          )}
         </div>
       </div>
       {status === 'open' && <DupAutoClean onDone={reload} />}

@@ -86,6 +86,14 @@ admin.post('/duplicates/:id', requirePerm('duplicates'), (req, res) => {
   res.json({ ok: true });
 });
 
+// Moves every resolved or ignored group back to open. Posts deleted earlier stay deleted.
+admin.post('/duplicates-reopen-all', requirePerm('duplicates'), (req, res) => {
+  const from = String(req.body?.from);
+  if (!['resolved', 'ignored'].includes(from)) throw new HttpError(400, 'Invalid status');
+  const r = db.prepare("UPDATE dup_groups SET status = 'open', decided_at = ?, decided_by = ? WHERE status = ?").run(now(), req.user!.id, from);
+  res.json({ reopened: r.changes });
+});
+
 type DupMember = {
   media_id: number;
   post_id: number;
