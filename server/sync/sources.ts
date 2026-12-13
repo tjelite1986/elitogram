@@ -37,7 +37,11 @@ function record(creatorId: number, msg: string): void {
   db.prepare('UPDATE creators SET last_sync_at = ?, last_sync_result = ? WHERE id = ?').run(now(), msg.slice(0, 1000), creatorId);
 }
 
-const exists = db.prepare('SELECT 1 FROM posts WHERE source_key = ?');
+// A source key purged through dedupe delete-post counts as existing, so a
+// sync never recreates a post Grabbit removed as a duplicate.
+const exists = db.prepare(
+  "SELECT 1 FROM posts WHERE source_key = ? UNION SELECT 1 FROM dedupe_deletes WHERE source_key = ? AND state = 'purged'",
+);
 
 /**
  * Turns downloaded files plus their JSON sidecars into posts filed under the
@@ -71,7 +75,7 @@ async function ingest(
   // Oldest first, so post ids follow the remote order.
   const ordered = [...groups.entries()].sort((a, b) => (a[1].createdAt ?? 0) - (b[1].createdAt ?? 0));
   for (const [key, g] of ordered) {
-    if (exists.get(key)) {
+    if (exists.get(key, key)) {
       skipped++;
       continue;
     }
@@ -192,7 +196,7 @@ export async function syncTikTok(creator: Creator, ctx: JobContext): Promise<Syn
   try {
     ctx.log(`${creator.handle}: listing tiktok.com/@${remote}`);
     const list = await listTikTok(remote, Math.max(30, config.tiktokMaxPostsPerRun * 3));
-    const fresh = list.items.filter((it) => !exists.get(`tt:${it.id}`));
+    const fresh = list.items.filter((it) => !exists.get(`tt:${it.id}`, `tt:${it.id}`));
     const todo = fresh.slice(0, config.tiktokMaxPostsPerRun);
     const byId = new Map(todo.map((it) => [it.id, it]));
     const failed: string[] = [];

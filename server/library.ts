@@ -318,6 +318,10 @@ async function prepare(files: IncomingFile[], skipKnown: boolean): Promise<{ ok:
   const ok: Prepared[] = [];
   const rejected: { name: string; reason: string }[] = [];
   const known = db.prepare('SELECT 1 FROM media WHERE sha256 = ? LIMIT 1');
+  // Bytes purged through dedupe delete-post count as known to the automatic
+  // paths (skipKnown), so import/sync never recreate a purged duplicate. A
+  // manual upload (skipKnown off) may still bring the same bytes back.
+  const purged = db.prepare("SELECT 1 FROM dedupe_deletes WHERE sha256 = ? AND state = 'purged' LIMIT 1");
   const seen = new Set<string>();
   for (const file of files) {
     const st = await fsp.stat(file.abs).catch(() => null);
@@ -331,7 +335,7 @@ async function prepare(files: IncomingFile[], skipKnown: boolean): Promise<{ ok:
       continue;
     }
     const sha = await sha256File(file.abs);
-    if (seen.has(sha) || (skipKnown && known.get(sha))) {
+    if (seen.has(sha) || (skipKnown && (known.get(sha) || purged.get(sha)))) {
       rejected.push({ name: file.name, reason: 'already in the library' });
       continue;
     }
@@ -374,6 +378,12 @@ export interface CreatePostResult {
  * Files that fail validation stay where they are.
  */
 export async function createPost(input: CreatePostInput): Promise<CreatePostResult> {
+  // A source key purged through dedupe delete-post stays purged: sync and
+  // import redeliveries of it are already known, never a new post. (The
+  // bytes may differ on a redelivery, so the sha check alone is not enough.)
+  if (input.sourceKey && db.prepare("SELECT 1 FROM dedupe_deletes WHERE source_key = ? AND state = 'purged' LIMIT 1").get(input.sourceKey)) {
+    return { postId: null, added: 0, rejected: input.files.map((f) => ({ name: f.name, reason: 'already in the library' })) };
+  }
   const { ok, rejected } = await prepare(input.files, input.skipKnown ?? false);
   if (ok.length === 0) return { postId: null, added: 0, rejected };
   const dirRel = authorDir(input.author);

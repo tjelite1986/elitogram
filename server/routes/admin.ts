@@ -8,6 +8,7 @@ import { purgePosts } from '../jobs/maintenance.js';
 import { deleteCookie, listCookies, saveCookieFile } from '../sync/cookies.js';
 import { downloaderVersions, syncInstagram, syncTikTok } from '../sync/sources.js';
 import { indexPost } from '../library.js';
+import { canEditPost } from './posts.js';
 import { config } from '../config.js';
 
 export const admin = Router();
@@ -66,7 +67,8 @@ admin.get('/duplicates', requirePerm('duplicates'), (req, res) => {
   const status = ['open', 'ignored', 'resolved'].includes(String(req.query.status)) ? String(req.query.status) : 'open';
   const groups = db.prepare('SELECT id, status, created_at FROM dup_groups WHERE status = ? ORDER BY created_at DESC LIMIT 100').all(status) as any[];
   const members = db.prepare(
-    `SELECT dm.media_id, dm.distance, m.post_id, m.width, m.height, m.size, p.deleted, p.caption, p.created_at, c.handle
+    `SELECT dm.media_id, dm.distance, m.post_id, m.width, m.height, m.size, p.deleted, p.caption, p.created_at, c.handle,
+       (SELECT COUNT(*) FROM media x WHERE x.post_id = m.post_id) AS media_count
      FROM dup_members dm JOIN media m ON m.id = dm.media_id JOIN posts p ON p.id = m.post_id LEFT JOIN creators c ON c.id = p.creator_id
      WHERE dm.group_id = ? ORDER BY m.width * m.height DESC`,
   );
@@ -82,6 +84,97 @@ admin.post('/duplicates/:id', requirePerm('duplicates'), (req, res) => {
   if (!['open', 'ignored', 'resolved'].includes(status)) throw new HttpError(400, 'Invalid status');
   db.prepare('UPDATE dup_groups SET status = ?, decided_at = ?, decided_by = ? WHERE id = ?').run(status, now(), req.user!.id, id);
   res.json({ ok: true });
+});
+
+// Moves every resolved or ignored group back to open. Posts deleted earlier stay deleted.
+admin.post('/duplicates-reopen-all', requirePerm('duplicates'), (req, res) => {
+  const from = String(req.body?.from);
+  if (!['resolved', 'ignored'].includes(from)) throw new HttpError(400, 'Invalid status');
+  const r = db.prepare("UPDATE dup_groups SET status = 'open', decided_at = ?, decided_by = ? WHERE status = ?").run(now(), req.user!.id, from);
+  res.json({ reopened: r.changes });
+});
+
+type DupMember = {
+  media_id: number;
+  post_id: number;
+  area: number;
+  size: number;
+  created_at: number;
+  deleted: number;
+  media_count: number;
+  uploader_id: number | null;
+  user_id: number | null;
+};
+
+function dupGroupMembers(groupId: number): DupMember[] {
+  return db
+    .prepare(
+      `SELECT dm.media_id, m.post_id, COALESCE(m.width, 0) * COALESCE(m.height, 0) AS area, COALESCE(m.size, 0) AS size, p.created_at, p.deleted, p.uploader_id, p.user_id,
+         (SELECT COUNT(*) FROM media x WHERE x.post_id = m.post_id) AS media_count
+       FROM dup_members dm JOIN media m ON m.id = dm.media_id JOIN posts p ON p.id = m.post_id WHERE dm.group_id = ?`,
+    )
+    .all(groupId) as DupMember[];
+}
+
+/** The member to keep: largest image, then largest file, then the oldest post. The client uses the same order. */
+function dupKeeper(live: DupMember[]): DupMember {
+  return [...live].sort((a, b) => b.area - a.area || b.size - a.size || a.created_at - b.created_at || a.post_id - b.post_id)[0];
+}
+
+/** Soft-deletes posts (restorable under Cleaning) and marks the group resolved, in one transaction. */
+function resolveDupGroup(groupId: number, postIds: number[], userId: number): number {
+  const del = db.prepare('UPDATE posts SET deleted = 1, deleted_at = ? WHERE id = ? AND deleted = 0');
+  const t = now();
+  let deleted = 0;
+  db.transaction(() => {
+    for (const id of postIds) deleted += del.run(t, id).changes;
+    db.prepare("UPDATE dup_groups SET status = 'resolved', decided_at = ?, decided_by = ? WHERE id = ?").run(t, userId, groupId);
+  })();
+  postIds.forEach(indexPost);
+  return deleted;
+}
+
+// Deletes the chosen posts of one group and resolves it.
+admin.post('/duplicates/:id/resolve', requirePerm('duplicates'), (req, res) => {
+  const id = intParam(req.params.id);
+  if (!db.prepare('SELECT 1 FROM dup_groups WHERE id = ?').get(id)) throw new HttpError(404, 'Group not found');
+  const ids = [...new Set((Array.isArray(req.body?.deletePostIds) ? req.body.deletePostIds : []).map(Number))] as number[];
+  const members = dupGroupMembers(id);
+  const inGroup = new Set(members.map((m) => m.post_id));
+  if (ids.some((p) => !Number.isInteger(p) || !inGroup.has(p))) throw new HttpError(400, 'A post is not part of this group');
+  // Same rule as DELETE /posts/:id: the duplicates permission alone does not allow deleting other people's posts.
+  if (members.some((m) => ids.includes(m.post_id) && !canEditPost(req.user!, m))) throw new HttpError(403, 'Forbidden');
+  res.json({ ok: true, deleted: resolveDupGroup(id, ids, req.user!.id) });
+});
+
+// Resolves every open group within a likeness: keeps the best member and deletes the other posts.
+// Groups where a post to delete holds more than one image are skipped, since deleting it would take the others too.
+admin.post('/duplicates-auto-clean', requirePerm('duplicates'), (req, res) => {
+  const maxDistance = Math.min(Math.max(Number(req.body?.maxDistance ?? 0) | 0, 0), 5);
+  const dryRun = req.body?.dryRun !== false;
+  const groups = db
+    .prepare(
+      `SELECT g.id FROM dup_groups g JOIN dup_members dm ON dm.group_id = g.id
+       WHERE g.status = 'open' GROUP BY g.id HAVING MAX(dm.distance) <= ? ORDER BY g.id`,
+    )
+    .pluck()
+    .all(maxDistance) as number[];
+  let resolved = 0;
+  let posts = 0;
+  let skipped = 0;
+  for (const gid of groups) {
+    const live = dupGroupMembers(gid).filter((m) => !m.deleted);
+    const keeper = live.length ? dupKeeper(live) : null;
+    const victims = [...new Set(live.filter((m) => m.post_id !== keeper?.post_id).map((m) => m.post_id))];
+    // Skip multi-image posts (deleting one takes its other images too) and posts this user may not delete.
+    if (live.some((m) => victims.includes(m.post_id) && (m.media_count > 1 || !canEditPost(req.user!, m)))) {
+      skipped++;
+      continue;
+    }
+    resolved++;
+    posts += dryRun ? victims.length : resolveDupGroup(gid, victims, req.user!.id);
+  }
+  res.json({ dryRun, maxDistance, groups: groups.length, resolved, posts, skipped });
 });
 
 // --- Cleaning -----------------------------------------------------------------
@@ -103,14 +196,23 @@ admin.get('/cleaning', requirePerm('cleaning'), (_req, res) => {
     )
     .all();
   const empty = db
-    .prepare('SELECT c.id, c.handle FROM creators c WHERE c.deleted = 0 AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.creator_id = c.id AND p.deleted = 0) ORDER BY c.handle LIMIT 200')
+    .prepare(
+      `SELECT c.id, c.handle FROM creators c WHERE c.deleted = 0 AND COALESCE(c.origin, '') != 'mention'
+       AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.creator_id = c.id AND p.deleted = 0) ORDER BY c.handle LIMIT 200`,
+    )
     .all();
+  // Profiles made for an @mention own no posts by design; their page lists the posts that mention them.
+  const mentionOnly = db
+    .prepare("SELECT COUNT(*) FROM creators c WHERE c.deleted = 0 AND c.origin = 'mention' AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.creator_id = c.id AND p.deleted = 0)")
+    .pluck()
+    .get();
   res.json({
     deleted: deleted.map((d) => ({ ...d, thumb: d.media_id ? `/m/${d.media_id}/t` : null })),
     deleted_total: db.prepare('SELECT COUNT(*) FROM posts WHERE deleted = 1').pluck().get(),
     missing,
     missing_total: db.prepare('SELECT COUNT(*) FROM media WHERE missing = 1').pluck().get(),
     empty_creators: empty,
+    mention_only_creators: mentionOnly,
   });
 });
 
@@ -126,9 +228,15 @@ admin.post(
   '/cleaning/purge',
   requirePerm('cleaning'),
   ah(async (req, res) => {
-    const ids = (Array.isArray(req.body?.ids) ? req.body.ids : []).map(Number).filter(Number.isInteger) as number[];
     if (req.body?.confirm !== 'PURGE') throw new HttpError(400, 'Purging needs confirm = "PURGE"');
-    res.json(await purgePosts(ids));
+    // all: purges every deleted post, a batch at a time; the caller repeats while remaining > 0.
+    const ids = (
+      req.body?.all === true
+        ? db.prepare('SELECT id FROM posts WHERE deleted = 1 ORDER BY id LIMIT 300').pluck().all()
+        : (Array.isArray(req.body?.ids) ? req.body.ids : []).map(Number).filter(Number.isInteger)
+    ) as number[];
+    const r = await purgePosts(ids);
+    res.json({ ...r, remaining: db.prepare('SELECT COUNT(*) FROM posts WHERE deleted = 1').pluck().get() });
   }),
 );
 

@@ -376,6 +376,13 @@ html.snap-posts .page.feed > :first-child, html.snap-posts .page.feed .post-card
 pre.log { background: var(--bg-2); border-radius: 8px; padding: 8px; font-size: 11px; max-height: 200px; overflow: auto; white-space: pre-wrap; }
 .dup-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 8px; }
 .dup-grid img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 6px; }
+.dup-pick { position: relative; display: block; width: 100%; padding: 0; border: 3px solid transparent; border-radius: 9px; background: none; cursor: pointer; }
+.dup-pick:disabled { cursor: default; }
+.dup-item.keep .dup-pick { border-color: #2e9d5b; }
+.dup-item.del .dup-pick { border-color: var(--danger); }
+.dup-item.del img, .dup-item.gone img { opacity: .4; }
+.dup-tag { position: absolute; left: 4px; top: 4px; padding: 1px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; color: #fff; background: #2e9d5b; }
+.dup-item.del .dup-tag { background: var(--danger); }
 
 /* ---------- Create ---------- */
 .previews { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; }

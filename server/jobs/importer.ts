@@ -302,6 +302,16 @@ export async function runImport(ctx: JobContext): Promise<string> {
       }
     }
     const existing = sourceKey ? (knownKey.get(sourceKey) as any) : undefined;
+    // A post held by dedupe delete-post, or purged through it, is not
+    // recreated or topped up by a redelivery: the delivery is already known.
+    const dedupeHeld =
+      (existing && db.prepare("SELECT 1 FROM dedupe_deletes WHERE post_id = ? AND state = 'held' LIMIT 1").get(existing.id)) ||
+      (sourceKey && db.prepare("SELECT 1 FROM dedupe_deletes WHERE source_key = ? AND state = 'purged' LIMIT 1").get(sourceKey));
+    if (dedupeHeld) {
+      known++;
+      for (const { f } of g.files) await setAside(f.abs, DONE_DIR);
+      continue;
+    }
     // 18+ only ever tightens, and it applies to the keyed post whatever happens
     // to the delivery's files below: the post may have been reassigned to another
     // creator since, and that must not discard the correction.
@@ -383,9 +393,14 @@ export async function runImport(ctx: JobContext): Promise<string> {
     const extra = g.files.map((x) => x.meta.extra).find(Boolean) ?? null;
     const result = await createPost({ author: { creatorId: g.creatorId }, caption, createdAt: created, sourceUrl, sourceKey, adult, audience, meta: extra, files: incoming, skipKnown: true });
     for (const r of result.rejected) {
+      const x = g.files.find(({ f }) => path.basename(f.rel) === r.name);
+      if (r.reason === 'already in the library') {
+        // Known bytes, including a dedupe-purged tombstone: done, not rejected.
+        if (x) await setAside(x.f.abs, DONE_DIR);
+        continue;
+      }
       rejected++;
       ctx.log(`Rejected ${r.name}: ${r.reason}`);
-      const x = g.files.find(({ f }) => path.basename(f.rel) === r.name);
       if (x) await setAside(x.f.abs, REJECTED_DIR);
     }
     if (result.postId) {

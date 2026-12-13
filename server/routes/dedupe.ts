@@ -1,10 +1,13 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import express, { Router, type NextFunction, type Request, type Response } from 'express';
-import { db } from '../db/index.js';
+import { db, now } from '../db/index.js';
 import { effectiveAudience } from '../audience.js';
 import { ah } from '../http.js';
-import { APP_DIRS, mediaAbs, mediaIdentity } from '../media/files.js';
+import { indexPost, linkMentionsSafely } from '../library.js';
+import { isReferenced, purgePosts } from '../jobs/maintenance.js';
+import { APP_DIRS, mediaAbs, mediaIdentity, sha256File } from '../media/files.js';
 import { cacheClean, cacheRebuild, cacheStatus, parseCursor, type Cancel } from '../media/cache.js';
 
 /**
@@ -15,6 +18,9 @@ import { cacheClean, cacheRebuild, cacheStatus, parseCursor, type Cancel } from 
  * which only this app may change.
  *
  *   POST /api/dedupe/v1/lookup        { paths: [mediaRel] } -> which posts, creators or stories use each file
+ *   POST /api/dedupe/v1/delete-post   { path, sha256, op? } -> { id, uid, bytes, postId, ... }
+ *   POST /api/dedupe/v1/restore       { id, uid? }          -> undo a delete-post
+ *   POST /api/dedupe/v1/purge         { id, uid? }          -> permanently remove a held delete-post
  *   GET  /api/dedupe/v1/cache                               -> thumbnail cache counts
  *   POST /api/dedupe/v1/cache/clean   { dryRun }            -> removes unused thumbnails
  *   POST /api/dedupe/v1/cache/rebuild { dryRun, retryFailed, cursor } -> makes missing thumbnails, a batch at a time
@@ -51,8 +57,34 @@ import { cacheClean, cacheRebuild, cacheStatus, parseCursor, type Cancel } from 
  * { dryRun, missing, skipped, limit, cursor, discoveryIncomplete } and
  * changes nothing; it covers what fits in the time budget, like a rebuild.
  *
- * There is no link/restore/purge here: posts never share a media file in this
- * app, and a duplicate post is removed in Elitogram's own UI.
+ * delete-post is how a duplicate post is removed from Grabbit: this app
+ * verifies the file's bytes against sha256, soft-deletes the single-media
+ * post that uses it (the same deleted flag the UI sets; the file stays) and
+ * records a held entry in dedupe_deletes. The answer's id (and uid) name
+ * that entry, not the post; postId is the post, or null for an orphan file
+ * no post, creator or story uses, which is held the same way. A post that
+ * was already soft-deleted is adopted as it is. Multi-media posts, creator
+ * pictures/banners, stories and thumbnails are refused with 409 { error,
+ * fix }: only a whole single-media post (or an orphan) can be held, so a
+ * purge can never take media the caller did not name. op is an idempotency
+ * key: the same op with the same path and sha256 answers the same held
+ * entry instead of deleting twice (after a restore it holds the post
+ * again under the same id); the same op for anything else is refused.
+ *
+ * restore undoes a held entry (the post is un-deleted, as in the UI; an
+ * orphan's file was never touched). purge permanently removes a held
+ * entry's post, media row and file through the same purgePosts the
+ * cleaning page uses, so a file another table still references is kept
+ * and reported, and thumbnails are left for cache/clean, exactly as a UI
+ * purge leaves them. Only held entries can be purged: a restored entry,
+ * or a post someone restored in the UI meanwhile, is refused with 409.
+ * Purging twice answers the same purged entry. The held row stays behind
+ * as a tombstone (path, sha256, source_key): sync and import check it, so
+ * a purged post is not recreated by a redelivery or the next sync. A
+ * manual upload of the same bytes is still allowed; only the automatic
+ * paths treat the tombstone as already known.
+ *
+ * There is no link here: posts never share a media file in this app.
  *
  * Machine to machine only: X-Grabbit-Dedupe-Token must match the secret in
  * GRABBIT_DEDUPE_TOKEN_FILE (the only source), at least 32 characters.
@@ -231,6 +263,326 @@ dedupe.post('/lookup', (req, res) => {
   }
   res.json({ items });
 });
+
+
+// --- delete-post / restore / purge ------------------------------------------
+//
+// A held entry (dedupe_deletes) is the only thing restore and purge accept,
+// so Grabbit can only ever undo or finish a delete it started here, never
+// purge a post someone deleted in the UI for another reason. The row has no
+// foreign key to posts on purpose: after a purge it is the tombstone that
+// stops sync/import recreating the post (see library.ts, importer.ts and
+// sync/sources.ts).
+
+interface Held {
+  id: number;
+  uid: string;
+  op: string | null;
+  post_id: number | null;
+  media_id: number | null;
+  path: string;
+  sha256: string;
+  bytes: number;
+  source_key: string | null;
+  was_deleted: number;
+  state: 'held' | 'restored' | 'purged';
+  created_at: number;
+  updated_at: number;
+}
+
+function fail(res: Response, status: number, error: string, fix?: string): void {
+  res.status(status).json(fix ? { error, fix } : { error });
+}
+
+function heldOut(h: Held, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    ok: true,
+    id: h.id,
+    uid: h.uid,
+    bytes: h.bytes,
+    postId: h.post_id,
+    path: h.path,
+    sha256: h.sha256,
+    state: h.state,
+    orphan: h.post_id === null,
+    alreadyDeleted: !!h.was_deleted,
+    ...extra,
+  };
+}
+
+const heldById = (id: number) => db.prepare('SELECT * FROM dedupe_deletes WHERE id = ?').get(id) as Held | undefined;
+const heldByUid = (uid: string) => db.prepare('SELECT * FROM dedupe_deletes WHERE uid = ?').get(uid) as Held | undefined;
+const heldByOp = (op: string) => db.prepare('SELECT * FROM dedupe_deletes WHERE op = ?').get(op) as Held | undefined;
+
+/** The entry restore/purge named: id, uid, or both (which must agree). */
+function namedHeld(req: Request, res: Response): Held | null {
+  const { id, uid } = req.body ?? {};
+  const hasId = id !== undefined && id !== null;
+  const hasUid = uid !== undefined && uid !== null;
+  if (!hasId && !hasUid) {
+    fail(res, 400, 'id or uid is required', 'Send the id (and uid) delete-post answered');
+    return null;
+  }
+  if (hasId && (!Number.isInteger(id) || id <= 0)) {
+    fail(res, 400, 'id must be a positive integer');
+    return null;
+  }
+  if (hasUid && (typeof uid !== 'string' || !uid || uid.length > 128)) {
+    fail(res, 400, 'uid must be a string');
+    return null;
+  }
+  const h = hasId ? heldById(id) : heldByUid(uid);
+  if (!h || (hasId && hasUid && h.uid !== uid)) {
+    fail(res, 404, 'No such dedupe delete', 'Use the id and uid delete-post answered; an entry purged before this app recorded them cannot be restored');
+    return null;
+  }
+  return h;
+}
+
+function validMediaRel(p: unknown): p is string {
+  return (
+    typeof p === 'string' &&
+    !!p &&
+    p.length <= 1024 &&
+    !p.includes('\0') &&
+    !p.startsWith('/') &&
+    !p.endsWith('/') &&
+    p.split('/').every((seg) => seg !== '' && seg !== '.' && seg !== '..')
+  );
+}
+
+dedupe.post(
+  '/delete-post',
+  ah(async (req, res) => {
+    const { path: rel, sha256, op } = req.body ?? {};
+    if (!validMediaRel(rel)) {
+      fail(res, 400, 'Not a media path', 'Send the media-relative path lookup was given');
+      return;
+    }
+    if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(sha256)) {
+      fail(res, 400, 'sha256 must be 64 hex characters');
+      return;
+    }
+    const sha = sha256.toLowerCase();
+    if (op !== undefined && op !== null && (typeof op !== 'string' || !op || op.length > 200)) {
+      fail(res, 400, 'op must be a string of at most 200 characters');
+      return;
+    }
+    let abs: string;
+    try {
+      abs = mediaAbs(rel);
+    } catch {
+      fail(res, 400, 'Not a media path');
+      return;
+    }
+    // Idempotent replay: the same op for the same file answers the entry it
+    // already made, even when the file is gone by now (purged). A restored
+    // entry falls through and holds the post again under the same id.
+    const replay = op ? heldByOp(op) : undefined;
+    if (replay) {
+      if (replay.path !== rel || replay.sha256 !== sha) {
+        fail(res, 409, 'op was already used for another file', 'Use a new op for a new delete');
+        return;
+      }
+      if (replay.state !== 'restored') {
+        res.json(heldOut(replay));
+        return;
+      }
+    }
+    const top = rel.split('/')[0];
+    if (top === APP_DIRS.thumbs) {
+      fail(res, 409, 'That is a thumbnail, not a post', 'Remove unused thumbnails with cache/clean');
+      return;
+    }
+    if (top === APP_DIRS.tmp) {
+      fail(res, 409, 'That is a temporary file, not a post', 'Temporary files are cleaned up by the app itself');
+      return;
+    }
+    let st: fs.Stats;
+    try {
+      st = fs.lstatSync(abs);
+    } catch {
+      fail(res, 409, 'The file is not there', 'Re-run lookup; if the post is still listed, delete it in Elitogram');
+      return;
+    }
+    if (st.isSymbolicLink() || !st.isFile()) {
+      fail(res, 409, 'That path is not a regular file', 'Delete it in Elitogram or on disk, not through dedupe');
+      return;
+    }
+    if ((await sha256File(abs).catch(() => null)) !== sha) {
+      fail(res, 409, 'sha256 does not match the file', 'The file changed since it was hashed; re-hash it and retry');
+      return;
+    }
+    // Everything is decided again inside the transaction: hashing took time,
+    // and the post may have gained media, been purged or been held meanwhile.
+    type Outcome = { held: Held } | { status: number; error: string; fix: string };
+    const outcome = db.transaction((): Outcome => {
+      const media = db.prepare('SELECT id, post_id FROM media WHERE path = ?').get(rel) as { id: number; post_id: number } | undefined;
+      if (!media) {
+        // No post uses it. A creator picture, banner or story is not a post
+        // and is never held; a file nothing references is an orphan and is.
+        const d = describe(rel);
+        if (d.refs.length) {
+          return { status: 409, error: `That file is a ${d.refs[0].type}, not a post`, fix: 'Remove it in Elitogram; dedupe only deletes posts and orphan files' };
+        }
+        if (top === APP_DIRS.avatars || top === APP_DIRS.banners || top === APP_DIRS.stories) {
+          return { status: 409, error: 'That file belongs to the app, not to a post', fix: 'Remove it in Elitogram; dedupe only deletes posts and orphan files' };
+        }
+      } else {
+        const count = db.prepare('SELECT COUNT(*) FROM media WHERE post_id = ?').pluck().get(media.post_id) as number;
+        if (count !== 1) {
+          return { status: 409, error: `Post ${media.post_id} has ${count} media files`, fix: 'Only single-media posts can be deleted here; delete the whole post in Elitogram, or remove its other media first' };
+        }
+        if (isReferenced(rel, { mediaId: media.id })) {
+          return { status: 409, error: 'Another part of Elitogram also uses that file', fix: 'Remove the other reference (creator picture, banner or story) in Elitogram first' };
+        }
+      }
+      const post = media
+        ? (db.prepare('SELECT id, deleted, source_key FROM posts WHERE id = ?').get(media.post_id) as { id: number; deleted: number; source_key: string | null } | undefined)
+        : undefined;
+      if (media && !post) return { status: 409, error: 'The post is gone', fix: 'Re-run lookup' };
+      // Adopt an entry already holding this post or file (an earlier call
+      // without op, or with another op) instead of making a second one.
+      const existing =
+        (post
+          ? (db.prepare("SELECT * FROM dedupe_deletes WHERE post_id = ? AND state = 'held' ORDER BY id LIMIT 1").get(post.id) as Held | undefined)
+          : (db.prepare("SELECT * FROM dedupe_deletes WHERE post_id IS NULL AND path = ? AND state = 'held' ORDER BY id LIMIT 1").get(rel) as Held | undefined)) ??
+        replay;
+      const t = now();
+      if (existing) {
+        if (existing.path !== rel || existing.sha256 !== sha) {
+          return { status: 409, error: 'That post is already held for another file', fix: 'Restore or purge the earlier delete first' };
+        }
+        // was_deleted records the state before this hold began; adopting an
+        // entry that already holds the post must not rewrite it (the post is
+        // deleted by then, by the first call).
+        db.prepare('UPDATE dedupe_deletes SET state = ?, op = COALESCE(op, ?), was_deleted = ?, updated_at = ? WHERE id = ?').run(
+          'held',
+          op ?? null,
+          existing.state === 'restored' ? (post?.deleted ? 1 : 0) : existing.was_deleted,
+          t,
+          existing.id,
+        );
+        if (post && !post.deleted) db.prepare('UPDATE posts SET deleted = 1, deleted_at = ? WHERE id = ?').run(t, post.id);
+        return { held: heldById(existing.id)! };
+      }
+      const uid = crypto.randomBytes(16).toString('hex');
+      const ins = db
+        .prepare(
+          `INSERT INTO dedupe_deletes (uid, op, post_id, media_id, path, sha256, bytes, source_key, was_deleted, state, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'held', ?, ?)`,
+        )
+        .run(uid, op ?? null, post?.id ?? null, media?.id ?? null, rel, sha, st.size, post?.source_key ?? null, post?.deleted ? 1 : 0, t, t);
+      if (post && !post.deleted) db.prepare('UPDATE posts SET deleted = 1, deleted_at = ? WHERE id = ?').run(t, post.id);
+      return { held: heldById(Number(ins.lastInsertRowid))! };
+    })();
+    if (!('held' in outcome)) {
+      fail(res, outcome.status, outcome.error, outcome.fix);
+      return;
+    }
+    if (outcome.held.post_id !== null) indexPost(outcome.held.post_id);
+    res.json(heldOut(outcome.held));
+  }),
+);
+
+dedupe.post('/restore', (req, res) => {
+  const h = namedHeld(req, res);
+  if (!h) return;
+  if (h.state === 'purged') {
+    fail(res, 409, 'That delete was already purged', 'The post and its file are permanently gone; there is nothing to restore');
+    return;
+  }
+  if (
+    h.state === 'restored' &&
+    db.prepare("SELECT 1 FROM dedupe_deletes WHERE id != ? AND state = 'purged' AND path = ? AND sha256 = ?").get(h.id, h.path, h.sha256)
+  ) {
+    fail(res, 409, 'That file was already purged', 'The post and its file are permanently gone; there is nothing to restore');
+    return;
+  }
+  if (h.state === 'held' && h.post_id !== null) {
+    const post = db.prepare('SELECT id, deleted FROM posts WHERE id = ?').get(h.post_id) as { id: number; deleted: number } | undefined;
+    if (!post) {
+      fail(res, 409, 'The post was already purged in Elitogram', 'There is nothing to restore; purge this entry to finish it');
+      return;
+    }
+    if (post.deleted) {
+      db.prepare('UPDATE posts SET deleted = 0, deleted_at = NULL WHERE id = ?').run(post.id);
+      // The same as a UI restore: mentions and the search row come back.
+      linkMentionsSafely(post.id);
+      indexPost(post.id);
+    }
+  }
+  // An orphan's file was never touched, and a post someone already restored
+  // in the UI is simply adopted as restored.
+  db.prepare("UPDATE dedupe_deletes SET state = 'restored', updated_at = ? WHERE id = ?").run(now(), h.id);
+  res.json(heldOut(heldById(h.id)!));
+});
+
+dedupe.post(
+  '/purge',
+  ah(async (req, res) => {
+    const h = namedHeld(req, res);
+    if (!h) return;
+    if (h.state === 'purged') {
+      res.json(heldOut(h, { files: 0, kept: 0, alreadyPurged: true }));
+      return;
+    }
+    if (h.state === 'restored') {
+      fail(res, 409, 'That delete was restored, so nothing is held', 'Delete it again with delete-post before purging');
+      return;
+    }
+    // The bytes must still be the ones delete-post verified. A file that is
+    // already gone is fine (its bytes are freed either way); a changed file
+    // is not ours to remove.
+    let abs: string;
+    try {
+      abs = mediaAbs(h.path);
+    } catch {
+      fail(res, 409, 'The held path is not a media path');
+      return;
+    }
+    const present = fs.existsSync(abs);
+    if (present && (await sha256File(abs).catch(() => null)) !== h.sha256) {
+      fail(res, 409, 'The file changed since delete-post', 'Restore this entry, then delete-post the file as it is now');
+      return;
+    }
+    let files = 0;
+    let kept = 0;
+    if (h.post_id !== null) {
+      const post = db.prepare('SELECT id, deleted FROM posts WHERE id = ?').get(h.post_id) as { id: number; deleted: number } | undefined;
+      if (post && !post.deleted) {
+        fail(res, 409, 'The post was restored in Elitogram, so it is live', 'Delete it again with delete-post before purging');
+        return;
+      }
+      if (post) {
+        const media = db.prepare('SELECT id, path FROM media WHERE post_id = ?').all(h.post_id) as { id: number; path: string }[];
+        if (media.length !== 1 || media[0].path !== h.path) {
+          fail(res, 409, `Post ${h.post_id} no longer holds only that file`, 'Purge it in Elitogram cleaning instead');
+          return;
+        }
+        const r = await purgePosts([h.post_id]);
+        files = r.files;
+        kept = r.kept;
+      }
+    }
+    if (present && fs.existsSync(abs)) {
+      // An orphan, a post purged in the UI meanwhile, or a file purgePosts
+      // kept: remove it only when nothing references it any more.
+      if (isReferenced(h.path)) {
+        kept = Math.max(kept, 1);
+      } else {
+        await fsp.unlink(abs).then(
+          () => files++,
+          (err: NodeJS.ErrnoException) => {
+            if (err.code !== 'ENOENT') throw err;
+          },
+        );
+      }
+    }
+    db.prepare("UPDATE dedupe_deletes SET state = 'purged', updated_at = ? WHERE id = ?").run(now(), h.id);
+    res.json(heldOut(heldById(h.id)!, { files, kept }));
+  }),
+);
 
 dedupe.use((_req, res) => {
   res.status(404).json({ error: 'Not found' });
