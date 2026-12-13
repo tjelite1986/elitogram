@@ -348,4 +348,17 @@ export const migrations: string[] = [
   CREATE INDEX dedupe_deletes_sha ON dedupe_deletes(sha256, state);
   CREATE INDEX dedupe_deletes_source ON dedupe_deletes(source_key, state);
   `,
+  // Dedupe near/import delete (additive): a delete may name the survivor
+  // post that must stay live for the delete (and later the purge) to be
+  // allowed, for exact and near duplicates alike. kind 'import' rows hold a
+  // file taken out of import/.processed (held_path, relative to the import
+  // folder, is where it waits); they are not posts and their purge leaves
+  // no tombstone, so the same bytes may be imported again. Older rows are
+  // kind 'post' with no survivor, exactly as before.
+  `
+  ALTER TABLE dedupe_deletes ADD COLUMN kind TEXT NOT NULL DEFAULT 'post' CHECK (kind IN ('post','import'));
+  ALTER TABLE dedupe_deletes ADD COLUMN survivor_path TEXT;
+  ALTER TABLE dedupe_deletes ADD COLUMN survivor_sha256 TEXT;
+  ALTER TABLE dedupe_deletes ADD COLUMN held_path TEXT;
+  `,
 ];

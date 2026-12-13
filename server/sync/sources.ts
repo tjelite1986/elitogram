@@ -40,7 +40,7 @@ function record(creatorId: number, msg: string): void {
 // A source key purged through dedupe delete-post counts as existing, so a
 // sync never recreates a post Grabbit removed as a duplicate.
 const exists = db.prepare(
-  "SELECT 1 FROM posts WHERE source_key = ? UNION SELECT 1 FROM dedupe_deletes WHERE source_key = ? AND state = 'purged'",
+  "SELECT 1 FROM posts WHERE source_key = ? UNION SELECT 1 FROM dedupe_deletes WHERE source_key = ? AND state = 'purged' AND kind = 'post'",
 );
 
 /**

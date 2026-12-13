@@ -306,7 +306,7 @@ export async function runImport(ctx: JobContext): Promise<string> {
     // recreated or topped up by a redelivery: the delivery is already known.
     const dedupeHeld =
       (existing && db.prepare("SELECT 1 FROM dedupe_deletes WHERE post_id = ? AND state = 'held' LIMIT 1").get(existing.id)) ||
-      (sourceKey && db.prepare("SELECT 1 FROM dedupe_deletes WHERE source_key = ? AND state = 'purged' LIMIT 1").get(sourceKey));
+      (sourceKey && db.prepare("SELECT 1 FROM dedupe_deletes WHERE source_key = ? AND state = 'purged' AND kind = 'post' LIMIT 1").get(sourceKey));
     if (dedupeHeld) {
       known++;
       for (const { f } of g.files) await setAside(f.abs, DONE_DIR);

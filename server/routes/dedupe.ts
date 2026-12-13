@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import fsp from 'node:fs/promises';
 import express, { Router, type NextFunction, type Request, type Response } from 'express';
 import { db, now } from '../db/index.js';
@@ -7,7 +8,8 @@ import { effectiveAudience } from '../audience.js';
 import { ah } from '../http.js';
 import { indexPost, linkMentionsSafely } from '../library.js';
 import { isReferenced, purgePosts } from '../jobs/maintenance.js';
-import { APP_DIRS, mediaAbs, mediaIdentity, sha256File } from '../media/files.js';
+import { config } from '../config.js';
+import { APP_DIRS, mediaAbs, mediaIdentity, moveFile, sha256File } from '../media/files.js';
 import { cacheClean, cacheRebuild, cacheStatus, parseCursor, type Cancel } from '../media/cache.js';
 
 /**
@@ -18,9 +20,10 @@ import { cacheClean, cacheRebuild, cacheStatus, parseCursor, type Cancel } from 
  * which only this app may change.
  *
  *   POST /api/dedupe/v1/lookup        { paths: [mediaRel] } -> which posts, creators or stories use each file
- *   POST /api/dedupe/v1/delete-post   { path, sha256, op? } -> { id, uid, bytes, postId, ... }
- *   POST /api/dedupe/v1/restore       { id, uid? }          -> undo a delete-post
- *   POST /api/dedupe/v1/purge         { id, uid? }          -> permanently remove a held delete-post
+ *   POST /api/dedupe/v1/delete-post   { path, sha256, op?, survivor? } -> { id, uid, bytes, postId, ... }
+ *   POST /api/dedupe/v1/hold-import   { path, sha256, survivor, op? }  -> hold a .processed import file
+ *   POST /api/dedupe/v1/restore       { id, uid? }          -> undo a delete-post or hold-import
+ *   POST /api/dedupe/v1/purge         { id, uid? }          -> permanently remove a held entry
  *   GET  /api/dedupe/v1/cache                               -> thumbnail cache counts
  *   POST /api/dedupe/v1/cache/clean   { dryRun }            -> removes unused thumbnails
  *   POST /api/dedupe/v1/cache/rebuild { dryRun, retryFailed, cursor } -> makes missing thumbnails, a batch at a time
@@ -70,6 +73,29 @@ import { cacheClean, cacheRebuild, cacheStatus, parseCursor, type Cancel } from 
  * key: the same op with the same path and sha256 answers the same held
  * entry instead of deleting twice (after a restore it holds the post
  * again under the same id); the same op for anything else is refused.
+ *
+ * survivor ({ path, sha256 }, a media path) names the copy that stays:
+ * for a near duplicate its bytes differ from the victim's, for an exact
+ * one they match. When given, it is verified before anything is held --
+ * a regular file, not a symlink, hashing to sha256, used by a live post
+ * (deleted = 0) -- and stored on the entry; the answer then carries it.
+ * purge re-verifies a stored survivor the same way and refuses (409, the
+ * entry stays held) when it is gone, changed or no longer live, so the
+ * last copy is never purged on the word of an earlier check. Without a
+ * survivor, delete-post behaves exactly as before.
+ *
+ * hold-import is the same idea for a file the importer already processed:
+ * path is import-relative and must lie under .processed/ (anything else
+ * is refused; a file still waiting to be imported is never taken), the
+ * survivor is required, and the file moves to import/.dedupe-held/<uid>,
+ * which the importer never scans (it skips dot folders). The entry is
+ * kind 'import' with postId null; restore moves the file back to its
+ * .processed path (refusing when something is there again) and purge
+ * unlinks the held file after re-verifying the survivor. A purged import
+ * entry is no tombstone: the same bytes may be imported again. When the
+ * file is already gone and no entry holds it, a verified live survivor
+ * answers { ok: true, alreadyGone: true, id: null } with no entry made;
+ * without a verifiable survivor that is a 409, like any other refusal.
  *
  * restore undoes a held entry (the post is un-deleted, as in the UI; an
  * orphan's file was never touched). purge permanently removes a held
@@ -286,8 +312,17 @@ interface Held {
   source_key: string | null;
   was_deleted: number;
   state: 'held' | 'restored' | 'purged';
+  kind: 'post' | 'import';
+  survivor_path: string | null;
+  survivor_sha256: string | null;
+  held_path: string | null;
   created_at: number;
   updated_at: number;
+}
+
+interface Survivor {
+  path: string;
+  sha256: string;
 }
 
 function fail(res: Response, status: number, error: string, fix?: string): void {
@@ -304,11 +339,20 @@ function heldOut(h: Held, extra: Record<string, unknown> = {}): Record<string, u
     path: h.path,
     sha256: h.sha256,
     state: h.state,
-    orphan: h.post_id === null,
+    kind: h.kind,
+    orphan: h.kind === 'post' && h.post_id === null,
     alreadyDeleted: !!h.was_deleted,
+    ...(h.kind === 'import' ? { alreadyGone: false } : {}),
+    ...(h.survivor_path && h.survivor_sha256 ? { survivor: { path: h.survivor_path, sha256: h.survivor_sha256 } } : {}),
     ...extra,
   };
 }
+
+const storedSurvivor = (h: Held): Survivor | null =>
+  h.survivor_path && h.survivor_sha256 ? { path: h.survivor_path, sha256: h.survivor_sha256 } : null;
+
+const sameSurvivor = (a: Survivor | null, b: Survivor | null): boolean =>
+  !!a && !!b && a.path === b.path && a.sha256 === b.sha256;
 
 const heldById = (id: number) => db.prepare('SELECT * FROM dedupe_deletes WHERE id = ?').get(id) as Held | undefined;
 const heldByUid = (uid: string) => db.prepare('SELECT * FROM dedupe_deletes WHERE uid = ?').get(uid) as Held | undefined;
@@ -351,10 +395,101 @@ function validMediaRel(p: unknown): p is string {
   );
 }
 
+type SurvivorParse = { survivor: Survivor | null } | { status: number; error: string; fix: string };
+
+function parseSurvivor(raw: unknown, required: boolean): SurvivorParse {
+  if (raw === undefined || raw === null) {
+    return required
+      ? { status: 409, error: 'survivor is required', fix: 'Name the surviving copy as survivor: { path, sha256 }; nothing is held without a verified survivor' }
+      : { survivor: null };
+  }
+  const s = raw as { path?: unknown; sha256?: unknown };
+  if (typeof raw !== 'object' || !validMediaRel(s.path) || typeof s.sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(s.sha256)) {
+    return { status: 400, error: 'survivor must be { path, sha256 } with a media path and 64 hex characters', fix: 'Send the media-relative path lookup was given for the surviving copy' };
+  }
+  return { survivor: { path: s.path, sha256: s.sha256.toLowerCase() } };
+}
+
+const parseOp = (op: unknown): string | null | undefined =>
+  op === undefined || op === null ? null : typeof op === 'string' && op && op.length <= 200 ? op : undefined;
+
+/** A live post (deleted = 0) uses the survivor file, by media row. */
+function survivorLive(s: Survivor): boolean {
+  return !!db
+    .prepare('SELECT 1 FROM media m JOIN posts p ON p.id = m.post_id WHERE m.path = ? AND p.deleted = 0 LIMIT 1')
+    .get(s.path);
+}
+
+/**
+ * The survivor must still be the copy that stays: a regular file (never a
+ * symlink), hashing to the named sha256, used by a live post. Answers an
+ * error message, or null when the survivor checks out. The live-post part
+ * is asked again after hashing, since hashing takes time.
+ */
+async function verifySurvivor(s: Survivor): Promise<string | null> {
+  let abs: string;
+  try {
+    abs = mediaAbs(s.path);
+  } catch {
+    return 'The survivor path is not a media path';
+  }
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(abs);
+  } catch {
+    return 'The survivor file is not there';
+  }
+  if (st.isSymbolicLink() || !st.isFile()) return 'The survivor path is not a regular file';
+  if ((await sha256File(abs).catch(() => null)) !== s.sha256) return 'The survivor sha256 does not match its file';
+  if (!survivorLive(s)) return 'No live post uses the survivor file';
+  return null;
+}
+
+const SURVIVOR_FIX = 'Keep a live post holding the survivor file, or name another survivor; nothing was changed';
+
+// --- hold-import -------------------------------------------------------------
+//
+// Held import files wait in import/.dedupe-held/<uid>: the importer skips
+// dot folders at every level, so it never scans them, and the folder sits
+// on the import filesystem, so the move is a rename in the usual case
+// (moveFile still handles EXDEV by copying, never replacing).
+
+const HELD_DIR = '.dedupe-held';
+
+function importAbs(rel: string): string {
+  const root = config.importDir;
+  const abs = path.resolve(root, rel);
+  if (abs !== root && !abs.startsWith(root + path.sep)) throw new Error(`Path escapes import folder: ${rel}`);
+  return abs;
+}
+
+/** No ancestor folder of an import-relative path may be a symlink out. */
+function importAncestorsOk(rel: string): boolean {
+  const parts = rel.split('/').slice(0, -1);
+  let cur = config.importDir;
+  for (const part of parts) {
+    cur = path.join(cur, part);
+    let st: fs.Stats;
+    try {
+      st = fs.lstatSync(cur);
+    } catch {
+      return true; // Missing folders are made on restore; nothing to escape through yet.
+    }
+    if (st.isSymbolicLink() || !st.isDirectory()) return false;
+  }
+  return true;
+}
+
+/** Where a held import file waits, or null when the row names nowhere safe. */
+function heldImportAbs(h: Held): string | null {
+  if (!h.held_path || !/^\.dedupe-held\/[0-9a-f]{32}$/.test(h.held_path)) return null;
+  return importAbs(h.held_path);
+}
+
 dedupe.post(
   '/delete-post',
   ah(async (req, res) => {
-    const { path: rel, sha256, op } = req.body ?? {};
+    const { path: rel, sha256, op, survivor: rawSurvivor } = req.body ?? {};
     if (!validMediaRel(rel)) {
       fail(res, 400, 'Not a media path', 'Send the media-relative path lookup was given');
       return;
@@ -366,6 +501,16 @@ dedupe.post(
     const sha = sha256.toLowerCase();
     if (op !== undefined && op !== null && (typeof op !== 'string' || !op || op.length > 200)) {
       fail(res, 400, 'op must be a string of at most 200 characters');
+      return;
+    }
+    const parsed = parseSurvivor(rawSurvivor, false);
+    if (!('survivor' in parsed)) {
+      fail(res, parsed.status, parsed.error, parsed.fix);
+      return;
+    }
+    const survivor = parsed.survivor;
+    if (survivor && survivor.path === rel) {
+      fail(res, 409, 'The survivor is the file being deleted', 'Name the copy that stays, not the duplicate being removed');
       return;
     }
     let abs: string;
@@ -380,12 +525,53 @@ dedupe.post(
     // entry falls through and holds the post again under the same id.
     const replay = op ? heldByOp(op) : undefined;
     if (replay) {
-      if (replay.path !== rel || replay.sha256 !== sha) {
+      if (replay.kind !== 'post' || replay.path !== rel || replay.sha256 !== sha) {
         fail(res, 409, 'op was already used for another file', 'Use a new op for a new delete');
         return;
       }
+      const stored = storedSurvivor(replay);
+      if (survivor && stored && !sameSurvivor(survivor, stored)) {
+        fail(res, 409, 'op was already used with another survivor', 'Use a new op for a new delete');
+        return;
+      }
       if (replay.state !== 'restored') {
+        if (survivor && !stored) {
+          // Adding a survivor to an entry that has none only ever strengthens
+          // it, so a held entry adopts a verified one; a purged entry is
+          // finished and its terms no longer change.
+          if (replay.state === 'purged') {
+            fail(res, 409, 'op was already used without a survivor and purged', 'Use a new op for a new delete');
+            return;
+          }
+          const bad = await verifySurvivor(survivor);
+          if (bad) {
+            fail(res, 409, bad, SURVIVOR_FIX);
+            return;
+          }
+          db.prepare('UPDATE dedupe_deletes SET survivor_path = ?, survivor_sha256 = ?, updated_at = ? WHERE id = ?').run(
+            survivor.path,
+            survivor.sha256,
+            now(),
+            replay.id,
+          );
+          res.json(heldOut(heldById(replay.id)!));
+          return;
+        }
         res.json(heldOut(replay));
+        return;
+      }
+    }
+    // The survivor that will guard this hold: the one named now, or the one
+    // a restored entry already carries (re-holding never drops it). It is
+    // verified before anything is deleted; adopting an entry that is
+    // already held is decided in the transaction below, where a different
+    // stored survivor is refused and a missing one is filled in -- a stored
+    // survivor is never replaced or weakened by a later call.
+    const effectiveSurvivor = survivor ?? (replay ? storedSurvivor(replay) : null);
+    if (effectiveSurvivor) {
+      const bad = await verifySurvivor(effectiveSurvivor);
+      if (bad) {
+        fail(res, 409, bad, SURVIVOR_FIX);
         return;
       }
     }
@@ -441,25 +627,38 @@ dedupe.post(
         ? (db.prepare('SELECT id, deleted, source_key FROM posts WHERE id = ?').get(media.post_id) as { id: number; deleted: number; source_key: string | null } | undefined)
         : undefined;
       if (media && !post) return { status: 409, error: 'The post is gone', fix: 'Re-run lookup' };
+      // Asked again inside the transaction: the survivor post may have been
+      // deleted while the victim was hashed.
+      if (effectiveSurvivor && !survivorLive(effectiveSurvivor)) {
+        return { status: 409, error: 'No live post uses the survivor file', fix: SURVIVOR_FIX };
+      }
       // Adopt an entry already holding this post or file (an earlier call
       // without op, or with another op) instead of making a second one.
       const existing =
         (post
-          ? (db.prepare("SELECT * FROM dedupe_deletes WHERE post_id = ? AND state = 'held' ORDER BY id LIMIT 1").get(post.id) as Held | undefined)
-          : (db.prepare("SELECT * FROM dedupe_deletes WHERE post_id IS NULL AND path = ? AND state = 'held' ORDER BY id LIMIT 1").get(rel) as Held | undefined)) ??
+          ? (db.prepare("SELECT * FROM dedupe_deletes WHERE kind = 'post' AND post_id = ? AND state = 'held' ORDER BY id LIMIT 1").get(post.id) as Held | undefined)
+          : (db.prepare("SELECT * FROM dedupe_deletes WHERE kind = 'post' AND post_id IS NULL AND path = ? AND state = 'held' ORDER BY id LIMIT 1").get(rel) as Held | undefined)) ??
         replay;
       const t = now();
       if (existing) {
         if (existing.path !== rel || existing.sha256 !== sha) {
           return { status: 409, error: 'That post is already held for another file', fix: 'Restore or purge the earlier delete first' };
         }
+        const stored = storedSurvivor(existing);
+        if (effectiveSurvivor && stored && !sameSurvivor(effectiveSurvivor, stored)) {
+          return { status: 409, error: 'That post is already held with another survivor', fix: 'Restore or purge the earlier delete first' };
+        }
         // was_deleted records the state before this hold began; adopting an
         // entry that already holds the post must not rewrite it (the post is
         // deleted by then, by the first call).
-        db.prepare('UPDATE dedupe_deletes SET state = ?, op = COALESCE(op, ?), was_deleted = ?, updated_at = ? WHERE id = ?').run(
+        db.prepare(
+          'UPDATE dedupe_deletes SET state = ?, op = COALESCE(op, ?), was_deleted = ?, survivor_path = COALESCE(survivor_path, ?), survivor_sha256 = COALESCE(survivor_sha256, ?), updated_at = ? WHERE id = ?',
+        ).run(
           'held',
           op ?? null,
           existing.state === 'restored' ? (post?.deleted ? 1 : 0) : existing.was_deleted,
+          effectiveSurvivor?.path ?? null,
+          effectiveSurvivor?.sha256 ?? null,
           t,
           existing.id,
         );
@@ -469,10 +668,10 @@ dedupe.post(
       const uid = crypto.randomBytes(16).toString('hex');
       const ins = db
         .prepare(
-          `INSERT INTO dedupe_deletes (uid, op, post_id, media_id, path, sha256, bytes, source_key, was_deleted, state, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'held', ?, ?)`,
+          `INSERT INTO dedupe_deletes (uid, op, post_id, media_id, path, sha256, bytes, source_key, was_deleted, state, kind, survivor_path, survivor_sha256, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'held', 'post', ?, ?, ?, ?)`,
         )
-        .run(uid, op ?? null, post?.id ?? null, media?.id ?? null, rel, sha, st.size, post?.source_key ?? null, post?.deleted ? 1 : 0, t, t);
+        .run(uid, op ?? null, post?.id ?? null, media?.id ?? null, rel, sha, st.size, post?.source_key ?? null, post?.deleted ? 1 : 0, effectiveSurvivor?.path ?? null, effectiveSurvivor?.sha256 ?? null, t, t);
       if (post && !post.deleted) db.prepare('UPDATE posts SET deleted = 1, deleted_at = ? WHERE id = ?').run(t, post.id);
       return { held: heldById(Number(ins.lastInsertRowid))! };
     })();
@@ -485,16 +684,235 @@ dedupe.post(
   }),
 );
 
-dedupe.post('/restore', (req, res) => {
+dedupe.post(
+  '/hold-import',
+  ah(async (req, res) => {
+    const { path: rel, sha256, op, survivor: rawSurvivor } = req.body ?? {};
+    if (!validMediaRel(rel)) {
+      fail(res, 400, 'Not an import path', 'Send the import-relative path of the processed file');
+      return;
+    }
+    if (!rel.startsWith('.processed/')) {
+      fail(res, 409, 'Only a processed import file can be held', 'The path must lie under .processed/; a file still waiting to be imported is never taken');
+      return;
+    }
+    if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(sha256)) {
+      fail(res, 400, 'sha256 must be 64 hex characters');
+      return;
+    }
+    const sha = sha256.toLowerCase();
+    if (parseOp(op) === undefined) {
+      fail(res, 400, 'op must be a string of at most 200 characters');
+      return;
+    }
+    const parsed = parseSurvivor(rawSurvivor, true);
+    if (!('survivor' in parsed) || !parsed.survivor) {
+      if (!('survivor' in parsed)) fail(res, parsed.status, parsed.error, parsed.fix);
+      return;
+    }
+    const survivor = parsed.survivor;
+    // Idempotent replay: the same op for the same file and survivor answers
+    // the entry it already made. A restored entry falls through and holds
+    // the file again under the same id; anything else under this op is a
+    // different operation and is refused.
+    const replay = op ? heldByOp(op) : undefined;
+    if (replay) {
+      if (replay.kind !== 'import' || replay.path !== rel || replay.sha256 !== sha || !sameSurvivor(storedSurvivor(replay), survivor)) {
+        fail(res, 409, 'op was already used for another file or survivor', 'Use a new op for a new hold');
+        return;
+      }
+      if (replay.state !== 'restored') {
+        res.json(heldOut(replay));
+        return;
+      }
+    }
+    let abs: string;
+    try {
+      abs = importAbs(rel);
+    } catch {
+      fail(res, 400, 'Not an import path');
+      return;
+    }
+    if (!importAncestorsOk(rel)) {
+      fail(res, 409, 'That import path leads through a symlink', 'Remove the symlink in the import folder, or hold the real file');
+      return;
+    }
+    // The survivor is verified before the file is touched, and also before
+    // an already-gone file is answered as such: alreadyGone is only ever
+    // said on the word of a live survivor.
+    const badSurvivor = await verifySurvivor(survivor);
+    if (badSurvivor) {
+      fail(res, 409, badSurvivor, SURVIVOR_FIX);
+      return;
+    }
+    let st: fs.Stats | null = null;
+    try {
+      st = fs.lstatSync(abs);
+    } catch {
+      st = null;
+    }
+    if (!st) {
+      // Already held by an earlier call (with no op, or another one): that
+      // entry is the answer, provided it names the same bytes and survivor.
+      const held = db
+        .prepare("SELECT * FROM dedupe_deletes WHERE kind = 'import' AND path = ? AND state = 'held' ORDER BY id LIMIT 1")
+        .get(rel) as Held | undefined;
+      if (held) {
+        if (held.sha256 !== sha || !sameSurvivor(storedSurvivor(held), survivor)) {
+          fail(res, 409, 'That import file is already held with other terms', 'Restore or purge the earlier hold first');
+          return;
+        }
+        res.json(heldOut(held));
+        return;
+      }
+      if (replay) {
+        // A restored entry whose file vanished meanwhile: not the race
+        // below, since an entry exists and names this file.
+        fail(res, 409, 'The import file is not there', 'Re-check the import folder; restore or purge the earlier hold first');
+        return;
+      }
+      // The race this answers: the file was removed after it was hashed,
+      // and the survivor verified above is live, so the duplicate is gone
+      // and the copy that stays is safe. No entry is made.
+      res.json({ ok: true, id: null, uid: null, bytes: 0, postId: null, path: rel, sha256: sha, kind: 'import', alreadyGone: true, survivor });
+      return;
+    }
+    if (st.isSymbolicLink() || !st.isFile()) {
+      fail(res, 409, 'That path is not a regular file', 'Remove it in the import folder, not through dedupe');
+      return;
+    }
+    if ((await sha256File(abs).catch(() => null)) !== sha) {
+      fail(res, 409, 'sha256 does not match the file', 'The file changed since it was hashed; re-hash it and retry');
+      return;
+    }
+    if (!survivorLive(survivor)) {
+      fail(res, 409, 'No live post uses the survivor file', SURVIVOR_FIX);
+      return;
+    }
+    // The row is recorded before the file moves, so a crash in between
+    // leaves a held entry naming both places instead of an orphan file
+    // nobody knows about. A failed move removes the row again (a restored
+    // entry being re-held keeps its row and goes back to restored).
+    const uid = replay ? replay.uid : crypto.randomBytes(16).toString('hex');
+    const heldRel = `${HELD_DIR}/${uid}`;
+    const heldAbs = importAbs(heldRel);
+    const heldDirAbs = importAbs(HELD_DIR);
+    try {
+      const dirSt = fs.lstatSync(heldDirAbs);
+      if (dirSt.isSymbolicLink() || !dirSt.isDirectory()) {
+        fail(res, 409, 'The held import folder is not a plain folder', 'Remove import/.dedupe-held if it is a symlink or a file, then retry');
+        return;
+      }
+    } catch {
+      await fsp.mkdir(heldDirAbs, { recursive: true });
+    }
+    const t = now();
+    let entryId: number;
+    if (replay) {
+      db.prepare("UPDATE dedupe_deletes SET state = 'held', bytes = ?, held_path = ?, updated_at = ? WHERE id = ?").run(st.size, heldRel, t, replay.id);
+      entryId = replay.id;
+    } else {
+      const ins = db
+        .prepare(
+          `INSERT INTO dedupe_deletes (uid, op, post_id, media_id, path, sha256, bytes, source_key, was_deleted, state, kind, survivor_path, survivor_sha256, held_path, created_at, updated_at)
+           VALUES (?, ?, NULL, NULL, ?, ?, ?, NULL, 0, 'held', 'import', ?, ?, ?, ?, ?)`,
+        )
+        .run(uid, op ?? null, rel, sha, st.size, survivor.path, survivor.sha256, heldRel, t, t);
+      entryId = Number(ins.lastInsertRowid);
+    }
+    const undoRow = () => {
+      if (replay) db.prepare("UPDATE dedupe_deletes SET state = 'restored', updated_at = ? WHERE id = ?").run(now(), entryId);
+      else db.prepare('DELETE FROM dedupe_deletes WHERE id = ?').run(entryId);
+    };
+    try {
+      await moveFile(abs, heldAbs);
+    } catch (err) {
+      undoRow();
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+        // Gone between the hash and the move: the same race as above, and
+        // the survivor was verified before it.
+        if (replay) fail(res, 409, 'The import file is not there', 'Re-check the import folder');
+        else res.json({ ok: true, id: null, uid: null, bytes: 0, postId: null, path: rel, sha256: sha, kind: 'import', alreadyGone: true, survivor });
+        return;
+      }
+      throw err;
+    }
+    // The bytes that landed must be the bytes that were hashed; if the file
+    // changed under the move, put it back and refuse.
+    if ((await sha256File(heldAbs).catch(() => null)) !== sha) {
+      await moveFile(heldAbs, abs).catch(() => undefined);
+      undoRow();
+      fail(res, 409, 'The file changed while it was held', 'Re-hash it and retry');
+      return;
+    }
+    res.json(heldOut(heldById(entryId)!));
+  }),
+);
+
+dedupe.post(
+  '/restore',
+  ah(async (req, res) => {
   const h = namedHeld(req, res);
   if (!h) return;
   if (h.state === 'purged') {
     fail(res, 409, 'That delete was already purged', 'The post and its file are permanently gone; there is nothing to restore');
     return;
   }
+  if (h.kind === 'import') {
+    if (h.state === 'restored') {
+      res.json(heldOut(h));
+      return;
+    }
+    const heldAbs = heldImportAbs(h);
+    if (!heldAbs) {
+      fail(res, 409, 'That hold does not name a held file', 'Restore it by hand from import/.dedupe-held');
+      return;
+    }
+    let st: fs.Stats;
+    try {
+      st = fs.lstatSync(heldAbs);
+    } catch {
+      // A crash between recording the row and moving the file leaves the
+      // original in place: that is already restored, in effect.
+      const target = importAbs(h.path);
+      const orig = fs.existsSync(target) ? fs.lstatSync(target) : null;
+      if (orig && !orig.isSymbolicLink() && orig.isFile() && (await sha256File(target).catch(() => null)) === h.sha256) {
+        db.prepare("UPDATE dedupe_deletes SET state = 'restored', updated_at = ? WHERE id = ?").run(now(), h.id);
+        res.json(heldOut(heldById(h.id)!));
+        return;
+      }
+      fail(res, 409, 'The held import file is not there', 'There is nothing to restore; purge this entry to finish it');
+      return;
+    }
+    if (st.isSymbolicLink() || !st.isFile() || (await sha256File(heldAbs).catch(() => null)) !== h.sha256) {
+      fail(res, 409, 'The held import file changed since hold-import', 'Restore it by hand from import/.dedupe-held');
+      return;
+    }
+    if (!importAncestorsOk(h.path)) {
+      fail(res, 409, 'That import path leads through a symlink', 'Remove the symlink in the import folder first');
+      return;
+    }
+    const target = importAbs(h.path);
+    if (fs.existsSync(target)) {
+      fail(res, 409, 'Something is already at the original import path', 'Move it away first, then restore; the held file stays where it is');
+      return;
+    }
+    try {
+      await moveFile(heldAbs, target);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+        fail(res, 409, 'Something is already at the original import path', 'Move it away first, then restore; the held file stays where it is');
+        return;
+      }
+      throw err;
+    }
+    db.prepare("UPDATE dedupe_deletes SET state = 'restored', updated_at = ? WHERE id = ?").run(now(), h.id);
+    res.json(heldOut(heldById(h.id)!));
+    return;
+  }
   if (
     h.state === 'restored' &&
-    db.prepare("SELECT 1 FROM dedupe_deletes WHERE id != ? AND state = 'purged' AND path = ? AND sha256 = ?").get(h.id, h.path, h.sha256)
+    db.prepare("SELECT 1 FROM dedupe_deletes WHERE id != ? AND kind = 'post' AND state = 'purged' AND path = ? AND sha256 = ?").get(h.id, h.path, h.sha256)
   ) {
     fail(res, 409, 'That file was already purged', 'The post and its file are permanently gone; there is nothing to restore');
     return;
@@ -516,7 +934,8 @@ dedupe.post('/restore', (req, res) => {
   // in the UI is simply adopted as restored.
   db.prepare("UPDATE dedupe_deletes SET state = 'restored', updated_at = ? WHERE id = ?").run(now(), h.id);
   res.json(heldOut(heldById(h.id)!));
-});
+  }),
+);
 
 dedupe.post(
   '/purge',
@@ -529,6 +948,56 @@ dedupe.post(
     }
     if (h.state === 'restored') {
       fail(res, 409, 'That delete was restored, so nothing is held', 'Delete it again with delete-post before purging');
+      return;
+    }
+    // A stored survivor is re-verified before anything is removed, for post
+    // and import entries alike: when it is gone, changed or no longer a
+    // live post, the purge is refused and the entry stays held, so the
+    // held copy can still be restored instead of becoming the last one lost.
+    const survivor = storedSurvivor(h);
+    if (survivor) {
+      const bad = await verifySurvivor(survivor);
+      if (bad) {
+        fail(res, 409, bad, SURVIVOR_FIX);
+        return;
+      }
+    }
+    if (h.kind === 'import') {
+      const heldAbs = heldImportAbs(h);
+      if (!heldAbs) {
+        fail(res, 409, 'That hold does not name a held file', 'Remove it by hand from import/.dedupe-held');
+        return;
+      }
+      let files = 0;
+      let st: fs.Stats | null = null;
+      try {
+        st = fs.lstatSync(heldAbs);
+      } catch {
+        st = null;
+      }
+      if (!st && fs.existsSync(importAbs(h.path))) {
+        // The held file is missing but the original is still in .processed
+        // (a crash before the move): purging would claim bytes are gone
+        // that are not. Restore finishes that hold instead.
+        fail(res, 409, 'The held import file is missing but the original is still there', 'Restore this entry first, then hold-import and purge it');
+        return;
+      }
+      if (st) {
+        if (st.isSymbolicLink() || !st.isFile() || (await sha256File(heldAbs).catch(() => null)) !== h.sha256) {
+          fail(res, 409, 'The held import file changed since hold-import', 'Restore this entry, then hold-import the file as it is now');
+          return;
+        }
+        await fsp.unlink(heldAbs).then(
+          () => files++,
+          (err: NodeJS.ErrnoException) => {
+            if (err.code !== 'ENOENT') throw err;
+          },
+        );
+      }
+      // No tombstone: a purged import hold never blocks importing the same
+      // bytes again (the tombstone checks only look at kind 'post').
+      db.prepare("UPDATE dedupe_deletes SET state = 'purged', updated_at = ? WHERE id = ?").run(now(), h.id);
+      res.json(heldOut(heldById(h.id)!, { files, kept: 0 }));
       return;
     }
     // The bytes must still be the ones delete-post verified. A file that is
