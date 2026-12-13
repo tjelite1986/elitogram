@@ -438,6 +438,205 @@ if (process.env.IMPORT_DIR && path.resolve(process.env.IMPORT_DIR).startsWith(pa
   console.log('SKIP import redelivery check (set IMPORT_DIR=$T/import to run it)');
 }
 
+// --- survivor (near/exact) delete-post ---------------------------------------
+// Fresh posts (910+) with their own bytes: a near duplicate's sha differs
+// from the survivor's, an exact one's matches.
+const mkPng = (background: string) => sharp({ create: { width: 64, height: 64, channels: 3, background } }).png().toBuffer();
+const addPostBytes = (id: number, rel: string, body: Buffer) => {
+  const bodySha = crypto.createHash('sha256').update(body).digest('hex');
+  fs.writeFileSync(path.join(media, rel), body);
+  db.prepare('INSERT INTO posts (id, creator_id, caption, created_at, imported_at) VALUES (?,1,?,?,?)').run(id, `del${id}`, now + id, now);
+  db.prepare("INSERT INTO media (id, post_id, kind, mime, path, size, sha256, created_at) VALUES (?,?,'image','image/png',?,?,?,?)").run(id, id, rel, body.length, bodySha, now);
+  return bodySha;
+};
+const png910 = await mkPng('#191');
+const sha910 = addPostBytes(910, 'alice/survivor910.png', png910);
+const survivor910 = { path: 'alice/survivor910.png', sha256: sha910 };
+const png911 = await mkPng('#192');
+const sha911 = addPostBytes(911, 'alice/near911.png', png911);
+expect('near bytes really differ from the survivor', sha911 !== sha910);
+const del911 = await call('POST', 'delete-post', { path: 'alice/near911.png', sha256: sha911, op: 'op-911', survivor: survivor910 });
+expect(
+  'near delete-post with a survivor holds the victim and names the survivor',
+  del911.status === 200 && del911.state === 'held' && del911.survivor?.path === survivor910.path && del911.survivor?.sha256 === sha910 && postDeleted(911) === 1 && postDeleted(910) === 0,
+);
+expect(
+  'op replay with another survivor: 409',
+  (await call('POST', 'delete-post', { path: 'alice/near911.png', sha256: sha911, op: 'op-911', survivor: { path: 'alice/a.png', sha256: sha } })).status === 409,
+);
+expect('op replay with the same survivor answers the same entry', (await call('POST', 'delete-post', { path: 'alice/near911.png', sha256: sha911, op: 'op-911', survivor: survivor910 })).id === del911.id);
+const purge911 = await call('POST', 'purge', { id: del911.id, uid: del911.uid });
+expect(
+  'near purge removes the victim, the survivor stays live',
+  purge911.status === 200 && purge911.state === 'purged' && !exists('alice/near911.png') && exists('alice/survivor910.png') && postDeleted(910) === 0,
+);
+// A survivor that is not a live post, or does not hash as named, refuses
+// the delete before anything is held.
+const sha912 = addPostBytes(912, 'alice/near912.png', await mkPng('#193'));
+const sha913 = addPostBytes(913, 'alice/dead913.png', await mkPng('#194'));
+db.prepare('UPDATE posts SET deleted = 1, deleted_at = ? WHERE id = 913').run(now);
+const deadSurvivor = await call('POST', 'delete-post', { path: 'alice/near912.png', sha256: sha912, survivor: { path: 'alice/dead913.png', sha256: sha913 } });
+expect('delete-post with a deleted survivor post: 409, victim untouched', deadSurvivor.status === 409 && typeof deadSurvivor.fix === 'string' && postDeleted(912) === 0);
+expect(
+  'delete-post with a survivor sha mismatch: 409, victim untouched',
+  (await call('POST', 'delete-post', { path: 'alice/near912.png', sha256: sha912, survivor: { path: survivor910.path, sha256: '0'.repeat(64) } })).status === 409 && postDeleted(912) === 0,
+);
+expect(
+  'delete-post naming itself as survivor: 409',
+  (await call('POST', 'delete-post', { path: 'alice/near912.png', sha256: sha912, survivor: { path: 'alice/near912.png', sha256: sha912 } })).status === 409 && postDeleted(912) === 0,
+);
+// Purge re-verifies the survivor: dead or gone means 409 and still held.
+const sha915 = addPostBytes(915, 'alice/survivor915.png', await mkPng('#195'));
+const sha914 = addPostBytes(914, 'alice/near914.png', await mkPng('#196'));
+const del914 = await call('POST', 'delete-post', { path: 'alice/near914.png', sha256: sha914, survivor: { path: 'alice/survivor915.png', sha256: sha915 } });
+expect('delete-post for the purge-refusal checks holds', del914.status === 200 && postDeleted(914) === 1);
+db.prepare('UPDATE posts SET deleted = 1, deleted_at = ? WHERE id = 915').run(now);
+expect(
+  'purge with a deleted survivor post: 409, entry stays held',
+  (await call('POST', 'purge', { id: del914.id })).status === 409 && exists('alice/near914.png') && db.prepare('SELECT state FROM dedupe_deletes WHERE id = ?').pluck().get(del914.id) === 'held',
+);
+db.prepare('UPDATE posts SET deleted = 0, deleted_at = NULL WHERE id = 915').run();
+const survivor915Bytes = fs.readFileSync(path.join(media, 'alice/survivor915.png'));
+fs.unlinkSync(path.join(media, 'alice/survivor915.png'));
+expect('purge with the survivor file gone: 409, entry stays held', (await call('POST', 'purge', { id: del914.id })).status === 409 && exists('alice/near914.png'));
+fs.writeFileSync(path.join(media, 'alice/survivor915.png'), survivor915Bytes);
+expect('purge once the survivor is back', (await call('POST', 'purge', { id: del914.id })).status === 200 && !exists('alice/near914.png') && postDeleted(915) === 0);
+// Adopting a held entry may add a verified survivor it did not have.
+const sha916 = addPostBytes(916, 'alice/near916.png', await mkPng('#197'));
+const del916 = await call('POST', 'delete-post', { path: 'alice/near916.png', sha256: sha916 });
+const adopt916 = await call('POST', 'delete-post', { path: 'alice/near916.png', sha256: sha916, survivor: survivor910 });
+expect(
+  'adopting a held entry stores the survivor',
+  del916.status === 200 && !del916.survivor && adopt916.status === 200 && adopt916.id === del916.id && adopt916.survivor?.path === survivor910.path,
+);
+expect('purge of the adopted entry', (await call('POST', 'purge', { id: del916.id })).status === 200 && !exists('alice/near916.png'));
+// Exact duplicate: same bytes as the survivor, different file and post.
+const sha917 = addPostBytes(917, 'alice/exact917.png', png910);
+const del917 = await call('POST', 'delete-post', { path: 'alice/exact917.png', sha256: sha917, survivor: survivor910 });
+expect('exact delete-post with a survivor holds', del917.status === 200 && sha917 === sha910 && postDeleted(917) === 1);
+expect('exact purge keeps the survivor', (await call('POST', 'purge', { id: del917.id })).status === 200 && exists('alice/survivor910.png') && postDeleted(910) === 0);
+
+// --- hold-import --------------------------------------------------------------
+// Only with a throwaway IMPORT_DIR under $T, like the redelivery check above.
+if (process.env.IMPORT_DIR && path.resolve(process.env.IMPORT_DIR).startsWith(path.resolve(T) + path.sep)) {
+  const importDir = path.resolve(process.env.IMPORT_DIR);
+  const processed = path.join(importDir, '.processed/alice');
+  fs.mkdirSync(processed, { recursive: true });
+  const heldAbsOf = (id: number) => path.join(importDir, db.prepare('SELECT held_path FROM dedupe_deletes WHERE id = ?').pluck().get(id) as string);
+  expect('hold-import without token: 401', (await call('POST', 'hold-import', { path: '.processed/alice/x.png', sha256: sha910, survivor: survivor910 }, null)).status === 401);
+  // Exact: the processed file holds the survivor's very bytes.
+  fs.writeFileSync(path.join(processed, 'exact.png'), png910);
+  expect('hold-import without a survivor: 409, file stays', (await call('POST', 'hold-import', { path: '.processed/alice/exact.png', sha256: sha910 })).status === 409 && fs.existsSync(path.join(processed, 'exact.png')));
+  expect(
+    'hold-import with a dead survivor: 409, file stays',
+    (await call('POST', 'hold-import', { path: '.processed/alice/exact.png', sha256: sha910, survivor: { path: 'alice/dead913.png', sha256: sha913 } })).status === 409 && fs.existsSync(path.join(processed, 'exact.png')),
+  );
+  expect(
+    'hold-import sha mismatch: 409, file stays',
+    (await call('POST', 'hold-import', { path: '.processed/alice/exact.png', sha256: '0'.repeat(64), survivor: survivor910 })).status === 409 && fs.existsSync(path.join(processed, 'exact.png')),
+  );
+  const holdExact = await call('POST', 'hold-import', { path: '.processed/alice/exact.png', sha256: sha910, survivor: survivor910, op: 'imp-exact' });
+  expect(
+    'hold-import exact holds the file out of .processed',
+    holdExact.status === 200 && holdExact.kind === 'import' && holdExact.postId === null && holdExact.state === 'held' && holdExact.alreadyGone === false &&
+      holdExact.bytes === png910.length && holdExact.survivor?.path === survivor910.path &&
+      !fs.existsSync(path.join(processed, 'exact.png')) && fs.existsSync(heldAbsOf(holdExact.id)),
+  );
+  expect(
+    'hold-import replay with the same op answers the same entry',
+    (await call('POST', 'hold-import', { path: '.processed/alice/exact.png', sha256: sha910, survivor: survivor910, op: 'imp-exact' })).id === holdExact.id,
+  );
+  expect(
+    'hold-import op replay with another survivor: 409',
+    (await call('POST', 'hold-import', { path: '.processed/alice/exact.png', sha256: sha910, survivor: { path: 'alice/a.png', sha256: sha }, op: 'imp-exact' })).status === 409,
+  );
+  const restoreExact = await call('POST', 'restore', { id: holdExact.id, uid: holdExact.uid });
+  expect(
+    'restore moves the import file back to .processed',
+    restoreExact.status === 200 && restoreExact.state === 'restored' && fs.readFileSync(path.join(processed, 'exact.png')).equals(png910),
+  );
+  const reholdExact = await call('POST', 'hold-import', { path: '.processed/alice/exact.png', sha256: sha910, survivor: survivor910, op: 'imp-exact' });
+  expect('hold-import after restore re-holds under the same id', reholdExact.status === 200 && reholdExact.id === holdExact.id && !fs.existsSync(path.join(processed, 'exact.png')));
+  expect(
+    'purge of an import hold removes the held file, survivor stays',
+    (await call('POST', 'purge', { id: holdExact.id })).status === 200 && !fs.existsSync(heldAbsOf(holdExact.id)) && postDeleted(910) === 0,
+  );
+  // Outside .processed is never taken, wherever it sits in the import folder.
+  fs.mkdirSync(path.join(importDir, 'alice'), { recursive: true });
+  fs.writeFileSync(path.join(importDir, 'alice/outside.png'), png910);
+  expect(
+    'hold-import outside .processed: 409, file stays',
+    (await call('POST', 'hold-import', { path: 'alice/outside.png', sha256: sha910, survivor: survivor910 })).status === 409 && fs.existsSync(path.join(importDir, 'alice/outside.png')),
+  );
+  fs.unlinkSync(path.join(importDir, 'alice/outside.png'));
+  // Near: bytes no post holds, survivor is a different (near) copy.
+  const pngNear = await mkPng('#198');
+  const shaNear = crypto.createHash('sha256').update(pngNear).digest('hex');
+  fs.writeFileSync(path.join(processed, 'near.png'), pngNear);
+  const holdNear = await call('POST', 'hold-import', { path: '.processed/alice/near.png', sha256: shaNear, survivor: survivor910, op: 'imp-near' });
+  expect('hold-import near holds', holdNear.status === 200 && holdNear.kind === 'import' && !fs.existsSync(path.join(processed, 'near.png')) && fs.existsSync(heldAbsOf(holdNear.id)));
+  db.prepare('UPDATE posts SET deleted = 1, deleted_at = ? WHERE id = 910').run(now);
+  expect(
+    'purge of an import hold with a dead survivor: 409, held file stays',
+    (await call('POST', 'purge', { id: holdNear.id })).status === 409 && fs.existsSync(heldAbsOf(holdNear.id)),
+  );
+  db.prepare('UPDATE posts SET deleted = 0, deleted_at = NULL WHERE id = 910').run();
+  expect('purge of the near import hold', (await call('POST', 'purge', { id: holdNear.id })).status === 200 && !fs.existsSync(heldAbsOf(holdNear.id)));
+  // The purged import hold is no tombstone: the same bytes import again.
+  const reimport = path.join(importDir, 'alice/reimport-near.png');
+  fs.writeFileSync(reimport, pngNear);
+  const old = new Date(now - 3600e3);
+  fs.utimesSync(reimport, old, old);
+  const { runImport } = await import('../jobs/importer.js');
+  const summary = await runImport({ log: (m: string) => console.log('[import]', m), stopped: () => false });
+  console.log('[import]', summary);
+  expect(
+    're-import of purged import bytes is not blocked by a tombstone',
+    !!db.prepare('SELECT 1 FROM media WHERE sha256 = ?').get(shaNear) && !fs.existsSync(reimport),
+  );
+  // Already gone: only a verified live survivor may say so.
+  const ghostSha = crypto.createHash('sha256').update('ghost').digest('hex');
+  const ghost = await call('POST', 'hold-import', { path: '.processed/alice/ghost.png', sha256: ghostSha, survivor: survivor910 });
+  expect(
+    'hold-import of a gone file with a live survivor: alreadyGone, no entry',
+    ghost.status === 200 && ghost.ok === true && ghost.alreadyGone === true && ghost.id === null &&
+      !db.prepare("SELECT 1 FROM dedupe_deletes WHERE path = '.processed/alice/ghost.png'").get(),
+  );
+  expect('hold-import of a gone file without a survivor: 409', (await call('POST', 'hold-import', { path: '.processed/alice/ghost.png', sha256: ghostSha })).status === 409);
+  expect(
+    'hold-import of a gone file with a dead survivor: 409',
+    (await call('POST', 'hold-import', { path: '.processed/alice/ghost.png', sha256: ghostSha, survivor: { path: 'alice/dead913.png', sha256: sha913 } })).status === 409,
+  );
+  // Restore refuses when something is back at the original path.
+  const pngBack = await mkPng('#199');
+  const shaBack = crypto.createHash('sha256').update(pngBack).digest('hex');
+  fs.writeFileSync(path.join(processed, 'back.png'), pngBack);
+  const holdBack = await call('POST', 'hold-import', { path: '.processed/alice/back.png', sha256: shaBack, survivor: survivor910 });
+  expect('hold-import for the restore-refusal check holds', holdBack.status === 200 && !fs.existsSync(path.join(processed, 'back.png')));
+  fs.writeFileSync(path.join(processed, 'back.png'), png910);
+  expect(
+    'restore with the original path occupied: 409, held file stays',
+    (await call('POST', 'restore', { id: holdBack.id })).status === 409 && fs.existsSync(heldAbsOf(holdBack.id)),
+  );
+  fs.unlinkSync(path.join(processed, 'back.png'));
+  expect(
+    'restore once the original path is free',
+    (await call('POST', 'restore', { id: holdBack.id })).status === 200 && fs.readFileSync(path.join(processed, 'back.png')).equals(pngBack),
+  );
+  // A crash between recording a hold and moving the file: the held file is
+  // missing, the original is still in .processed. Purge must not claim the
+  // bytes are gone; restore adopts the original as restored.
+  const holdCrash = await call('POST', 'hold-import', { path: '.processed/alice/back.png', sha256: shaBack, survivor: survivor910 });
+  fs.renameSync(heldAbsOf(holdCrash.id), path.join(processed, 'back.png'));
+  expect('purge with the held file missing but the original present: 409', (await call('POST', 'purge', { id: holdCrash.id })).status === 409 && fs.existsSync(path.join(processed, 'back.png')));
+  expect(
+    'restore adopts the original left by an interrupted hold',
+    (await call('POST', 'restore', { id: holdCrash.id })).state === 'restored' && fs.readFileSync(path.join(processed, 'back.png')).equals(pngBack),
+  );
+} else {
+  console.log('SKIP hold-import checks (set IMPORT_DIR=$T/import to run them)');
+}
+
 // The token file is read on every request: a rotated token works at once,
 // the old one stops, and a removed file closes the routes.
 const NEW = 'n'.repeat(40);

@@ -321,7 +321,7 @@ async function prepare(files: IncomingFile[], skipKnown: boolean): Promise<{ ok:
   // Bytes purged through dedupe delete-post count as known to the automatic
   // paths (skipKnown), so import/sync never recreate a purged duplicate. A
   // manual upload (skipKnown off) may still bring the same bytes back.
-  const purged = db.prepare("SELECT 1 FROM dedupe_deletes WHERE sha256 = ? AND state = 'purged' LIMIT 1");
+  const purged = db.prepare("SELECT 1 FROM dedupe_deletes WHERE sha256 = ? AND state = 'purged' AND kind = 'post' LIMIT 1");
   const seen = new Set<string>();
   for (const file of files) {
     const st = await fsp.stat(file.abs).catch(() => null);
@@ -381,7 +381,7 @@ export async function createPost(input: CreatePostInput): Promise<CreatePostResu
   // A source key purged through dedupe delete-post stays purged: sync and
   // import redeliveries of it are already known, never a new post. (The
   // bytes may differ on a redelivery, so the sha check alone is not enough.)
-  if (input.sourceKey && db.prepare("SELECT 1 FROM dedupe_deletes WHERE source_key = ? AND state = 'purged' LIMIT 1").get(input.sourceKey)) {
+  if (input.sourceKey && db.prepare("SELECT 1 FROM dedupe_deletes WHERE source_key = ? AND state = 'purged' AND kind = 'post' LIMIT 1").get(input.sourceKey)) {
     return { postId: null, added: 0, rejected: input.files.map((f) => ({ name: f.name, reason: 'already in the library' })) };
   }
   const { ok, rejected } = await prepare(input.files, input.skipKnown ?? false);
