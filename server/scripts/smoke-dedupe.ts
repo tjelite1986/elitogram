@@ -1,8 +1,9 @@
 /**
  * Smoke test for Grabbit dedupe v1 (server/routes/dedupe.ts). Runs on a
  * throwaway DATA_DIR and MEDIA_ROOT, never on a real library:
- *   T=$(mktemp -d) && mkdir -p $T/data $T/media && \
- *   T=$T DATA_DIR=$T/data MEDIA_ROOT=$T/media npx tsx server/scripts/smoke-dedupe.ts
+ *   T=$(mktemp -d) && mkdir -p $T/data $T/media $T/import && \
+ *   T=$T DATA_DIR=$T/data MEDIA_ROOT=$T/media IMPORT_DIR=$T/import npx tsx server/scripts/smoke-dedupe.ts
+ * IMPORT_DIR is optional; without it the import-redelivery check is skipped.
  * The token file is the script's own: it makes a private temp folder, writes
  * a random token there (0600) and points GRABBIT_DEDUPE_TOKEN_FILE at it
  * before the app is loaded. An inherited GRABBIT_DEDUPE_TOKEN_FILE is ignored,
@@ -298,6 +299,145 @@ expect('clean reports stoppedEarly false when it ran to the end', fin.stoppedEar
   db.prepare('DELETE FROM media WHERE id = ?').run(row.id);
   if (fs.existsSync(abs)) fs.unlinkSync(abs);
 }
+// --- delete-post / restore / purge -------------------------------------------
+// Fresh posts (900+) so the cache checks above cannot interfere. The png
+// bytes are reused; every file gets its own path, as in the real library.
+const addPost = (id: number, rel: string, opts: { deleted?: boolean; sourceKey?: string; mediaId?: number } = {}) => {
+  fs.writeFileSync(path.join(media, rel), png);
+  db.prepare('INSERT INTO posts (id, creator_id, caption, created_at, imported_at, source_key, deleted, deleted_at) VALUES (?,1,?,?,?,?,?,?)').run(
+    id,
+    `del${id}`,
+    now + id,
+    now,
+    opts.sourceKey ?? null,
+    opts.deleted ? 1 : 0,
+    opts.deleted ? now : null,
+  );
+  db.prepare("INSERT INTO media (id, post_id, kind, mime, path, size, sha256, created_at) VALUES (?,?,'image','image/png',?,?,?,?)").run(
+    opts.mediaId ?? id,
+    id,
+    rel,
+    png.length,
+    sha,
+    now,
+  );
+};
+const postDeleted = (id: number) => (db.prepare('SELECT deleted FROM posts WHERE id = ?').pluck().get(id) as number | undefined) ?? null;
+expect('delete-post without token: 401', (await call('POST', 'delete-post', { path: 'alice/a.png', sha256: sha }, null)).status === 401);
+expect('restore without token: 401', (await call('POST', 'restore', { id: 1 }, null)).status === 401);
+expect('purge without token: 401', (await call('POST', 'purge', { id: 1 }, null)).status === 401);
+// Post 900 gets its own bytes, so the tombstone checks below cannot pass
+// merely because another post holds the same png.
+const png900 = await sharp({ create: { width: 64, height: 64, channels: 3, background: '#33c' } }).png().toBuffer();
+const sha900 = crypto.createHash('sha256').update(png900).digest('hex');
+fs.writeFileSync(path.join(media, 'alice/del900.png'), png900);
+db.prepare("INSERT INTO posts (id, creator_id, caption, created_at, imported_at, source_key) VALUES (900,1,'del900',?,?, 'ig:del900')").run(now + 900, now);
+db.prepare("INSERT INTO media (id, post_id, kind, mime, path, size, sha256, created_at) VALUES (900,900,'image','image/png','alice/del900.png',?,?,?)").run(png900.length, sha900, now);
+const del900 = await call('POST', 'delete-post', { path: 'alice/del900.png', sha256: sha900, op: 'op-900' });
+expect(
+  'delete-post holds the post',
+  del900.status === 200 && del900.postId === 900 && del900.bytes === png900.length && typeof del900.uid === 'string' && del900.state === 'held' && postDeleted(900) === 1 && exists('alice/del900.png'),
+);
+const replay900 = await call('POST', 'delete-post', { path: 'alice/del900.png', sha256: sha900, op: 'op-900' });
+expect('same op answers the same entry', replay900.status === 200 && replay900.id === del900.id && replay900.uid === del900.uid);
+expect('same op for another file: 409', (await call('POST', 'delete-post', { path: 'alice/a.png', sha256: sha, op: 'op-900' })).status === 409);
+const adopt900 = await call('POST', 'delete-post', { path: 'alice/del900.png', sha256: sha900 });
+expect('delete-post again adopts the held entry', adopt900.status === 200 && adopt900.id === del900.id && adopt900.alreadyDeleted === false);
+const res900 = await call('POST', 'restore', { id: del900.id, uid: del900.uid });
+expect('restore un-deletes the post', res900.status === 200 && res900.state === 'restored' && postDeleted(900) === 0 && exists('alice/del900.png'));
+expect('purge of a restored (live) post: 409', (await call('POST', 'purge', { id: del900.id, uid: del900.uid })).status === 409);
+const re900 = await call('POST', 'delete-post', { path: 'alice/del900.png', sha256: sha900, op: 'op-900' });
+expect('delete-post after restore re-holds under the same id', re900.status === 200 && re900.id === del900.id && postDeleted(900) === 1);
+const purge900 = await call('POST', 'purge', { id: del900.id, uid: del900.uid });
+expect(
+  'purge removes post, media row and file',
+  purge900.status === 200 &&
+    purge900.state === 'purged' &&
+    purge900.files === 1 &&
+    !exists('alice/del900.png') &&
+    postDeleted(900) === null &&
+    !db.prepare('SELECT 1 FROM media WHERE id = 900').get(),
+);
+expect('purge twice answers the purged entry', (await call('POST', 'purge', { id: del900.id })).alreadyPurged === true);
+expect('restore after purge: 409', (await call('POST', 'restore', { id: del900.id })).status === 409);
+expect('delete-post replay after purge answers the same entry', (await call('POST', 'delete-post', { path: 'alice/del900.png', sha256: sha900, op: 'op-900' })).id === del900.id);
+// The purged row is a tombstone: automatic paths must not recreate the post,
+// by source key or by bytes, but a manual upload of the same bytes may.
+const { createPost } = await import('../library.js');
+const redeliver = path.join(T, 'redeliver.png');
+fs.writeFileSync(redeliver, png900);
+const byKey = await createPost({ author: { creatorId: 1 }, sourceKey: 'ig:del900', files: [{ abs: redeliver, name: 'redeliver.png' }], skipKnown: true });
+expect('redelivery of a purged source key creates nothing', byKey.postId === null && fs.existsSync(redeliver));
+const bySha = await createPost({ author: { creatorId: 1 }, sourceKey: 'ig:other', files: [{ abs: redeliver, name: 'redeliver.png' }], skipKnown: true });
+expect('redelivery of purged bytes creates nothing', bySha.postId === null && fs.existsSync(redeliver));
+const manual = await createPost({ author: { creatorId: 1 }, files: [{ abs: redeliver, name: 'redeliver.png' }] });
+expect('manual upload of the same bytes still works', manual.postId !== null);
+addPost(901, 'alice/del901.png');
+const mismatch = await call('POST', 'delete-post', { path: 'alice/del901.png', sha256: '0'.repeat(64) });
+expect('sha mismatch: 409 with fix, post untouched', mismatch.status === 409 && typeof mismatch.fix === 'string' && postDeleted(901) === 0);
+expect('bad sha256: 400', (await call('POST', 'delete-post', { path: 'alice/del901.png', sha256: 'xyz' })).status === 400);
+expect('missing file: 409', (await call('POST', 'delete-post', { path: 'alice/nope.png', sha256: sha })).status === 409);
+addPost(902, 'alice/del902a.png');
+fs.writeFileSync(path.join(media, 'alice/del902b.png'), png);
+db.prepare("INSERT INTO media (id, post_id, kind, mime, path, size, sha256, created_at) VALUES (903,902,'image','image/png','alice/del902b.png',?,?,?)").run(png.length, sha, now);
+const multi = await call('POST', 'delete-post', { path: 'alice/del902a.png', sha256: sha });
+expect('multi-media post: 409 with fix, post untouched', multi.status === 409 && typeof multi.fix === 'string' && postDeleted(902) === 0);
+addPost(904, 'alice/del904.png', { deleted: true });
+const del904 = await call('POST', 'delete-post', { path: 'alice/del904.png', sha256: sha });
+expect('already soft-deleted post is adopted', del904.status === 200 && del904.alreadyDeleted === true && postDeleted(904) === 1);
+expect('restore of the adopted post', (await call('POST', 'restore', { uid: del904.uid })).status === 200 && postDeleted(904) === 0);
+expect('purge with a wrong uid: 404', (await call('POST', 'purge', { id: del904.id, uid: 'nope' })).status === 404);
+expect('purge of an unknown id: 404', (await call('POST', 'purge', { id: 999999 })).status === 404);
+// A post restored in the UI while held must not be purged.
+addPost(905, 'alice/del905.png');
+const del905 = await call('POST', 'delete-post', { path: 'alice/del905.png', sha256: sha });
+db.prepare('UPDATE posts SET deleted = 0, deleted_at = NULL WHERE id = 905').run();
+expect('purge after a UI restore: 409, file stays', (await call('POST', 'purge', { id: del905.id })).status === 409 && exists('alice/del905.png'));
+expect('restore adopts the UI restore', (await call('POST', 'restore', { id: del905.id })).state === 'restored');
+// Orphan files: held, restored and purged the same way, with postId null.
+fs.writeFileSync(path.join(media, 'alice/orphan.png'), png);
+const orphan = await call('POST', 'delete-post', { path: 'alice/orphan.png', sha256: sha });
+expect('orphan file is held', orphan.status === 200 && orphan.postId === null && orphan.orphan === true && exists('alice/orphan.png'));
+const orphanPurge = await call('POST', 'purge', { id: orphan.id, uid: orphan.uid });
+expect('orphan purge removes the file', orphanPurge.status === 200 && orphanPurge.files === 1 && !exists('alice/orphan.png'));
+fs.writeFileSync(path.join(media, 'alice/orphan2.png'), png);
+const orphan2 = await call('POST', 'delete-post', { path: 'alice/orphan2.png', sha256: sha });
+expect('orphan restore keeps the file', (await call('POST', 'restore', { id: orphan2.id })).status === 200 && exists('alice/orphan2.png'));
+expect('orphan purge after restore: 409', (await call('POST', 'purge', { id: orphan2.id })).status === 409 && exists('alice/orphan2.png'));
+// Creator pictures, stories and thumbnails are not posts.
+fs.mkdirSync(path.join(media, '_avatars'), { recursive: true });
+fs.writeFileSync(path.join(media, '_avatars/c1.webp'), png);
+db.prepare("UPDATE creators SET avatar_path = '_avatars/c1.webp' WHERE id = 1").run();
+const avatarSha = crypto.createHash('sha256').update(png).digest('hex');
+expect('creator picture: 409', (await call('POST', 'delete-post', { path: '_avatars/c1.webp', sha256: avatarSha })).status === 409 && exists('_avatars/c1.webp'));
+db.prepare("INSERT INTO users (id, username, password_hash, created_at) VALUES (1,'smoke','x',?)").run(now);
+fs.mkdirSync(path.join(media, '_stories'), { recursive: true });
+fs.writeFileSync(path.join(media, '_stories/s1.png'), png);
+db.prepare("INSERT INTO stories (id, user_id, kind, mime, path, created_at, expires_at) VALUES (1,1,'image','image/png','_stories/s1.png',?,?)").run(now, now + 86400000);
+expect('story: 409', (await call('POST', 'delete-post', { path: '_stories/s1.png', sha256: avatarSha })).status === 409 && exists('_stories/s1.png'));
+expect('thumbnail: 409', (await call('POST', 'delete-post', { path: currentThumb, sha256: avatarSha })).status === 409);
+// Import redelivery of a held/purged post: only when the caller gave the
+// smoke test a throwaway IMPORT_DIR (see the header), never a real one.
+if (process.env.IMPORT_DIR && path.resolve(process.env.IMPORT_DIR).startsWith(path.resolve(T) + path.sep)) {
+  const importDir = path.resolve(process.env.IMPORT_DIR);
+  fs.mkdirSync(path.join(importDir, 'alice'), { recursive: true });
+  // Sidecar naming a purged source key (ig:del900): done, not recreated.
+  fs.writeFileSync(path.join(importDir, 'alice/again.png'), png900);
+  fs.writeFileSync(path.join(importDir, 'alice/again.json'), JSON.stringify({ source: 'instagram', shortcode: 'del900' }));
+  const old = new Date(now - 3600e3);
+  fs.utimesSync(path.join(importDir, 'alice/again.png'), old, old);
+  fs.utimesSync(path.join(importDir, 'alice/again.json'), old, old);
+  const { runImport } = await import('../jobs/importer.js');
+  const summary = await runImport({ log: (m: string) => console.log('[import]', m), stopped: () => false });
+  console.log('[import]', summary);
+  expect(
+    'import does not recreate a purged post',
+    !db.prepare("SELECT 1 FROM posts WHERE source_key = 'ig:del900'").get() && fs.existsSync(path.join(importDir, '.processed/alice/again.png')),
+  );
+} else {
+  console.log('SKIP import redelivery check (set IMPORT_DIR=$T/import to run it)');
+}
+
 // The token file is read on every request: a rotated token works at once,
 // the old one stops, and a removed file closes the routes.
 const NEW = 'n'.repeat(40);

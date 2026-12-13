@@ -321,4 +321,31 @@ export const migrations: string[] = [
   CREATE TRIGGER ident_alias_upd AFTER UPDATE ON creator_aliases
     BEGIN UPDATE creators SET ident_seq = ident_seq + 1 WHERE id IN (OLD.creator_id, NEW.creator_id); END;
   `,
+  // Dedupe delete-post (additive): one held entry per delete Grabbit started
+  // through /api/dedupe/v1/delete-post. state 'held' = the post is
+  // soft-deleted (or the file is an orphan) and can be restored or purged;
+  // 'restored' = undone; 'purged' = permanently removed, and the row stays
+  // as a tombstone so sync/import do not recreate the post from its
+  // source_key or bytes. post_id/media_id deliberately have no foreign key:
+  // the tombstone must outlive the purged post. Older images ignore it.
+  `
+  CREATE TABLE dedupe_deletes (
+    id INTEGER PRIMARY KEY,
+    uid TEXT NOT NULL UNIQUE,
+    op TEXT UNIQUE,
+    post_id INTEGER,
+    media_id INTEGER,
+    path TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    source_key TEXT,
+    was_deleted INTEGER NOT NULL DEFAULT 0,
+    state TEXT NOT NULL DEFAULT 'held' CHECK (state IN ('held','restored','purged')),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX dedupe_deletes_post ON dedupe_deletes(post_id, state);
+  CREATE INDEX dedupe_deletes_sha ON dedupe_deletes(sha256, state);
+  CREATE INDEX dedupe_deletes_source ON dedupe_deletes(source_key, state);
+  `,
 ];
