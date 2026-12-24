@@ -255,6 +255,91 @@ async function setAside(abs: string, sub: string): Promise<void> {
   await moveFile(abs, target).catch(() => undefined);
 }
 
+/** True when any media file — or a partial download, which is a media file still being copied — remains anywhere under `dir`. */
+async function hasMediaUnder(dir: string): Promise<boolean> {
+  const entries = await fsp.readdir(dir, { withFileTypes: true }).catch(() => [] as fs.Dirent[]);
+  for (const e of entries) {
+    const abs = path.join(dir, e.name);
+    if (e.isDirectory()) {
+      if (await hasMediaUnder(abs)) return true;
+      continue;
+    }
+    if (e.isFile() && (MEDIA_EXT.test(e.name) || PARTIAL.test(e.name))) return true;
+  }
+  return false;
+}
+
+/** Every file left anywhere under `dir`, named relative to it. */
+async function filesUnder(dir: string, base: string, out: string[]): Promise<void> {
+  const entries = await fsp.readdir(dir, { withFileTypes: true }).catch(() => [] as fs.Dirent[]);
+  for (const e of entries) {
+    const abs = path.join(dir, e.name);
+    if (e.isDirectory()) await filesUnder(abs, base, out);
+    else out.push(path.relative(base, abs));
+  }
+}
+
+/**
+ * Removes source folders from the import folder once an import run is done
+ * with them. A folder the importer walked (a creator folder, or a subfolder
+ * inside one) goes away when every media file that was in it has been handled
+ * — imported, already known, or rejected and moved out — and no media file
+ * remains in it: a file that is still too new, or one no creator matched,
+ * keeps its folder. Removal is recursive, so a leftover file that is neither
+ * media nor a recognised sidecar (the kind that used to keep an otherwise
+ * empty folder alive forever) goes with it, and each such file is named in
+ * the log. Folders left empty are pruned too. The import root itself and the
+ * dot-folders (.processed, .rejected, .dedupe-held) are never removed, every
+ * path is checked to stay under the import folder, and the caller never calls
+ * this on a run that was stopped early.
+ */
+async function cleanupImportDirs(ctx: JobContext, files: PendingFile[]): Promise<number> {
+  const root = path.resolve(config.importDir);
+  const addAncestors = (set: Set<string>, abs: string) => {
+    let d = path.dirname(abs);
+    while (d !== root && d.startsWith(root + path.sep)) {
+      set.add(d);
+      d = path.dirname(d);
+    }
+  };
+  const mediaDirs = new Set<string>();
+  const seenDirs = new Set<string>();
+  for (const f of files) {
+    addAncestors(seenDirs, f.abs);
+    if (MEDIA_EXT.test(f.rel)) addAncestors(mediaDirs, f.abs);
+  }
+  let removed = 0;
+  const deepestFirst = [...seenDirs].sort((a, b) => b.split(path.sep).length - a.split(path.sep).length);
+  for (const dir of deepestFirst) {
+    if (ctx.stopped()) break;
+    const resolved = path.resolve(dir);
+    // Guards: never the import root, never outside it, never a dot-folder.
+    if (resolved === root || !resolved.startsWith(root + path.sep)) continue;
+    if (path.relative(root, resolved).split(path.sep)[0].startsWith('.')) continue;
+    const st = await fsp.lstat(resolved).catch(() => null);
+    if (!st || !st.isDirectory() || st.isSymbolicLink()) continue;
+    const rel = path.relative(root, resolved);
+    if (!mediaDirs.has(resolved)) {
+      // The folder held no media this run: prune it only once it is empty.
+      const entries = await fsp.readdir(resolved).catch(() => null);
+      if (entries && entries.length === 0 && (await fsp.rmdir(resolved).then(() => true).catch(() => false))) {
+        removed++;
+        ctx.log(`Removed empty import folder ${rel}`);
+      }
+      continue;
+    }
+    if (await hasMediaUnder(resolved)) continue;
+    const leftovers: string[] = [];
+    await filesUnder(resolved, resolved, leftovers);
+    await fsp.rm(resolved, { recursive: true, force: true }).catch(() => undefined);
+    if (!fs.existsSync(resolved)) {
+      removed++;
+      ctx.log(`Removed imported folder ${rel}${leftovers.length ? ` (with leftover files: ${leftovers.join(', ')})` : ''}`);
+    }
+  }
+  return removed;
+}
+
 export async function runImport(ctx: JobContext): Promise<string> {
   const files = await scanImportDir();
   const ready = files.filter((f) => !f.young && MEDIA_EXT.test(f.rel));
@@ -432,6 +517,10 @@ export async function runImport(ctx: JobContext): Promise<string> {
     }
   }
   for (const u of unmatched.slice(0, 50)) ctx.log(`Unmatched ${u}`);
+  // Source-folder cleanup runs last, and never on a run stopped early: a
+  // stopped run has not handled everything its folders held.
+  let cleaned = 0;
+  if (!ctx.stopped()) cleaned = await cleanupImportDirs(ctx, files);
   const parts = [`${posts} posts / ${media} files imported`];
   if (newCreators) parts.push(`${newCreators} new creators`);
   if (known) parts.push(`${known} already in the library`);
@@ -439,6 +528,7 @@ export async function runImport(ctx: JobContext): Promise<string> {
   if (rejected) parts.push(`${rejected} rejected (moved to ${REJECTED_DIR})`);
   if (unmatched.length) parts.push(`${unmatched.length} unmatched left in place`);
   if (young) parts.push(`${young} too new, skipped`);
+  if (cleaned) parts.push(`${cleaned} import folder(s) removed`);
   return parts.join(', ');
 }
 
