@@ -6,9 +6,10 @@ import { creatorScopeSql, parseClassify, refuseScoped, scopeOf, scopeSql } from 
 import { parseCursor, cursorSql, nextCursor, gridTiles, mentionOriginVisibleSql, mentionTargetSql, POST_FROM, visible } from '../views.js';
 import { parseUpload } from '../media/upload.js';
 import { APP_DIRS, isReservedName, mediaAbs, mediaRel, placeFile, sniffBuffer, sniffFile, validateHandle } from '../media/files.js';
-import { createCreator, createPost, creatorIdentityRev, findCreatorByName, MediaRejected, moveMediaToAuthor, reindexCreator, returnMediaHome, withMoveLock } from '../library.js';
+import { addMediaToPost, createCreator, createPost, creatorIdentityRev, findCreatorByName, MediaRejected, moveMediaToAuthor, reindexCreator, returnMediaHome, withMoveLock } from '../library.js';
 import { notify } from '../notify.js';
 import fsp from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { tpdb, tpdbPerformerUrl, TpdbError, type PerformerMeta } from '../tpdb.js';
 import { thenude, thenudeCovers, parseThenudeUrl, parseThenudeCoverUrl, parseThenudeFavouritesUrl, ThenudeError, type ThenudeMeta, type ThenudeFavouriteRow } from '../thenude.js';
 import { tpdbStatus } from './tpdb.js';
@@ -1237,7 +1238,70 @@ creators.post(
     if (!ref) throw new HttpError(400, 'That is not a TheNude cover URL');
     const existing = coverPostOf(ref.id);
     if (existing) {
-      res.json({ ok: true, already: true, post_id: existing.id, fetched: 0, total: 0 });
+      // Repair path: posts downloaded while the cover-page parser missed
+      // the gallery pictures hold only the cover picture. Re-read the
+      // album and append, in gallery order, the pictures the post does
+      // not already hold (matched by sha256, so a complete post is a
+      // plain already-downloaded answer and nothing is duplicated). An
+      // album that cannot be fetched right now also keeps that answer.
+      let albumNow: Awaited<ReturnType<typeof thenudeCovers.getCoverAlbum>> | null = null;
+      try {
+        albumNow = await thenudeCovers.getCoverAlbum(ref.url);
+      } catch {
+        albumNow = null;
+      }
+      const haveRows = db.prepare('SELECT sha256 FROM media WHERE post_id = ?').all(existing.id) as { sha256: string }[];
+      const total = albumNow ? 1 + albumNow.gallery_image_urls.length : 0;
+      if (!albumNow || haveRows.length >= total) {
+        res.json({ ok: true, already: true, post_id: existing.id, fetched: 0, total });
+        return;
+      }
+      const have = new Set(haveRows.map((r) => r.sha256));
+      const missing: { buf: Buffer; ext: string; n: number }[] = [];
+      let galleryFailed = 0;
+      for (let i = 0; i < albumNow.gallery_image_urls.length; i++) {
+        try {
+          const buf = await thenudeCovers.getImage(albumNow.gallery_image_urls[i]);
+          const sniff = sniffBuffer(buf);
+          if (!sniff || sniff.kind !== 'image') {
+            galleryFailed++;
+            continue;
+          }
+          const sha = createHash('sha256').update(buf).digest('hex');
+          if (!have.has(sha)) missing.push({ buf, ext: sniff.ext, n: i + 1 });
+        } catch (e) {
+          if (e instanceof ThenudeError && e.code === 'rate-limited') throw new HttpError(thenudeStatus(e), e.message);
+          galleryFailed++;
+        }
+      }
+      if (!missing.length) {
+        res.json({ ok: true, already: true, post_id: existing.id, fetched: haveRows.length, total });
+        return;
+      }
+      const dir = mediaAbs(`${APP_DIRS.tmp}/tncover-repair-${c.id}-${ref.id}-${Date.now()}`);
+      await fsp.mkdir(dir, { recursive: true });
+      try {
+        const files = [] as { abs: string; name: string }[];
+        for (const m of missing) {
+          const name = `gallery-${m.n}${m.ext}`;
+          const abs = `${dir}/${name}`;
+          await fsp.writeFile(abs, m.buf);
+          files.push({ abs, name });
+        }
+        const result = await addMediaToPost(existing.id, files);
+        res.json({
+          ok: true,
+          already: false,
+          repaired: true,
+          post_id: existing.id,
+          fetched: haveRows.length + result.added,
+          total,
+          gallery_failed: galleryFailed,
+          added: result.added,
+        });
+      } finally {
+        await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+      }
       return;
     }
     let album: Awaited<ReturnType<typeof thenudeCovers.getCoverAlbum>>;
