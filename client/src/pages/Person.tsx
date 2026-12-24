@@ -7,7 +7,7 @@ import { Avatar, Modal, Switch, errorText, useConfirm, useInfinite, usePageTitle
 
 interface PerformerMeta {
   tpdb_id: string;
-  source: 'tpdb' | 'thenude';
+  source: string;
   source_id: string | null;
   source_url: string | null;
   slug: string | null;
@@ -30,6 +30,26 @@ interface PerformerMeta {
   images: string[];
   fetched_at: number | null;
 }
+
+const SOURCE_NAMES: Record<string, string> = {
+  tpdb: 'ThePornDB',
+  thenude: 'TheNude',
+  iafd: 'IAFD',
+  boobpedia: 'Boobpedia',
+  afdb: 'Adult Film Database',
+  europornstar: 'EuroPornstar',
+};
+const sourceNameOf = (source: string): string => SOURCE_NAMES[source] ?? source;
+
+/** Paste-a-profile-link sources for the performer dialog, with the URL
+ * shape each one expects. ThePornDB is searched instead of pasted. */
+const LINK_SOURCES: { key: string; label: string; placeholder: string }[] = [
+  { key: 'thenude', label: 'TheNude', placeholder: 'https://www.thenude.com/Eufrat_3278.htm' },
+  { key: 'iafd', label: 'IAFD', placeholder: 'https://www.iafd.com/person.rme/id=…' },
+  { key: 'boobpedia', label: 'Boobpedia', placeholder: 'https://www.boobpedia.com/boobs/Veronica_da_Souza' },
+  { key: 'afdb', label: 'Adult Film Database', placeholder: 'https://www.adultfilmdatabase.com/actor/veronica-da-souza-34857/' },
+  { key: 'europornstar', label: 'EuroPornstar', placeholder: 'https://www.europornstar.com/Veronica-Da-Souza/' },
+];
 
 interface Creator {
   id: number;
@@ -67,7 +87,7 @@ export function Person() {
   const [syncing, setSyncing] = useState('');
   const [selecting, setSelecting] = useState(false);
   const [performerOpen, setPerformerOpen] = useState(false);
-  const [performerSource, setPerformerSource] = useState<'tpdb' | 'thenude'>('tpdb');
+  const [performerSource, setPerformerSource] = useState<string>('tpdb');
   const [selected, setSelected] = useState<number[]>([]);
   const grid = useInfinite<Tile>(`/api/creators/${encodeURIComponent(handle)}/posts`);
   const nav = useNavigate();
@@ -157,7 +177,7 @@ export function Person() {
   const unlinkPerformer = async (p: PerformerMeta) => {
     const ok = await confirm({
       title: `Remove the ${p.source === 'thenude' ? 'TheNude' : 'ThePornDB'} link?`,
-      body: `${p.name} (${p.source === 'thenude' ? 'TheNude' : 'ThePornDB'}) will no longer be linked to @${c.handle}. Any other performer link stays, and the profile's own name, bio and picture stay as they are.`,
+      body: `${p.name} (${sourceNameOf(p.source)}) will no longer be linked to @${c.handle}. Any other performer link stays, and the profile's own name, bio and picture stay as they are.`,
       confirmLabel: 'Remove link',
       danger: true,
     });
@@ -172,7 +192,6 @@ export function Person() {
   };
 
   const performers: PerformerMeta[] = c.performers?.length ? c.performers : c.performer ? [c.performer] : [];
-  const missingSource: 'tpdb' | 'thenude' = performers.some((x) => x.source === 'tpdb') ? 'thenude' : 'tpdb';
 
   const toggleSelect = (id: number) => setSelected((list) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]));
 
@@ -290,15 +309,15 @@ export function Person() {
             </button>
           )}
           {selecting && selected.length > 0 && <span className="hint">The first selected post becomes the stack.</span>}
-          {c.adult && performers.length < 2 && (
+          {c.adult && (
             <button
               className="btn secondary small"
               onClick={() => {
-                setPerformerSource(missingSource);
+                setPerformerSource('tpdb');
                 setPerformerOpen(true);
               }}
             >
-              {performers.length === 0 ? 'Add performer metadata' : `Add ${missingSource === 'thenude' ? 'TheNude' : 'ThePornDB'} metadata`}
+              {performers.length === 0 ? 'Add performer metadata' : 'Add another source'}
             </button>
           )}
         </div>
@@ -557,6 +576,7 @@ const INFO_ROWS: [string, string][] = [
   ['Born', 'born_text'],
   ['First seen', 'first_seen'],
   ['Last seen', 'last_seen'],
+  ['Years active', 'years_active'],
   ['Body type', 'body_type'],
   ['Breasts', 'breasts'],
   ['Activities', 'activities'],
@@ -712,7 +732,7 @@ function ThenudeCovers({ c }: { c: Creator }) {
 }
 
 function PerformerSection({ c, p, onUnlink, onChangeMatch, onReload }: { c: Creator; p: PerformerMeta; onUnlink: () => void; onChangeMatch: () => void; onReload: () => void }) {
-  const sourceName = p.source === 'thenude' ? 'TheNude' : 'ThePornDB';
+  const sourceName = sourceNameOf(p.source);
   const { can } = useSession();
   const toast = useToast();
   const [bioOpen, setBioOpen] = useState(false);
@@ -867,8 +887,9 @@ interface FavChange {
  * birthplaces on performer links that already exist (preview first;
  * nothing is written until Apply, and conflicts are never overwritten).
  */
-function PerformerDialog({ c, initialSource, onClose, onDone }: { c: Creator; initialSource: 'tpdb' | 'thenude'; onClose: () => void; onDone: () => void }) {
-  const [source, setSource] = useState<'tpdb' | 'thenude'>(initialSource);
+function PerformerDialog({ c, initialSource, onClose, onDone }: { c: Creator; initialSource: string; onClose: () => void; onDone: () => void }) {
+  const [tab, setTab] = useState<'tpdb' | 'link'>(initialSource === 'tpdb' ? 'tpdb' : 'link');
+  const [linkSource, setLinkSource] = useState<string>(initialSource === 'tpdb' ? 'thenude' : initialSource);
   const [q, setQ] = useState(c.display_name && c.display_name !== c.handle ? c.display_name : c.handle);
   const [results, setResults] = useState<PerformerMeta[] | null>(null);
   const [picked, setPicked] = useState<PerformerMeta | null>(null);
@@ -921,7 +942,10 @@ function PerformerDialog({ c, initialSource, onClose, onDone }: { c: Creator; in
     setError('');
     setTnCandidate(null);
     try {
-      const r = await post<{ candidate: ThenudeCandidate }>(`/api/creators/${c.id}/performer/thenude/preview`, { url: tnUrl });
+      const r =
+        linkSource === 'thenude'
+          ? await post<{ candidate: ThenudeCandidate }>(`/api/creators/${c.id}/performer/thenude/preview`, { url: tnUrl })
+          : await post<{ candidate: ThenudeCandidate }>(`/api/creators/${c.id}/performer/web/preview`, { source: linkSource, url: tnUrl });
       setTnCandidate(r.candidate);
     } catch (err) {
       setError(errorText(err));
@@ -935,8 +959,12 @@ function PerformerDialog({ c, initialSource, onClose, onDone }: { c: Creator; in
     setBusy(true);
     setError('');
     try {
-      await post(`/api/creators/${c.id}/performer/thenude`, { url: tnPicked.source_url });
-      toast({ text: `Linked ${tnPicked.name} from TheNude` });
+      if (linkSource === 'thenude') {
+        await post(`/api/creators/${c.id}/performer/thenude`, { url: tnPicked.source_url });
+      } else {
+        await post(`/api/creators/${c.id}/performer/web`, { source: linkSource, url: tnPicked.source_url });
+      }
+      toast({ text: `Linked ${tnPicked.name} from ${sourceNameOf(linkSource)}` });
       onDone();
     } catch (err) {
       setError(errorText(err));
@@ -984,14 +1012,14 @@ function PerformerDialog({ c, initialSource, onClose, onDone }: { c: Creator; in
       {!picked && !tnPicked ? (
         <>
           <div className="row wrap" style={{ gap: 8, marginBottom: 12 }}>
-            <button type="button" className={source === 'tpdb' ? 'btn small' : 'btn secondary small'} onClick={() => setSource('tpdb')}>
+            <button type="button" className={tab === 'tpdb' ? 'btn small' : 'btn secondary small'} onClick={() => setTab('tpdb')}>
               ThePornDB search
             </button>
-            <button type="button" className={source === 'thenude' ? 'btn small' : 'btn secondary small'} onClick={() => setSource('thenude')}>
-              TheNude link
+            <button type="button" className={tab === 'link' ? 'btn small' : 'btn secondary small'} onClick={() => setTab('link')}>
+              Paste a profile link
             </button>
           </div>
-          {source === 'tpdb' ? (
+          {tab === 'tpdb' ? (
             <>
               <form onSubmit={search}>
                 <label>
@@ -1037,9 +1065,27 @@ function PerformerDialog({ c, initialSource, onClose, onDone }: { c: Creator; in
             <>
               <form onSubmit={previewThenude}>
                 <label>
-                  <span className="label">TheNude profile URL</span>
+                  <span className="label">Source</span>
+                  <select
+                    value={linkSource}
+                    onChange={(e) => {
+                      setLinkSource(e.target.value);
+                      setTnCandidate(null);
+                      setTnPicked(null);
+                      setError('');
+                    }}
+                  >
+                    {LINK_SOURCES.map((ls) => (
+                      <option key={ls.key} value={ls.key}>
+                        {ls.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label style={{ marginTop: 8 }}>
+                  <span className="label">{sourceNameOf(linkSource)} profile URL</span>
                   <div className="row">
-                    <input value={tnUrl} onChange={(e) => setTnUrl(e.target.value)} placeholder="https://www.thenude.com/Eufrat_3278.htm" autoFocus />
+                    <input value={tnUrl} onChange={(e) => setTnUrl(e.target.value)} placeholder={LINK_SOURCES.find((ls) => ls.key === linkSource)?.placeholder} autoFocus />
                     <button className="btn" disabled={busy || !tnUrl.trim()}>
                       {busy ? 'Fetching…' : 'Fetch preview'}
                     </button>
@@ -1047,7 +1093,7 @@ function PerformerDialog({ c, initialSource, onClose, onDone }: { c: Creator; in
                 </label>
               </form>
               <p className="hint" style={{ marginTop: 8 }}>
-                For performers ThePornDB does not carry. The server fetches and parses the page; nothing is stored until you confirm.
+                For performers ThePornDB does not carry, or as an extra source next to it. The server fetches and parses the page; nothing is stored until you confirm. Each source is stored separately and never overwrites another source's values.
               </p>
               {tnCandidate && (
                 <button
@@ -1176,7 +1222,7 @@ function PerformerDialog({ c, initialSource, onClose, onDone }: { c: Creator; in
           </div>
           <p className="hint" style={{ marginTop: 12 }}>
             Link this performer to @{c.handle}? The metadata is stored on the profile. Fields the profile already has (name, bio,
-            picture) are kept — only empty ones are filled from TheNude.
+            picture) are kept — only empty ones are filled from {sourceNameOf(linkSource)}.
           </p>
           {error && <div className="hint" style={{ marginTop: 8 }}>{error}</div>}
           <div className="modal-actions">
