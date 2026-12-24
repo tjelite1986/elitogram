@@ -12,6 +12,7 @@ import fsp from 'node:fs/promises';
 import { tpdb, tpdbPerformerUrl, TpdbError, type PerformerMeta } from '../tpdb.js';
 import { tpdbStatus } from './tpdb.js';
 import { squareAvatar } from '../jobs/maintenance.js';
+import { cachePerformerImages, removePerformerImageFiles } from '../media/performerImages.js';
 
 export const creators = Router();
 
@@ -62,15 +63,30 @@ function loadCreator(req: Request, handle: string, { allowLimited = false } = {}
   return c;
 }
 
+function parseStringArray(json: unknown): string[] {
+  try {
+    const a = JSON.parse(String(json ?? '[]'));
+    return Array.isArray(a) ? a.filter((x: unknown): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
 /** The stored ThePornDB performer link of a creator, as the client shows it. */
 function performerJson(m: any): Record<string, unknown> {
-  let aliases: string[] = [];
+  let rawExtras: any = {};
   try {
-    const a = JSON.parse(m.aliases);
-    if (Array.isArray(a)) aliases = a.filter((x: unknown): x is string => typeof x === 'string');
+    const e = JSON.parse(m.extras || '{}');
+    if (e && typeof e === 'object' && !Array.isArray(e)) rawExtras = e;
   } catch {
-    aliases = [];
+    rawExtras = {};
   }
+  const extras: Record<string, string> = {};
+  for (const [k, v] of Object.entries(rawExtras)) if (typeof v === 'string' && v) extras[k] = v;
+  const sites = (Array.isArray(rawExtras.sites) ? rawExtras.sites : [])
+    .filter((s: any) => s && typeof s.name === 'string' && typeof s.url === 'string')
+    .map((s: any) => ({ name: s.name, url: s.url }));
+  const countsRaw = rawExtras.counts && typeof rawExtras.counts === 'object' ? rawExtras.counts : {};
   return {
     tpdb_id: m.tpdb_id,
     slug: m.slug,
@@ -82,9 +98,19 @@ function performerJson(m: any): Record<string, unknown> {
     nationality: m.nationality,
     gender: m.gender,
     birthplace: m.birthplace,
-    aliases,
+    aliases: parseStringArray(m.aliases),
     url: tpdbPerformerUrl(m as PerformerMeta),
     updated_at: m.updated_at,
+    extras,
+    sites,
+    studios: Array.isArray(rawExtras.studios) ? rawExtras.studios.filter((x: unknown): x is string => typeof x === 'string') : [],
+    counts: {
+      scenes: Number.isInteger(countsRaw.scenes) ? countsRaw.scenes : null,
+      movies: Number.isInteger(countsRaw.movies) ? countsRaw.movies : null,
+    },
+    // Locally cached gallery (served paths, poster first) -- never a hotlink.
+    images: parseStringArray(m.images),
+    fetched_at: m.fetched_at ?? null,
   };
 }
 
@@ -656,6 +682,90 @@ function loadCreatorById(req: Request, id: number): any {
   return c;
 }
 
+const EXTRAS_MAX_JSON = 32_768;
+
+/** The extras column value for a fetched detail, size-bounded. */
+function extrasJsonOf(meta: PerformerMeta): string {
+  const extras: Record<string, unknown> = { ...meta.extras, sites: meta.sites, studios: meta.studios, counts: meta.counts };
+  let json = JSON.stringify(extras);
+  // Bound the column: studios go first, then sites; the fields stay.
+  while (json.length > EXTRAS_MAX_JSON && (extras.studios as string[]).length) {
+    (extras.studios as string[]).pop();
+    json = JSON.stringify(extras);
+  }
+  while (json.length > EXTRAS_MAX_JSON && (extras.sites as unknown[]).length) {
+    (extras.sites as unknown[]).pop();
+    json = JSON.stringify(extras);
+  }
+  return json;
+}
+
+/**
+ * Stores a fetched performer detail on a creator: the link row is replaced
+ * (attach, change-match and refresh all land here), the gallery is cached
+ * locally first so the stored paths are the ones that actually arrived, and
+ * the creator's own fields are only ever filled while empty.
+ */
+async function storePerformerMeta(c: any, meta: PerformerMeta): Promise<void> {
+  const fetchedAt = now();
+  const previous = db.prepare('SELECT images FROM creator_performer_meta WHERE creator_id = ?').get(c.id) as any;
+  const replaced = previous ? parseStringArray(previous.images) : [];
+  const images = await cachePerformerImages(c.id, meta.image_urls, fetchedAt);
+  db.transaction(() => {
+    db.prepare(
+      `INSERT INTO creator_performer_meta (creator_id, tpdb_id, slug, name, image_url, bio, rating, born, nationality, gender, birthplace, aliases, extras, images, fetched_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(creator_id) DO UPDATE SET tpdb_id = excluded.tpdb_id, slug = excluded.slug, name = excluded.name,
+         image_url = excluded.image_url, bio = excluded.bio, rating = excluded.rating, born = excluded.born,
+         nationality = excluded.nationality, gender = excluded.gender, birthplace = excluded.birthplace,
+         aliases = excluded.aliases, extras = excluded.extras, images = excluded.images,
+         fetched_at = excluded.fetched_at, updated_at = excluded.updated_at`,
+    ).run(
+      c.id,
+      meta.tpdb_id,
+      meta.slug,
+      meta.name,
+      meta.image_url,
+      meta.bio,
+      meta.rating,
+      meta.born,
+      meta.nationality,
+      meta.gender,
+      meta.birthplace,
+      JSON.stringify(meta.aliases),
+      extrasJsonOf(meta),
+      JSON.stringify(images),
+      fetchedAt,
+      fetchedAt,
+    );
+    // Fill empty fields only; a name or bio the profile already carries is
+    // local data and wins over TPDB, as with an imported profile sidecar.
+    if (!c.display_name || c.display_name === c.handle) db.prepare('UPDATE creators SET display_name = ? WHERE id = ?').run(meta.name.slice(0, 120), c.id);
+    if (!c.bio && meta.bio) db.prepare('UPDATE creators SET bio = ? WHERE id = ?').run(meta.bio.slice(0, 2000), c.id);
+  })();
+  // A missing picture is filled from the performer image through the same
+  // squareAvatar pipeline the importer uses. Best effort: a picture TPDB
+  // or the network will not give never fails the link itself.
+  if (!c.avatar_path && meta.image_url) {
+    const tmp = mediaAbs(`${APP_DIRS.tmp}/performer-${c.id}-${Date.now()}`);
+    try {
+      const r = await fetch(meta.image_url, { signal: AbortSignal.timeout(30_000) });
+      const buf = Buffer.from(await r.arrayBuffer());
+      if (!r.ok || !/^image\//.test(r.headers.get('content-type') ?? '') || buf.length > 10 * 1024 * 1024) throw new Error(`performer picture: HTTP ${r.status}`);
+      await fsp.writeFile(tmp, buf);
+      const rel = await squareAvatar(tmp, `c${c.id}`);
+      db.prepare("UPDATE creators SET avatar_path = ?, avatar_source = 'profile' WHERE id = ? AND avatar_path IS NULL").run(rel, c.id);
+    } catch {
+      /* the cached gallery still shows in the performer section */
+    } finally {
+      await fsp.rm(tmp, { force: true });
+    }
+  }
+  // Files the new gallery replaced are retired; unlisted files stop serving.
+  await removePerformerImageFiles(replaced.filter((p) => !images.includes(p)));
+  reindexCreator(c.id);
+}
+
 creators.post(
   '/creators/:id/performer',
   refuseScoped,
@@ -683,53 +793,33 @@ creators.post(
     if (!meta) throw new HttpError(404, 'That performer was not found on ThePornDB');
     // TPDB answers the record it holds for the id; the stored id is its own.
     refuseTaken(meta.tpdb_id);
-    db.transaction(() => {
-      db.prepare(
-        `INSERT INTO creator_performer_meta (creator_id, tpdb_id, slug, name, image_url, bio, rating, born, nationality, gender, birthplace, aliases, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(creator_id) DO UPDATE SET tpdb_id = excluded.tpdb_id, slug = excluded.slug, name = excluded.name,
-           image_url = excluded.image_url, bio = excluded.bio, rating = excluded.rating, born = excluded.born,
-           nationality = excluded.nationality, gender = excluded.gender, birthplace = excluded.birthplace,
-           aliases = excluded.aliases, updated_at = excluded.updated_at`,
-      ).run(
-        c.id,
-        meta.tpdb_id,
-        meta.slug,
-        meta.name,
-        meta.image_url,
-        meta.bio,
-        meta.rating,
-        meta.born,
-        meta.nationality,
-        meta.gender,
-        meta.birthplace,
-        JSON.stringify(meta.aliases),
-        now(),
-      );
-      // Fill empty fields only; a name or bio the profile already carries is
-      // local data and wins over TPDB, as with an imported profile sidecar.
-      if (!c.display_name || c.display_name === c.handle) db.prepare('UPDATE creators SET display_name = ? WHERE id = ?').run(meta.name.slice(0, 120), c.id);
-      if (!c.bio && meta.bio) db.prepare('UPDATE creators SET bio = ? WHERE id = ?').run(meta.bio.slice(0, 2000), c.id);
-    })();
-    // A missing picture is filled from the performer image through the same
-    // squareAvatar pipeline the importer uses. Best effort: a picture TPDB
-    // or the network will not give never fails the link itself.
-    if (!c.avatar_path && meta.image_url) {
-      const tmp = mediaAbs(`${APP_DIRS.tmp}/performer-${c.id}-${Date.now()}`);
-      try {
-        const r = await fetch(meta.image_url, { signal: AbortSignal.timeout(30_000) });
-        const buf = Buffer.from(await r.arrayBuffer());
-        if (!r.ok || !/^image\//.test(r.headers.get('content-type') ?? '') || buf.length > 10 * 1024 * 1024) throw new Error(`performer picture: HTTP ${r.status}`);
-        await fsp.writeFile(tmp, buf);
-        const rel = await squareAvatar(tmp, `c${c.id}`);
-        db.prepare("UPDATE creators SET avatar_path = ?, avatar_source = 'profile' WHERE id = ? AND avatar_path IS NULL").run(rel, c.id);
-      } catch {
-        /* the stored image_url still shows in the performer block */
-      } finally {
-        await fsp.rm(tmp, { force: true });
-      }
+    // Attaching to a creator that already holds a link replaces it
+    // (change-match); refuseTaken above still guards every other creator.
+    await storePerformerMeta(c, meta);
+    const fresh = db.prepare('SELECT * FROM creators WHERE id = ?').get(c.id) as any;
+    res.json({ ok: true, performer: performerOf(c.id), creator: creatorJson(req, fresh) });
+  }),
+);
+
+creators.post(
+  '/creators/:id/performer/refresh',
+  refuseScoped,
+  requirePerm('profiles'),
+  ah(async (req, res) => {
+    const c = loadCreatorById(req, intParam(req.params.id));
+    const link = db.prepare('SELECT tpdb_id FROM creator_performer_meta WHERE creator_id = ?').get(c.id) as { tpdb_id: string } | undefined;
+    if (!link) throw new HttpError(404, 'No performer is linked to this profile');
+    let meta: PerformerMeta | null;
+    try {
+      meta = await tpdb.getPerformer(link.tpdb_id);
+    } catch (e) {
+      if (e instanceof TpdbError) throw new HttpError(tpdbStatus(e), e.message);
+      throw e;
     }
-    reindexCreator(c.id);
+    if (!meta) throw new HttpError(404, 'That performer was not found on ThePornDB');
+    // Refresh replaces the stored detail and re-caches the gallery; the
+    // creator's own fields are never overwritten (fill-empty still applies).
+    await storePerformerMeta(c, meta);
     const fresh = db.prepare('SELECT * FROM creators WHERE id = ?').get(c.id) as any;
     res.json({ ok: true, performer: performerOf(c.id), creator: creatorJson(req, fresh) });
   }),

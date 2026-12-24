@@ -10,6 +10,7 @@ export const APP_DIRS = {
   avatars: '_avatars',
   banners: '_banners',
   stories: '_stories',
+  performers: '_performers',
   thumbs: '_thumbs',
   users: '_users',
   tmp: '_tmp',
