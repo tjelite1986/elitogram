@@ -76,7 +76,12 @@ function dateFromName(stem: string): number | null {
   return Number.isFinite(t) ? t : null;
 }
 
-/** Files that only differ by a trailing index ("_1", " (2)", "-3") belong to one post. */
+/**
+ * Strips a trailing index ("_1", " (2)", "-3") from a file stem. This used to
+ * group unkeyed import files that only differ by that index into one post;
+ * unkeyed files now import one post per file (see runImport), so the helper is
+ * kept exported for other callers that still reason about base stems.
+ */
 export function groupKey(stem: string): string {
   return stem.replace(/(?:[_ -]\(?\d{1,2}\)?|\s\(\d+\))$/, '');
 }
@@ -270,7 +275,13 @@ export async function runImport(ctx: JobContext): Promise<string> {
     const stem = path.basename(f.rel).replace(/\.[^.]+$/, '');
     const meta = await fileMeta(f);
     // Carousel items carry their own media id in the file name, so the post shortcode (or Grabbit's post key) groups them.
-    const key = meta.shortcode ? `ig:${meta.shortcode}` : meta.postKey ? `grabbit:${meta.postKey}` : groupKey(stem);
+    // Unkeyed files are not grouped by their shared base stem any more: each one
+    // forms its own group (keyed by its full stem, trailing index included), so a
+    // dropped folder of image_0.jpg..image_99.jpg becomes one post per image and
+    // a stack is built by hand afterwards (posts-merge). The caption sidecar
+    // lookup below uses this key, so an unkeyed file's sidecar is the one named
+    // after its full stem ("image_0.txt" / "image_0.json").
+    const key = meta.shortcode ? `ig:${meta.shortcode}` : meta.postKey ? `grabbit:${meta.postKey}` : stem;
     const gk = `${r.id}|${path.dirname(f.rel)}|${key}`;
     const g = groups.get(gk) ?? { creatorId: r.id, files: [], dir: path.dirname(f.abs), key, shortcode: meta.shortcode, postKey: meta.postKey };
     g.files.push({ f, meta });
