@@ -68,5 +68,9 @@ export const config = {
   // endpoints answer 503. TPDB_API_BASE exists so tests can point the
   // client at a local stub; production uses the default.
   tpdbApiBase: env('TPDB_API_BASE', 'https://api.theporndb.net').replace(/\/$/, ''),
+  // TheNude (second performer source; no API, pages are fetched and
+  // parsed by server/thenude.ts). THENUDE_BASE exists so tests can point
+  // the fetch at a local stub; production uses the default.
+  thenudeBase: env('THENUDE_BASE', 'https://www.thenude.com').replace(/\/$/, ''),
   staticDir: path.resolve(env('STATIC_DIR', './dist/client')),
 };

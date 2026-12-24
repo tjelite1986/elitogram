@@ -394,4 +394,15 @@ export const migrations: string[] = [
   ALTER TABLE creator_performer_meta ADD COLUMN images TEXT NOT NULL DEFAULT '[]';
   ALTER TABLE creator_performer_meta ADD COLUMN fetched_at INTEGER;
   `,
+  // Performer sources (additive): a link now knows where it came from.
+  // Existing rows default to 'tpdb' and keep working unchanged; a TheNude
+  // link stores source 'thenude', the numeric id from its profile URL in
+  // source_id and the canonical profile URL in source_url. For a TheNude
+  // row the legacy tpdb_id column carries 'thenude:<id>', which keeps
+  // its UNIQUE constraint guarding duplicate links across both sources.
+  `
+  ALTER TABLE creator_performer_meta ADD COLUMN source TEXT NOT NULL DEFAULT 'tpdb';
+  ALTER TABLE creator_performer_meta ADD COLUMN source_id TEXT;
+  ALTER TABLE creator_performer_meta ADD COLUMN source_url TEXT;
+  `,
 ];
