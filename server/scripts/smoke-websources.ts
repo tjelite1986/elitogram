@@ -217,6 +217,13 @@ expect('unlinking AFDB removes only its row', unlink.status === 200 && rowsOf(ve
 const badRefresh = await call('POST', `/api/creators/${veronicaC}/performer/refresh`, { adult: 1, body: { source: 'afdb' } });
 expect('refreshing an unlinked source is refused 404', badRefresh.status === 404);
 
+const imgLocked = await call('GET', `/api/performers/img?u=${encodeURIComponent('https://www.iafd.com/graphics/headshots/x.jpg')}`);
+expect('the candidate image proxy refuses a locked session 403', imgLocked.status === 403);
+const imgBadHost = await call('GET', `/api/performers/img?u=${encodeURIComponent('https://evil.example.com/x.jpg')}`, { adult: 1 });
+expect('the candidate image proxy refuses other hosts 400', imgBadHost.status === 400);
+const imgHttp = await call('GET', `/api/performers/img?u=${encodeURIComponent('http://www.iafd.com/graphics/headshots/x.jpg')}`, { adult: 1 });
+expect('the candidate image proxy refuses http 400', imgHttp.status === 400);
+
 console.log(`\n${passed} PASS, ${failed} FAIL`);
 srv.close();
 stub.close();

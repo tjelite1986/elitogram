@@ -1223,6 +1223,71 @@ async function loadFavourites(req: Request): Promise<ThenudeFavouriteRow[]> {
   }
 }
 
+// --- Performer candidate image proxy -------------------------------------------
+// The app never hotlinks (CSP img-src 'self'), so the pictures in the
+// performer dialog -- search results and link previews from every source
+// -- are served through this proxy instead. Only https image URLs on a
+// performer source's own hosts are fetched, the bytes are sniffed as an
+// image before they are served, and the route needs the profiles
+// permission with 18+ unlocked, like every other performer read.
+
+const PREVIEW_IMG_HOSTS = ['theporndb.net', 'thenude.com', 'iafd.com', 'boobpedia.com', 'adultfilmdatabase.com', 'europornstar.com'];
+
+function previewImgUrl(raw: string): URL | null {
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== 'https:' || u.username || u.password) return null;
+  const host = u.hostname.toLowerCase();
+  return PREVIEW_IMG_HOSTS.some((d) => host === d || host.endsWith(`.${d}`)) ? u : null;
+}
+
+creators.get(
+  '/performers/img',
+  refuseScoped,
+  requirePerm('profiles'),
+  ah(async (req, res) => {
+    if (!adultUnlocked(req)) throw new HttpError(403, 'Performer metadata is 18+ data: unlock 18+ to view it');
+    const start = previewImgUrl(String(req.query.u || ''));
+    if (!start) throw new HttpError(400, 'That is not a performer source image URL');
+    let url = start;
+    let buf: Buffer | null = null;
+    for (let hop = 0; hop <= 3 && !buf; hop++) {
+      let r: Response;
+      try {
+        r = await fetch(url.toString(), {
+          redirect: 'manual',
+          signal: AbortSignal.timeout(15_000),
+          headers: { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36', Accept: 'image/*' },
+        });
+      } catch {
+        throw new HttpError(502, 'Could not fetch that image');
+      }
+      if (r.status >= 300 && r.status < 400) {
+        const loc = r.headers.get('location');
+        if (!loc || hop === 3) throw new HttpError(502, 'That image redirected too often');
+        const next = previewImgUrl(new URL(loc, url).toString());
+        if (!next) throw new HttpError(400, 'That image redirected off the performer sources');
+        url = next;
+        continue;
+      }
+      if (!r.ok) throw new HttpError(502, `The image host answered HTTP ${r.status}`);
+      const ab = await r.arrayBuffer();
+      if (ab.byteLength > 10 * 1024 * 1024) throw new HttpError(502, 'That image is unexpectedly large');
+      buf = Buffer.from(ab);
+    }
+    if (!buf) throw new HttpError(502, 'Could not fetch that image');
+    const sniff = sniffBuffer(buf);
+    if (!sniff || sniff.kind !== 'image') throw new HttpError(502, 'That URL is not an image');
+    res.set('content-type', sniff.mime);
+    res.set('cache-control', 'private, max-age=86400');
+    res.send(buf);
+  }),
+);
+
 creators.post(
   '/performers/thenude/favourites/preview',
   refuseScoped,
