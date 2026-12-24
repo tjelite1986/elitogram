@@ -176,6 +176,10 @@ const expect = (name: string, ok: boolean) => {
 const ref = parseThenudeUrl('https://www.thenude.com/Eufrat_3278.htm');
 expect('a canonical profile URL validates', !!ref && ref.id === '3278');
 expect('http is refused', parseThenudeUrl('http://www.thenude.com/Eufrat_3278.htm') === null);
+const refMulti = parseThenudeUrl('https://www.thenude.com/Veronica%20da%20Souza_50.htm');
+expect('a multi-word name URL (%20) validates with id 50', !!refMulti && refMulti.id === '50' && refMulti.url === 'https://www.thenude.com/Veronica%20da%20Souza_50.htm');
+expect('a multi-word name URL (literal spaces) validates the same', parseThenudeUrl('https://www.thenude.com/Veronica da Souza_50.htm')?.id === '50');
+expect('a path with extra segments is still refused', parseThenudeUrl('https://www.thenude.com/Veronica%20da%20Souza_50.htm/evil') === null);
 expect('another host is refused', parseThenudeUrl('https://evil.example.com/Eufrat_3278.htm') === null);
 expect('a non-profile path is refused', parseThenudeUrl('https://www.thenude.com/index.php?page=favourites') === null);
 expect('a favourites URL is not a profile URL', parseThenudeUrl('https://www.thenude.com/index.php?page=favourites&action=shared&member_id=28514') === null);

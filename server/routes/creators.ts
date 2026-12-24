@@ -6,7 +6,7 @@ import { creatorScopeSql, parseClassify, refuseScoped, scopeOf, scopeSql } from 
 import { parseCursor, cursorSql, nextCursor, gridTiles, mentionOriginVisibleSql, mentionTargetSql, POST_FROM, visible } from '../views.js';
 import { parseUpload } from '../media/upload.js';
 import { APP_DIRS, isReservedName, mediaAbs, mediaRel, placeFile, sniffBuffer, sniffFile, validateHandle } from '../media/files.js';
-import { addMediaToPost, createCreator, createPost, creatorIdentityRev, findCreatorByName, MediaRejected, moveMediaToAuthor, reindexCreator, returnMediaHome, withMoveLock } from '../library.js';
+import { addMediaToPost, createCreator, createPost, creatorIdentityRev, findCreatorByName, indexPost, MediaRejected, moveMediaToAuthor, reindexCreator, returnMediaHome, withMoveLock } from '../library.js';
 import { notify } from '../notify.js';
 import fsp from 'node:fs/promises';
 import { createHash } from 'node:crypto';
@@ -1237,6 +1237,26 @@ creators.post(
     const ref = parseThenudeCoverUrl(str(req.body?.coverUrl, 2048).trim());
     if (!ref) throw new HttpError(400, 'That is not a TheNude cover URL');
     const existing = coverPostOf(ref.id);
+    // Caption repair rides along with the existing-post path: posts created
+    // while the covers-list parser missed the real title carry a raw <img>
+    // tag or a generic 'Cover'/'Gallery' as their caption. The list item the
+    // client just loaded carries the parsed title, so a re-download rebuilds
+    // the caption from it (same formula as creation) when it differs.
+    let captionFixed = false;
+    if (existing) {
+      const capTitle = str(req.body?.title, 300).trim();
+      const capStudio = str(req.body?.studio, 120).trim();
+      const capDate = str(req.body?.dateText, 60).trim();
+      if (capTitle && !capTitle.startsWith('<')) {
+        const rebuilt = [capTitle, [capStudio, capDate].filter(Boolean).join(' \u00b7 ')].filter(Boolean).join('\n').slice(0, 5000);
+        const cur = db.prepare('SELECT caption FROM posts WHERE id = ?').get(existing.id) as { caption: string } | undefined;
+        if (cur && cur.caption !== rebuilt) {
+          db.prepare('UPDATE posts SET caption = ? WHERE id = ?').run(rebuilt, existing.id);
+          indexPost(existing.id);
+          captionFixed = true;
+        }
+      }
+    }
     if (existing) {
       // Repair path: posts downloaded while the cover-page parser missed
       // the gallery pictures hold only the cover picture. Re-read the
@@ -1253,7 +1273,7 @@ creators.post(
       const haveRows = db.prepare('SELECT sha256 FROM media WHERE post_id = ?').all(existing.id) as { sha256: string }[];
       const total = albumNow ? 1 + albumNow.gallery_image_urls.length : 0;
       if (!albumNow || haveRows.length >= total) {
-        res.json({ ok: true, already: true, post_id: existing.id, fetched: 0, total });
+        res.json({ ok: true, already: true, post_id: existing.id, fetched: 0, total, caption_fixed: captionFixed });
         return;
       }
       const have = new Set(haveRows.map((r) => r.sha256));
@@ -1275,7 +1295,7 @@ creators.post(
         }
       }
       if (!missing.length) {
-        res.json({ ok: true, already: true, post_id: existing.id, fetched: haveRows.length, total });
+        res.json({ ok: true, already: true, post_id: existing.id, fetched: haveRows.length, total, caption_fixed: captionFixed });
         return;
       }
       const dir = mediaAbs(`${APP_DIRS.tmp}/tncover-repair-${c.id}-${ref.id}-${Date.now()}`);
@@ -1293,6 +1313,7 @@ creators.post(
           ok: true,
           already: false,
           repaired: true,
+          caption_fixed: captionFixed,
           post_id: existing.id,
           fetched: haveRows.length + result.added,
           total,
