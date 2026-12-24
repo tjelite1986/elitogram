@@ -86,6 +86,15 @@ function decodeEntities(s: string): string {
     .replace(/&[a-z#0-9]+;/gi, (m) => ENTITIES[m.toLowerCase()] ?? ' ');
 }
 
+const splitList = (v: string | null, cap: number): string[] =>
+  (v ?? '')
+    .split(',')
+    .map((a) => a.trim())
+    .filter((a) => a && a.length <= 60)
+    .slice(0, cap);
+
+const stripTags = (s2: string): string => s2.replace(/<[^>]*>/g, ' ');
+
 const clean = (v: unknown, max = 300): string | null => {
   const s = typeof v === 'string' ? decodeEntities(v).replace(/\s+/g, ' ').trim() : '';
   return s ? s.slice(0, max) : null;
@@ -330,7 +339,7 @@ const boobpedia: WebSourceDef = {
     if (!name) return null;
     const meta = emptyMeta(ref, name);
     const lines = textLines(html);
-    const labels = ['Born', 'Years active', 'Ethnicity', 'Nationality', 'Measurements', 'Bra/cup size', 'Height', 'Weight', 'Body type', 'Hair color', 'Hair colour', 'Eye color', 'Eye colour'];
+    const labels = ['Born', 'Also known as', 'Years active', 'Ethnicity', 'Nationality', 'Measurements', 'Bra/cup size', 'Boobs', 'Height', 'Weight', 'Body type', 'Hair', 'Hair color', 'Hair colour', 'Eye color', 'Eye colour', 'Pubic hair', 'Solo', 'Girl/girl', 'Boy/girl', 'Special'];
     const f = labelledFields(lines, labels);
     // The infobox splits the Born value across elements; the article's
     // first paragraph states it whole: "(born July 15, 1978 in Prague)".
@@ -347,9 +356,51 @@ const boobpedia: WebSourceDef = {
     putExtra(meta, 'height', first(f, 'height'));
     putExtra(meta, 'weight', first(f, 'weight'));
     putExtra(meta, 'body_type', first(f, 'body type'));
-    putExtra(meta, 'hair', first(f, 'hair color') ?? first(f, 'hair colour'));
+    for (const [k, v] of f) f.set(k, v.map((x) => x.replace(/\[\s*\d+\s*\]/g, '').replace(/\s+/g, ' ').trim()).filter(Boolean));
+    putExtra(meta, 'hair', first(f, 'hair') ?? first(f, 'hair color') ?? first(f, 'hair colour'));
     putExtra(meta, 'eye', first(f, 'eye color') ?? first(f, 'eye colour'));
     putExtra(meta, 'years_active', first(f, 'years active'));
+    meta.aliases = splitList(first(f, 'also known as'), 20);
+    putExtra(meta, 'breasts', first(f, 'boobs'));
+    putExtra(meta, 'pubic_hair', first(f, 'pubic hair'));
+    // The Performances rows are her activity list, in the wiki's own terms.
+    const acts = [...splitList(first(f, 'solo'), 20), ...splitList(first(f, 'girl/girl'), 20), ...splitList(first(f, 'boy/girl'), 20), ...splitList(first(f, 'special'), 20)];
+    putExtra(meta, 'activities', acts.length ? [...new Set(acts)].slice(0, 30).join(', ') : null);
+    // Icon links in the infobox (Databases, Links and profiles): the
+    // wrapping span's title names the target, the anchor is her page there.
+    for (const m of html.matchAll(/<span[^>]*\btitle="([^"]{2,40})"[^>]*>\s*<span typeof="mw:File">\s*<a href="(https?:\/\/[^"]+)"/gi)) {
+      const name = clean(m[1], 40);
+      if (name && !meta.sites.some((x) => x.url === m[2])) meta.sites.push({ name, url: m[2] });
+    }
+    // The link lists (Big boob movies / pictures, External links) name
+    // her page on each site: <a class="external" href="her page">name</a>
+    // on <a href="/boobs/Site">Site</a>. Tracking parameters are dropped.
+    for (const m of html.matchAll(/<a[^>]+class="external[^"]*"[^>]*href="(https?:\/\/[^"]+)"[^>]*>[^<]*<\/a>\s*on\s*(?:<span typeof="mw:File">[\s\S]*?<\/span>\s*)?<a href="\/boobs\/[^"]*"[^>]*>([^<]+)<\/a>/gi)) {
+      const name = clean(m[2], 60);
+      if (!name) continue;
+      let url = m[1].replace(/&amp;/g, '&');
+      try {
+        const u = new URL(url);
+        for (const k of [...u.searchParams.keys()]) if (k.startsWith('utm_')) u.searchParams.delete(k);
+        url = u.toString();
+      } catch { /* keep the URL as printed */ }
+      if (!meta.sites.some((x) => x.url === url)) meta.sites.push({ name, url });
+      if (meta.sites.length >= 40) break;
+    }
+    // Partial Filmography: the Company column is this source's studio
+    // list (the titles themselves are the wiki's catalogue, not imported).
+    const filmStart = html.indexOf('Partial Filmography');
+    if (filmStart >= 0) {
+      const seg = html.slice(filmStart, filmStart + 120_000);
+      const companies: string[] = [];
+      for (const row of seg.split('<tr').slice(1)) {
+        const tds = [...row.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)].map((x) => clean(stripTags(x[1]), 60));
+        const company = tds.length >= 6 ? tds[3] : null;
+        if (company && !companies.includes(company)) companies.push(company);
+        if (companies.length >= 40) break;
+      }
+      meta.studios = companies;
+    }
     // Infobox portrait: a /wiki/images/thumb/ URL whose file is the page's
     // own portrait; the full-size original drops the thumb segments.
     const thumbs = [...html.matchAll(/<img[^>]+src=["'](\/wiki\/images\/thumb\/[^"']+)["']/gi)].map((m) => m[1]);

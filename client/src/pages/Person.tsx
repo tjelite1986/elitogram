@@ -604,6 +604,7 @@ const INFO_ROWS: [string, string][] = [
   ['Shoe size', 'shoe_size'],
   ['Body type', 'body_type'],
   ['Breasts', 'breasts'],
+  ['Pubic hair', 'pubic_hair'],
   ['Activities', 'activities'],
   ['Tags', 'tags'],
   ['Covers', 'covers'],

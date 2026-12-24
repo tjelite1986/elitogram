@@ -59,7 +59,18 @@ const boobHtml = () => `<!doctype html><html><head><title>Veronica da Souza - Bo
 <tr><th>Weight</th><td>130 lb (59 kg)</td></tr>
 <tr><th>Body type</th><td>Slim</td></tr>
 <tr><th>Hair color</th><td>Brown</td></tr>
-<tr><th>Eye color</th><td>Green</td></tr></table>
+<tr><th>Eye color</th><td>Green</td></tr>
+<tr><th>Also known as</th><td>Veronika De Souza, Dani, Denisa</td></tr>
+<tr><th>Boobs</th><td>Natural</td></tr>
+<tr><th>Pubic hair</th><td>Trimmed</td></tr>
+<tr><th>Solo</th><td>Masturbation, Dildo</td></tr>
+<tr><th>Boy/girl</th><td>Blowjob, Anal</td></tr></table>
+<span style="display:inline-block" title="IMDb"><span typeof="mw:File"><a href="https://www.imdb.com/name/nm1546781" target="_blank"><img alt="IMDb"></a></span></span>
+<ul><li><a target="_blank" class="external text" href="https://www.babepedia.com/babe/Veronica_de_Souza?utm_source=boobpedia">Veronica de Souza</a> on <a href="/boobs/Babepedia" title="Babepedia">Babepedia</a></li></ul>
+<h2>Partial Filmography</h2>
+<table class="wikitable"><tr><th></th><th>Title</th><th>Released</th><th>Company</th><th>Director</th><th>Starring</th><th>Notes</th></tr>
+<tr><td>img</td><td>Truly Nice Tits 2</td><td>2003</td><td>DVSX</td><td>Bryan Xin</td><td>Veronica Da Souza</td><td></td></tr>
+<tr><td>img</td><td>Big Wet Tits 2</td><td>2004</td><td>Elegant Angel</td><td>Thomas Zupko</td><td>Veronica Da Souza</td><td></td></tr></table>
 <p><b>Veronica da Souza</b> (born July 15, 1978 in Prague) is a Czech porn star.</p>
 </body></html>`;
 
@@ -138,6 +149,10 @@ const boobMeta = WEB_SOURCES.boobpedia.parse(boobHtml(), parseWebUrl('boobpedia'
 expect('the Boobpedia fixture parses', !!boobMeta);
 expect('Boobpedia born/birthplace from the intro line', boobMeta?.born === '1978-07-15' && boobMeta?.birthplace === 'Prague');
 expect('Boobpedia cupsize and full-size portrait', boobMeta?.extras.cupsize === '34D (75D)' && boobMeta?.image_url === 'https://www.boobpedia.com/wiki/images/6/67/Veronica_da_Souza.jpg');
+expect('Boobpedia aliases, breasts and pubic hair are parsed', JSON.stringify(boobMeta?.aliases) === JSON.stringify(['Veronika De Souza', 'Dani', 'Denisa']) && boobMeta?.extras.breasts === 'Natural' && boobMeta?.extras.pubic_hair === 'Trimmed');
+expect('Boobpedia performances land in activities', boobMeta?.extras.activities === 'Masturbation, Dildo, Blowjob, Anal');
+expect('Boobpedia icon and link-list sites are parsed, tracking parameters dropped', (boobMeta?.sites.some((x) => x.name === 'IMDb' && x.url.includes('nm1546781')) ?? false) && (boobMeta?.sites.some((x) => x.name === 'Babepedia' && x.url === 'https://www.babepedia.com/babe/Veronica_de_Souza') ?? false));
+expect('Boobpedia filmography companies land in studios', JSON.stringify(boobMeta?.studios) === JSON.stringify(['DVSX', 'Elegant Angel']));
 const afdbMeta = WEB_SOURCES.afdb.parse(afdbHtml(), parseWebUrl('afdb', 'https://www.adultfilmdatabase.com/actor/veronica-da-souza-34857/')!);
 expect('the AFDB fixture parses', !!afdbMeta);
 expect('AFDB numeric date converts, origin splits ethnicity/nationality', afdbMeta?.born === '1978-07-15' && afdbMeta?.extras.ethnicity === 'Caucasian' && afdbMeta?.nationality === 'Czech');
