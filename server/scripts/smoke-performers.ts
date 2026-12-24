@@ -35,6 +35,42 @@ const JANE = {
   extras: { gender: 'FEMALE', birthday: '1990-01-01', nationality: 'Swedish', birthplace: 'Stockholm, Sweden', bio: '<p>A <b>synthetic</b> bio.</p>' },
 };
 const JANET = { id: 'uuid-janet', name: 'Janet Example', image: 'http://insecure.example.test/j.jpg', rating: 4.2 };
+const KARL = { id: 'uuid-karl', name: 'Karl Example', image: 'https://images.example.test/karl.jpg', posters: [{ url: 'https://images.example.test/karl-1.jpg', order: 1 }], rating: 3.5 };
+// A 1x1 JPEG (only the magic bytes matter to the sniffer); the second copy
+// carries a marker so the poster order can be told apart after caching.
+const JPEG = Buffer.from('/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAABAAEDASIAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAUAQEAAAAAAAAAAAAAAAAAAAAA/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AvwH/2Q==', 'base64');
+const JPEG2 = Buffer.concat([JPEG, Buffer.from('SECOND')]);
+let stubPort = 0;
+let janeRating = 92;
+// Jane's detail row: the full Adflix-shaped payload -- rich extras, an
+// external-links map (one https, one http, one null), studio credits, and a
+// poster list served by this stub (one "image" is really HTML).
+const janeDetail = () => ({
+  ...JANE,
+  rating: janeRating,
+  posters: [
+    { url: `http://127.0.0.1:${stubPort}/img/good.jpg`, order: 2 },
+    { url: `http://127.0.0.1:${stubPort}/img/not-image.jpg`, order: 3 },
+    { url: `http://127.0.0.1:${stubPort}/img/good2.jpg`, order: 1 },
+  ],
+  extras: {
+    ...JANE.extras,
+    astrology: 'Leo',
+    ethnicity: 'CAUCASIAN',
+    cupsize: '32',
+    hair_colour: 'Brunette',
+    eye_colour: 'Green',
+    height: '160cm',
+    weight: '51kg',
+    measurements: '32-24-35',
+    tattoos: 'None',
+    piercings: 'None',
+    fake_boobs: true,
+    same_sex_only: false,
+    links: { IAFD: 'https://www.iafd.com/person.rme/id=jane', Insecure: 'http://insecure.example.test/x', Empty: null },
+  },
+  site_performers: [{ site: { name: 'Example Studio' } }, { site: { name: 'Example Studio' } }, { site: { name: 'Other Studio' } }],
+});
 const seenAuth: (string | undefined)[] = [];
 const stub = http.createServer((req, res) => {
   seenAuth.push(req.headers.authorization);
@@ -43,19 +79,29 @@ const stub = http.createServer((req, res) => {
     res.writeHead(status, { 'content-type': 'application/json' });
     res.end(JSON.stringify(body));
   };
+  if (url.pathname === '/img/good.jpg' || url.pathname === '/img/good2.jpg') {
+    res.writeHead(200, { 'content-type': 'image/jpeg' });
+    return res.end(url.pathname.endsWith('good2.jpg') ? JPEG2 : JPEG);
+  }
+  if (url.pathname === '/img/not-image.jpg') {
+    res.writeHead(200, { 'content-type': 'text/html' });
+    return res.end('<html>not an image</html>');
+  }
   if (url.pathname === '/performers' && url.searchParams.has('q')) return send(200, { data: [JANE, JANET, { name: 'No Id Row' }, null], meta: { total: 4 } });
-  if (url.pathname === '/performers/uuid-jane') return send(200, { data: JANE });
+  if (url.pathname === '/performers/uuid-jane') return send(200, { data: janeDetail() });
   if (url.pathname === '/performers/uuid-janet') return send(200, { data: [JANET] });
+  if (url.pathname === '/performers/uuid-karl') return send(200, { data: KARL });
   return send(404, { message: 'not found' });
 });
 await new Promise<void>((resolve) => stub.listen(0, '127.0.0.1', resolve));
-const stubPort = (stub.address() as any).port;
+stubPort = (stub.address() as any).port;
 process.env.TPDB_API_BASE = `http://127.0.0.1:${stubPort}`;
 process.env.TPDB_API_KEY = FAKE_KEY;
 
 const { db } = await import('../db/index.js');
 const { creators } = await import('../routes/creators.js');
 const { tpdbRoutes } = await import('../routes/tpdb.js');
+const { media } = await import('../routes/media.js');
 const { setAdultUnlock } = await import('../auth.js');
 
 let failed = 0;
@@ -79,6 +125,7 @@ app.use((req, _res, next) => {
   next();
 });
 app.use('/api', creators, tpdbRoutes);
+app.use('/m', media);
 app.use((err: any, _req: any, res: any, _next: any) => {
   res.status(err?.status || 500).json({ error: err?.message || 'error' });
 });
@@ -184,6 +231,51 @@ expect('unlink removes the metadata row', metaRow(janeB) === undefined);
 expect('unlink keeps the local fields untouched', creatorRow(janeB).bio === 'Local bio stays' && creatorRow(janeB).avatar_path === 'local/avatar.webp');
 const unlinkAgain = await call('DELETE', `/api/creators/${janeB}/performer`, { adult: 1 });
 expect('unlink is idempotent', unlinkAgain.status === 200);
+
+// --- Rich detail: extras, sites, studios, counts ---------------------------------------------
+const richProfile = await call('GET', '/api/creators/jane.a', { adult: 1 });
+const rp = richProfile.j?.performer;
+expect('the profile JSON carries the detail extras', rp?.extras?.astrology === 'Leo' && rp?.extras?.hair === 'Brunette' && rp?.extras?.cupsize === '32');
+expect('a reported false reads "No", a true "Yes"', rp?.extras?.fake_boobs === 'Yes' && rp?.extras?.same_sex_only === 'No');
+expect('external sites keep only the https link', Array.isArray(rp?.sites) && rp.sites.length === 1 && rp.sites[0].name === 'IAFD' && rp.sites[0].url.startsWith('https://'));
+expect('studios are the deduped site names', JSON.stringify(rp?.studios) === JSON.stringify(['Example Studio', 'Other Studio']));
+expect('counts the payload does not carry stay null', rp?.counts?.scenes === null && rp?.counts?.movies === null);
+expect('fetched_at is stamped at attach', typeof rp?.fetched_at === 'number' && rp.fetched_at > 0);
+
+// --- Local image caching -------------------------------------------------------------------------
+expect('the gallery holds the two downloadable posters as local paths', Array.isArray(rp?.images) && rp.images.length === 2 && rp.images.every((p: string) => /^\/m\/pf\/p\d+_\d+_\d+\.jpg$/.test(p)));
+expect('no remote URL is what the profile returns for display', !JSON.stringify(rp?.images ?? []).includes('example.test') && !JSON.stringify(rp?.images ?? []).includes('theporndb'));
+const imgRes = await fetch(`http://127.0.0.1:${port}${rp.images[0]}`, { headers: { cookie: adultCookie(1) } });
+expect('a cached picture serves 200 image/jpeg for an unlocked session', imgRes.status === 200 && (imgRes.headers.get('content-type') || '').includes('image/jpeg'));
+expect('the poster order survives caching (order 1 first)', (await imgRes.text()).includes('SECOND'));
+const imgLocked = await fetch(`http://127.0.0.1:${port}${rp.images[0]}`);
+expect('a cached picture stays hidden while 18+ is locked', imgLocked.status === 404);
+
+// --- CSP is untouched ------------------------------------------------------------------------------
+const indexSrc = fs.readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
+expect("the CSP still allows only 'self' images, no TPDB exception", indexSrc.includes("img-src 'self' data: blob:") && !/Content-Security-Policy[\s\S]{0,400}theporndb/.test(indexSrc));
+
+// --- Change-match on the same creator ---------------------------------------------------------------
+const karl = await call('POST', `/api/creators/${janeA}/performer`, { adult: 1, body: { tpdbId: 'uuid-karl' } });
+expect('attaching another performer to the SAME creator replaces the link', karl.status === 200 && metaRow(janeA)?.tpdb_id === 'uuid-karl');
+expect('a performer whose pictures all fail to download still attaches, with an empty gallery', JSON.parse(metaRow(janeA)?.images ?? '[]').length === 0);
+const karlDup = await call('POST', `/api/creators/${janeB}/performer`, { adult: 1, body: { tpdbId: 'uuid-karl' } });
+expect("another creator's performer is still refused 409 after a change-match", karlDup.status === 409);
+const backToJane = await call('POST', `/api/creators/${janeA}/performer`, { adult: 1, body: { tpdbId: 'uuid-jane' } });
+expect('changing the match back answers 200', backToJane.status === 200 && metaRow(janeA)?.tpdb_id === 'uuid-jane');
+
+// --- Refresh -------------------------------------------------------------------------------------------
+const noLink = await call('POST', `/api/creators/${janeB}/performer/refresh`, { adult: 1 });
+expect('refresh without a link answers 404', noLink.status === 404);
+const fetchedBefore = metaRow(janeA)?.fetched_at as number;
+janeRating = 85;
+await new Promise((r) => setTimeout(r, 5));
+const refreshed = await call('POST', `/api/creators/${janeA}/performer/refresh`, { adult: 1 });
+expect('refresh answers 200', refreshed.status === 200);
+expect('refresh stores the new rating', metaRow(janeA)?.rating === 4.3);
+expect('refresh moves fetched_at forward', (metaRow(janeA)?.fetched_at as number) > fetchedBefore);
+expect('refresh never overwrites local fields', creatorRow(janeA).display_name === 'Jane Example' && creatorRow(janeA).bio === 'A synthetic bio.');
+expect('refresh re-caches the gallery locally', JSON.parse(metaRow(janeA)?.images ?? '[]').length === 2);
 
 // --- Not configured ---------------------------------------------------------------------------
 delete process.env.TPDB_API_KEY;
