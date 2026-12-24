@@ -1,8 +1,8 @@
 import { Router, type Request } from 'express';
 import { db, now } from '../db/index.js';
-import { adultFilter, adultUnlocked, can, type SessionUser } from '../auth.js';
+import { adultFilter, adultUnlocked, can, requirePerm, type SessionUser } from '../auth.js';
 import { ah, HttpError, intParam, str } from '../http.js';
-import { creatorScopeSql, effectiveAudience, isScoped, parseClassify, scopeOf, scopeSql } from '../audience.js';
+import { creatorScopeSql, effectiveAudience, isScoped, parseClassify, refuseScoped, scopeOf, scopeSql } from '../audience.js';
 import { POST_COLS, POST_FROM, visible, parseCursor, cursorSql, nextCursor, hydratePosts, gridTiles, mentionOriginVisibleSql } from '../views.js';
 import { parseUpload } from '../media/upload.js';
 import { addMediaToPost, createPost, creatorIdentityRev, currentPostAudience, findCreatorByHandle, findCreatorByName, indexPost, moveMediaToAuthor, linkMentionsSafely, parseMentions, returnMediaHome, setPostHashtags, setPostMentions, withMoveLock, type Author } from '../library.js';
@@ -569,6 +569,81 @@ posts.post('/posts/:id/restore', (req, res) => {
   indexPost(id);
   res.json({ ok: true, id });
 });
+
+/**
+ * Stacks posts by hand: merges the `from` posts into the `into` post, the
+ * manual counterpart to the importer no longer grouping unkeyed files. Every
+ * post must belong to the same creator, and a keyed post (Instagram shortcode
+ * or Grabbit post key) only ever stacks with a post carrying the same key, so
+ * carousels stay intact. The media rows move over in order, appended after
+ * the target's current last item; the emptied posts are soft-deleted exactly
+ * as the post-delete path deletes them. The audience only ever tightens: 18+
+ * if any merged post is 18+, and a general target whose new items are not
+ * themselves general is held for review instead of showing them as general.
+ * Like creators-merge, this is a moderation action: it moves every media row
+ * of the source posts, including ones a scoped caller cannot see.
+ */
+posts.post(
+  '/posts-merge',
+  refuseScoped,
+  requirePerm('profiles'),
+  ah(async (req, res) => {
+    const intoId = Number(req.body?.into);
+    const rawFrom: unknown[] = Array.isArray(req.body?.from) ? (req.body.from as unknown[]) : [];
+    const fromIds: number[] = [...new Set(rawFrom.map(Number).filter(Number.isInteger))].filter((id) => id !== intoId);
+    if (!Number.isInteger(intoId) || fromIds.length === 0) throw new HttpError(400, 'Pick a post to stack into and at least one post to add to it');
+    let moved = 0;
+    // No post edit moves files while the merge does (withMoveLock).
+    await withMoveLock(async () => {
+      const load = (id: number) =>
+        db.prepare('SELECT id, creator_id, user_id, adult, audience, source_key, deleted FROM posts WHERE id = ?').get(id) as
+          | { id: number; creator_id: number | null; user_id: number | null; adult: number; audience: string; source_key: string | null; deleted: number }
+          | undefined;
+      // Read inside the lock: a post may have changed while this waited.
+      const into = load(intoId);
+      if (!into || into.deleted) throw new HttpError(404, 'Post not found');
+      const froms = fromIds.map((id) => {
+        const p = load(id);
+        if (!p || p.deleted) throw new HttpError(404, 'Post not found');
+        return p;
+      });
+      for (const p of froms) {
+        if (p.creator_id !== into.creator_id || (p.creator_id === null && p.user_id !== into.user_id)) {
+          throw new HttpError(409, 'Only posts of the same creator can be stacked');
+        }
+        if (p.source_key && p.source_key !== into.source_key) {
+          throw new HttpError(409, 'A post delivered as part of a keyed post cannot be stacked into a different post');
+        }
+      }
+      db.transaction(() => {
+        let pos = ((db.prepare('SELECT COALESCE(MAX(position), -1) FROM media WHERE post_id = ?').pluck().get(intoId) as number) ?? -1) + 1;
+        const move = db.prepare('UPDATE media SET post_id = ?, position = ? WHERE id = ? AND post_id = ?');
+        let adult = into.adult;
+        let audience = into.audience;
+        for (const p of froms) {
+          const media = db.prepare('SELECT id FROM media WHERE post_id = ? ORDER BY position, id').all(p.id) as { id: number }[];
+          for (const m of media) {
+            move.run(intoId, pos++, m.id, p.id);
+            moved++;
+          }
+          if (p.adult) adult = 1;
+          // A general target must not start showing unclassified items as
+          // general: a merged post that is not itself general holds the
+          // stack for review. 18+ is carried by the flag above either way.
+          if (audience === 'general' && p.audience !== 'general') audience = 'review';
+        }
+        db.prepare('UPDATE posts SET adult = ?, audience = ? WHERE id = ?').run(adult, audience, intoId);
+        // The emptied posts are deleted the same way the post-delete path
+        // deletes a post: soft delete, then reindex (done below).
+        const del = db.prepare('UPDATE posts SET deleted = 1, deleted_at = ? WHERE id = ?');
+        for (const p of froms) del.run(now(), p.id);
+      })();
+    });
+    indexPost(intoId);
+    for (const id of fromIds) indexPost(id);
+    res.json({ ok: true, into: intoId, merged: fromIds.length, media: moved });
+  }),
+);
 
 posts.post('/posts/:id/like', (req, res) => {
   const id = intParam(req.params.id);
