@@ -514,8 +514,24 @@ export async function getWebPerformer(source: string, rawUrl: string): Promise<W
   if (!def) throw new WebSourceError('bad-url', 'Unknown performer source');
   const ref = def.parseUrl(rawUrl);
   if (!ref) throw new WebSourceError('bad-url', `Paste a ${def.label} profile URL`);
-  const html = await fetchPage(def, ref);
-  const meta = def.parse(html, ref);
-  if (!meta) throw new WebSourceError('bad-response', `No performer profile was found on that ${def.label} page`);
-  return meta;
+  try {
+    const html = await fetchPage(def, ref);
+    const meta = def.parse(html, ref);
+    if (!meta) throw new WebSourceError('bad-response', `No performer profile was found on that ${def.label} page`);
+    return meta;
+  } catch (e) {
+    // Some sources are case-sensitive about the name in the URL while
+    // other databases store it lowercased (ThePornDB stores Boobpedia
+    // and EuroPornstar links in lowercase, which those sites 404). On a
+    // 404, retry once with each name segment capitalised.
+    if (!(e instanceof WebSourceError) || e.code !== 'http' || !/404/.test(e.message)) throw e;
+    const altId = ref.id.replace(/(^|[_-])([a-z])/g, (_m, sep: string, ch: string) => sep + ch.toUpperCase());
+    if (altId === ref.id) throw e;
+    const altRef = def.parseUrl(ref.url.replace(ref.id, altId));
+    if (!altRef) throw e;
+    const html = await fetchPage(def, altRef);
+    const meta = def.parse(html, altRef);
+    if (!meta) throw e;
+    return meta;
+  }
 }
