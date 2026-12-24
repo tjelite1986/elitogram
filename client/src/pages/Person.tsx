@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { del, get, patch, post, upload, type Tile } from '../api';
 import { Grid } from '../components/Grid';
@@ -19,6 +19,13 @@ interface PerformerMeta {
   aliases: string[];
   url: string;
   updated_at: number;
+  extras: Record<string, string>;
+  sites: { name: string; url: string }[];
+  studios: string[];
+  counts: { scenes: number | null; movies: number | null };
+  /** Locally cached gallery, served paths, poster first. Never a hotlink. */
+  images: string[];
+  fetched_at: number | null;
 }
 
 interface Creator {
@@ -229,34 +236,7 @@ export function Person() {
             {c.tiktok_handle && <span>TikTok: @{c.tiktok_handle}{c.tiktok_autopoll ? ' (auto)' : ''}</span>}
           </div>
         )}
-        {c.performer && (
-          <div className="row" style={{ marginTop: 12, alignItems: 'flex-start', gap: 12 }}>
-            {c.performer.image_url && <img src={c.performer.image_url} alt="" style={{ width: 64, height: 64, objectFit: 'cover', borderRadius: 10 }} />}
-            <div className="grow">
-              <div>
-                <b>{c.performer.name}</b>
-                {c.performer.rating != null && <span className="muted"> ★ {c.performer.rating.toFixed(1)}</span>}
-                <span className="pill adult" style={{ marginLeft: 8 }}>ThePornDB</span>
-              </div>
-              {(c.performer.born || c.performer.nationality || c.performer.birthplace) && (
-                <div className="muted" style={{ fontSize: 12 }}>
-                  {[c.performer.born ? `Born ${c.performer.born}` : null, c.performer.birthplace, c.performer.nationality].filter(Boolean).join(' · ')}
-                </div>
-              )}
-              {c.performer.aliases.length > 0 && <div className="muted" style={{ fontSize: 12 }}>Also known as {c.performer.aliases.join(', ')}</div>}
-              {c.performer.bio && (
-                <div className="caption" style={{ marginTop: 4 }}>
-                  {c.performer.bio.length > 400 ? c.performer.bio.slice(0, 400) + '…' : c.performer.bio}
-                </div>
-              )}
-              <div style={{ marginTop: 4 }}>
-                <a href={c.performer.url} target="_blank" rel="noreferrer noopener">
-                  View on ThePornDB
-                </a>
-              </div>
-            </div>
-          </div>
-        )}
+        {c.performer && <PerformerSection c={c} onUnlink={unlinkPerformer} onChangeMatch={() => setPerformerOpen(true)} onReload={() => void load()} />}
         {can('sources') && (c.ig_handle || c.tiktok_handle) && (
           <div className="row wrap" style={{ marginTop: 8 }}>
             {c.ig_handle && (
@@ -290,16 +270,11 @@ export function Person() {
             </button>
           )}
           {selecting && selected.length > 0 && <span className="hint">The first selected post becomes the stack.</span>}
-          {c.adult &&
-            (c.performer ? (
-              <button className="btn secondary small" onClick={unlinkPerformer}>
-                Remove performer link
-              </button>
-            ) : (
-              <button className="btn secondary small" onClick={() => setPerformerOpen(true)}>
-                Add performer metadata
-              </button>
-            ))}
+          {c.adult && !c.performer && (
+            <button className="btn secondary small" onClick={() => setPerformerOpen(true)}>
+              Add performer metadata
+            </button>
+          )}
         </div>
       )}
       <Grid {...grid} empty="No posts yet." selecting={selecting} selected={new Set(selected)} onToggle={toggleSelect} />
@@ -453,6 +428,227 @@ function EditCreator({ c, onClose, onSaved, onDelete }: { c: Creator; onClose: (
         </div>
       </form>
     </Modal>
+  );
+}
+
+const AVATAR_PALETTE = ['#f97316', '#ec4899', '#8b5cf6', '#3b82f6', '#14b8a6', '#22c55e', '#eab308', '#ef4444'];
+
+function ageOf(born: string | null): number | null {
+  if (!born) return null;
+  const b = new Date(`${born}T00:00:00`);
+  if (Number.isNaN(b.getTime())) return null;
+  const t = new Date();
+  let age = t.getFullYear() - b.getFullYear();
+  if (t.getMonth() < b.getMonth() || (t.getMonth() === b.getMonth() && t.getDate() < b.getDate())) age--;
+  return age >= 0 && age < 130 ? age : null;
+}
+
+function Stars({ rating }: { rating: number }) {
+  const full = Math.min(5, Math.max(0, Math.round(rating)));
+  return (
+    <span aria-label={`Rated ${rating.toFixed(1)} of 5`} style={{ color: '#f5c518', letterSpacing: 1 }}>
+      {'★'.repeat(full)}
+      <span style={{ color: 'var(--muted)' }}>{'★'.repeat(5 - full)}</span>
+    </span>
+  );
+}
+
+/** The cached gallery as a snap-scroll strip with a position counter. */
+function PerformerGallery({ images, name }: { images: string[]; name: string }) {
+  const track = useRef<HTMLDivElement>(null);
+  const [index, setIndex] = useState(0);
+  if (!images.length) {
+    // No picture could be cached: the initials placeholder, as profiles do.
+    const initials = (name.replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(/\s+/).map((w) => w[0]).join('').slice(0, 2) || '?').toUpperCase();
+    let h = 0;
+    for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    return (
+      <div
+        style={{
+          marginTop: 12,
+          height: 220,
+          borderRadius: 10,
+          background: AVATAR_PALETTE[h % AVATAR_PALETTE.length],
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          color: '#fff',
+          fontSize: 64,
+          fontWeight: 600,
+        }}
+      >
+        {initials}
+      </div>
+    );
+  }
+  const onScroll = () => {
+    const el = track.current;
+    if (!el) return;
+    let best = 0;
+    let bestDist = Infinity;
+    Array.from(el.children).forEach((child, i) => {
+      const d = Math.abs((child as HTMLElement).offsetLeft - el.scrollLeft);
+      if (d < bestDist) {
+        bestDist = d;
+        best = i;
+      }
+    });
+    setIndex(best);
+  };
+  return (
+    <div style={{ marginTop: 12 }}>
+      <div ref={track} onScroll={onScroll} style={{ display: 'flex', gap: 8, overflowX: 'auto', scrollSnapType: 'x mandatory', scrollbarWidth: 'none' }}>
+        {images.map((src) => (
+          <img key={src} src={src} alt="" style={{ height: 280, width: 'auto', maxWidth: '88%', objectFit: 'cover', borderRadius: 10, scrollSnapAlign: 'start', flex: '0 0 auto' }} />
+        ))}
+      </div>
+      {images.length > 1 && (
+        <div className="muted" style={{ fontSize: 12, marginTop: 4, textAlign: 'center' }}>
+          {index + 1} of {images.length}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const INFO_ROWS: [string, string][] = [
+  ['Birthday', 'birthday'],
+  ['Astrology', 'astrology'],
+  ['Birthplace', 'birthplace'],
+  ['Ethnicity', 'ethnicity'],
+  ['Nationality', 'nationality'],
+  ['Cupsize', 'cupsize'],
+  ['Hair', 'hair'],
+  ['Eye', 'eye'],
+  ['Height', 'height'],
+  ['Weight', 'weight'],
+  ['Measurements', 'measurements'],
+  ['Tattoos', 'tattoos'],
+  ['Piercings', 'piercings'],
+  ['Fake boobs', 'fake_boobs'],
+  ['Same-sex only', 'same_sex_only'],
+];
+
+/**
+ * The linked performer's section on an 18+ profile, modelled on Grabbit's
+ * Adflix performer page in this app's own styling: cached gallery, rating,
+ * expandable bio, the Info & sites rows TPDB reported, and -- for profile
+ * editors -- the link footer (refresh / change match / unlink).
+ */
+function PerformerSection({ c, onUnlink, onChangeMatch, onReload }: { c: Creator; onUnlink: () => void; onChangeMatch: () => void; onReload: () => void }) {
+  const p = c.performer!;
+  const { can } = useSession();
+  const toast = useToast();
+  const [bioOpen, setBioOpen] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const age = ageOf(p.born);
+  const metaLine = [age != null ? `${age} years` : null, p.nationality, p.gender].filter(Boolean).join(' · ');
+  const infoRows = INFO_ROWS.filter(([, key]) => p.extras[key]);
+  const hasInfo = infoRows.length > 0 || p.aliases.length > 0 || p.sites.length > 0 || p.studios.length > 0;
+  const counts = [
+    p.counts.scenes != null ? `${p.counts.scenes.toLocaleString('en-US')} scenes on ThePornDB` : null,
+    p.counts.movies != null ? `${p.counts.movies.toLocaleString('en-US')} movies on ThePornDB` : null,
+  ].filter(Boolean);
+
+  const refresh = async () => {
+    setRefreshing(true);
+    try {
+      await post(`/api/creators/${c.id}/performer/refresh`);
+      toast({ text: 'Performer detail refreshed from ThePornDB' });
+      onReload();
+    } catch (err) {
+      toast({ text: errorText(err), error: true });
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  return (
+    <div>
+      <PerformerGallery images={p.images} name={p.name} />
+      <h3 style={{ margin: '12px 0 2px' }}>
+        {p.name} <span className="pill adult">ThePornDB</span>
+      </h3>
+      {p.rating != null && (
+        <div style={{ fontSize: 14 }}>
+          <Stars rating={p.rating} /> <b>{p.rating.toFixed(1)}</b>
+        </div>
+      )}
+      {metaLine && <div className="muted" style={{ fontSize: 13, marginTop: 2 }}>{metaLine}</div>}
+      {p.bio && (
+        <div className="caption" style={{ marginTop: 6 }}>
+          {bioOpen || p.bio.length <= 400 ? p.bio : p.bio.slice(0, 400) + '…'}
+          {p.bio.length > 400 && (
+            <>
+              {' '}
+              <button type="button" className="btn secondary small" onClick={() => setBioOpen(!bioOpen)}>
+                {bioOpen ? 'Show less' : 'Read more'}
+              </button>
+            </>
+          )}
+        </div>
+      )}
+      {counts.length > 0 && <div className="muted" style={{ fontSize: 13, marginTop: 6 }}>{counts.join(' · ')}</div>}
+      <div style={{ marginTop: 6 }}>
+        <a href={p.url} target="_blank" rel="noreferrer noopener">
+          View on ThePornDB
+        </a>
+      </div>
+      {hasInfo && (
+        <>
+          <h4 style={{ margin: '16px 0 8px' }}>Info & sites</h4>
+          <div className="stack" style={{ gap: 6 }}>
+            {infoRows.map(([label, key]) => (
+              <div key={key} className="row" style={{ gap: 12, alignItems: 'flex-start' }}>
+                <span className="muted" style={{ width: 110, flex: '0 0 auto', fontSize: 13 }}>{label}</span>
+                <span style={{ fontSize: 13 }}>{key === 'birthday' && age != null ? `${p.extras[key]} (age ${age})` : p.extras[key]}</span>
+              </div>
+            ))}
+            {p.aliases.length > 0 && (
+              <div className="row" style={{ gap: 12, alignItems: 'flex-start' }}>
+                <span className="muted" style={{ width: 110, flex: '0 0 auto', fontSize: 13 }}>Aliases</span>
+                <span style={{ fontSize: 13 }}>{p.aliases.join(', ')}</span>
+              </div>
+            )}
+          </div>
+          {p.sites.length > 0 && (
+            <div className="links" style={{ marginTop: 10 }}>
+              {p.sites.map((s) => (
+                <a key={s.url} href={s.url} target="_blank" rel="noreferrer noopener">
+                  {s.name}
+                </a>
+              ))}
+            </div>
+          )}
+          {p.studios.length > 0 && (
+            <div className="row wrap" style={{ marginTop: 10, gap: 6 }}>
+              <span className="muted" style={{ fontSize: 13 }}>Studios:</span>
+              {p.studios.map((s) => (
+                <span key={s} className="pill">{s}</span>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+      {can('profiles') && (
+        <div style={{ marginTop: 16, borderTop: '1px solid var(--border, #333)', paddingTop: 10 }}>
+          <div className="muted" style={{ fontSize: 12 }}>
+            Linked to TPDB as {p.name}.{p.fetched_at ? ` Detail fetched ${new Date(p.fetched_at).toISOString().slice(0, 10)}.` : ''}
+          </div>
+          <div className="row wrap" style={{ marginTop: 8 }}>
+            <button className="btn secondary small" disabled={refreshing} onClick={refresh}>
+              {refreshing ? 'Refreshing…' : 'Refresh from TPDB'}
+            </button>
+            <button className="btn secondary small" onClick={onChangeMatch}>
+              Change TPDB match
+            </button>
+            <button className="btn secondary small" onClick={onUnlink}>
+              Unlink TPDB
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
