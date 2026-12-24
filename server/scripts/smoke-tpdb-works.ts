@@ -189,5 +189,34 @@ db.prepare("DELETE FROM creator_performer_works WHERE creator_id = ? AND work_id
 const retired = await fetch(`http://127.0.0.1:${port}${cacheRow.poster_path}`, { headers: { cookie: adultCookie(1) } });
 expect('the picture retires once no row lists it', retired.status === 404);
 
+// --- Manual profile-picture pick ------------------------------------------------------
+// A second TPDB-linked creator whose gallery cached from the stub.
+const pickC = seed('pick.w', 1, '');
+const pickAttach = await call('POST', `/api/creators/${pickC}/performer`, { adult: 1, body: { tpdbId: 'uuid-jane' } });
+expect('attaching for the pick tests answers 200', pickAttach.status === 200);
+const pickRow = db.prepare("SELECT images, image_url FROM creator_performer_meta WHERE creator_id = ? AND source = 'tpdb'").get(pickC) as any;
+const gallery: string[] = JSON.parse(pickRow?.images || '[]');
+expect('the stub gallery cached at least the main picture', gallery.length >= 1);
+const avatarBefore = (db.prepare('SELECT avatar_path FROM creators WHERE id = ?').get(pickC) as any)?.avatar_path as string | null;
+const picked = await call('POST', `/api/creators/${pickC}/performer/avatar`, { adult: 1, body: { source: 'tpdb', image: gallery[0] } });
+const avatarAfter = (db.prepare('SELECT avatar_path, avatar_source FROM creators WHERE id = ?').get(pickC) as any) as any;
+expect('picking a cached gallery picture sets the avatar', picked.status === 200 && !!avatarAfter?.avatar_path && avatarAfter.avatar_path !== avatarBefore && avatarAfter.avatar_source === 'profile');
+const avatarServed = await fetch(`http://127.0.0.1:${port}/m/ca/${pickC}`, { headers: { cookie: adultCookie(1) } });
+expect('the picked avatar is served', avatarServed.status === 200 && (avatarServed.headers.get('content-type') || '').startsWith('image/'));
+const foreign = await call('POST', `/api/creators/${pickC}/performer/avatar`, { adult: 1, body: { source: 'tpdb', image: '/m/pf/p999_1_0.jpg' } });
+expect('a picture outside the linked gallery is refused 400', foreign.status === 400);
+const arbitrary = await call('POST', `/api/creators/${pickC}/performer/avatar`, { adult: 1, body: { source: 'tpdb', image: 'https://evil.example.test/x.jpg' } });
+expect('an arbitrary URL is refused 400', arbitrary.status === 400);
+// The stub performer picture is loopback http, which the provider's
+// https-only normaliser drops from image_url; store it directly to
+// exercise the by-URL pick (in production the stored URL is https).
+db.prepare('UPDATE creator_performer_meta SET image_url = ? WHERE creator_id = ? AND source = ?').run(`http://127.0.0.1:${stubPort}/poster/main.jpg`, pickC, 'tpdb');
+const remotePick = await call('POST', `/api/creators/${pickC}/performer/avatar`, { adult: 1, body: { source: 'tpdb', image: `http://127.0.0.1:${stubPort}/poster/main.jpg` } });
+expect('picking the source profile picture by its URL works', remotePick.status === 200);;
+const noLinkPick = await call('POST', `/api/creators/${otherC}/performer/avatar`, { adult: 1, body: { source: 'tpdb', image: gallery[0] } });
+expect('picking on a profile without that source is refused 404', noLinkPick.status === 404);
+const member = await call('POST', `/api/creators/${pickC}/performer/avatar`, { adult: 2, role: 'member', body: { source: 'tpdb', image: gallery[0] } });
+expect('a member without the profiles permission is refused', member.status === 403 || member.status === 404);
+
 console.log(`\n${passed} PASS, ${failed} FAIL`);
 process.exit(failed ? 1 : 0);
