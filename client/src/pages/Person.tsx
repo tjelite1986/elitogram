@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { del, get, patch, post, upload, type Tile } from '../api';
 import { Grid } from '../components/Grid';
@@ -523,13 +523,16 @@ function Stars({ rating }: { rating: number }) {
   );
 }
 
-/** The cached gallery as a grid. With onPick, tapping a picture
- * selects it (accent ring) and the button under the grid makes it the
- * profile picture; the fresh avatar is then shown round beside the
- * button, so the result is visible without scrolling back to the top
- * of the page. A side-scroll strip made the current picture ambiguous
- * and the header change invisible (field report 2026-12-24). */
+/** The cached gallery as a snap-scroll strip (Thomas prefers the
+ * side-scroll, 2026-12-24). The picture the button will take is the
+ * SELECTED one: scrolling moves the selection to the nearest picture,
+ * tapping a picture selects it directly, the selected picture carries
+ * an accent ring, the button names its number, and after a pick the
+ * fresh avatar shows round beside the button -- the earlier version's
+ * counter-only strip left the target ambiguous and the result
+ * invisible (field report 2026-12-24). */
 function PerformerGallery({ images, name, onPick, fallbackImage }: { images: string[]; name: string; onPick?: (image: string) => Promise<string | null>; fallbackImage?: string }) {
+  const track = useRef<HTMLDivElement>(null);
   const [selected, setSelected] = useState(0);
   const [busy, setBusy] = useState(false);
   const [pickedAvatar, setPickedAvatar] = useState<string | null>(null);
@@ -583,6 +586,20 @@ function PerformerGallery({ images, name, onPick, fallbackImage }: { images: str
       </div>
     );
   }
+  const onScroll = () => {
+    const el = track.current;
+    if (!el) return;
+    let best = 0;
+    let bestDist = Infinity;
+    Array.from(el.children).forEach((child, i) => {
+      const d = Math.abs((child as HTMLElement).offsetLeft - el.scrollLeft);
+      if (d < bestDist) {
+        bestDist = d;
+        best = i;
+      }
+    });
+    setSelected(best);
+  };
   const pick = async () => {
     if (!onPick) return;
     setBusy(true);
@@ -594,32 +611,36 @@ function PerformerGallery({ images, name, onPick, fallbackImage }: { images: str
   };
   return (
     <div style={{ marginTop: 12 }}>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(104px, 1fr))', gap: 8 }}>
+      <div ref={track} onScroll={onScroll} style={{ display: 'flex', gap: 8, overflowX: 'auto', scrollSnapType: 'x mandatory', scrollbarWidth: 'none' }}>
         {images.map((src, i) => (
-          <button
+          <img
             key={src}
-            type="button"
+            src={src}
+            alt=""
             onClick={() => setSelected(i)}
-            aria-label={`Picture ${i + 1} of ${images.length}`}
             style={{
-              padding: 0,
-              border: 'none',
-              background: 'none',
+              height: 280,
+              width: 'auto',
+              maxWidth: '88%',
+              objectFit: 'cover',
               borderRadius: 10,
-              overflow: 'hidden',
-              aspectRatio: '3 / 4',
+              scrollSnapAlign: 'start',
+              flex: '0 0 auto',
               cursor: onPick ? 'pointer' : 'default',
               boxShadow: onPick && i === selected ? '0 0 0 3px var(--accent)' : undefined,
             }}
-          >
-            <img src={src} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
-          </button>
+          />
         ))}
       </div>
+      {images.length > 1 && (
+        <div className="muted" style={{ fontSize: 12, marginTop: 4, textAlign: 'center' }}>
+          {selected + 1} of {images.length}
+        </div>
+      )}
       {onPick && (
-        <div style={{ marginTop: 8, display: 'flex', gap: 8, alignItems: 'center', justifyContent: 'center' }}>
+        <div style={{ marginTop: 6, display: 'flex', gap: 8, alignItems: 'center', justifyContent: 'center' }}>
           <button className="btn secondary small" disabled={busy} onClick={() => void pick()}>
-            {busy ? 'Setting…' : `Set picture ${selected + 1} of ${images.length} as profile picture`}
+            {busy ? 'Setting…' : images.length > 1 ? `Set picture ${selected + 1} of ${images.length} as profile picture` : 'Set as profile picture'}
           </button>
           {pickedAvatar && <img src={pickedAvatar} alt="" title="Current profile picture" style={{ width: 36, height: 36, borderRadius: '50%', objectFit: 'cover' }} />}
         </div>
