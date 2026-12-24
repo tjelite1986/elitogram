@@ -55,3 +55,37 @@ export function clearExploreSnapshot(storage: SnapshotStorage): void {
     // Best-effort, like save.
   }
 }
+
+/**
+ * Restore planning: given the saved offset, where the page is now and how
+ * far it can currently scroll, decide the next restore step. Pure, so the
+ * page's re-assert loop is a thin shell over decisions that are testable
+ * here. The document may still be growing towards the saved offset (late
+ * layout), so reaching only the current maximum is not "settled" — the
+ * caller keeps waiting until the attempts run out.
+ */
+export const RESTORE_MAX_ATTEMPTS = 20;
+
+export type RestoreAction = 'scroll' | 'wait' | 'settled' | 'exhausted';
+
+export interface RestorePlan {
+  action: RestoreAction;
+  /** The offset reachable right now: the target clamped to the current maximum. */
+  y: number;
+}
+
+const RESTORE_TOLERANCE = 2;
+
+export function restorePlan(targetY: number, currentY: number, maxY: number, attempt: number): RestorePlan {
+  const target = Math.max(0, targetY);
+  const max = Math.max(0, maxY);
+  const y = Math.min(target, max);
+  if (max >= target - RESTORE_TOLERANCE && Math.abs(currentY - target) <= RESTORE_TOLERANCE) return { action: 'settled', y };
+  if (attempt >= RESTORE_MAX_ATTEMPTS) return { action: 'exhausted', y };
+  if (max < target - RESTORE_TOLERANCE) {
+    // The document is not yet tall enough to reach the target: scroll to
+    // the bottom of what exists, or wait there for it to grow.
+    return { action: currentY < y - RESTORE_TOLERANCE ? 'scroll' : 'wait', y };
+  }
+  return { action: 'scroll', y };
+}

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { get, type Page, type Tile } from '../api';
 import { Grid } from '../components/Grid';
-import { clearExploreSnapshot, loadExploreSnapshot, saveExploreSnapshot } from '../exploreSnapshot';
+import { clearExploreSnapshot, loadExploreSnapshot, restorePlan, saveExploreSnapshot } from '../exploreSnapshot';
 import { Icon } from '../icons';
 import { Avatar, usePageTitle } from '../ui';
 
@@ -90,41 +90,98 @@ export function Explore() {
     return () => window.removeEventListener('eg-adult', reload);
   }, [reload]);
 
-  // Track the scroll offset while browsing, persist it with the loaded
-  // pages whenever they change, and take a final reading on the way out.
-  useEffect(() => {
-    const onScroll = () => {
-      scrollY.current = window.scrollY;
-    };
-    window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
-  }, []);
-  useEffect(() => {
-    if (items.length > 0) saveExploreSnapshot(sessionStorage, q, { items, next, done, scrollY: scrollY.current });
-  }, [items, next, done, q]);
-  // Final save on the way out, with the offset as it stands at navigation:
-  // scrolling after the last page load changes no state, so only this
-  // cleanup sees the true final position.
+  // Track the scroll offset while browsing and keep the snapshot in
+  // sessionStorage continuously (throttled writes), plus a write whenever
+  // the page is hidden or closed. There is deliberately NO save on
+  // unmount: an unmount cleanup runs only after this page's DOM has been
+  // replaced by the incoming page, so the document already has that page's
+  // (initially short) height and any offset read there is the browser's
+  // clamped near-top value. Reading window.scrollY in an unmount cleanup
+  // is what used to overwrite the good snapshot and send Back to the top
+  // of the grid. The position has to be captured while the grid is live,
+  // which is what scrollY.current and the writes below do.
   const stateRef = useRef({ items, next, done, q });
   useEffect(() => {
     stateRef.current = { items, next, done, q };
   });
-  useEffect(
-    () => () => {
-      const s = stateRef.current;
-      if (s.items.length > 0) saveExploreSnapshot(sessionStorage, s.q, { items: s.items, next: s.next, done: s.done, scrollY: window.scrollY });
-    },
-    [],
-  );
+  const restoring = useRef(false);
+  const persist = useCallback(() => {
+    const s = stateRef.current;
+    if (s.items.length > 0) saveExploreSnapshot(sessionStorage, s.q, { items: s.items, next: s.next, done: s.done, scrollY: scrollY.current });
+  }, []);
+  useEffect(() => {
+    let lastWrite = 0;
+    let timer: number | undefined;
+    const onScroll = () => {
+      // Scroll events caused by the restore below are not the user's
+      // position; recording their (possibly clamped) values would
+      // corrupt the saved snapshot.
+      if (restoring.current) return;
+      scrollY.current = window.scrollY;
+      const now = Date.now();
+      if (now - lastWrite >= 200) {
+        lastWrite = now;
+        persist();
+      } else if (timer === undefined) {
+        timer = window.setTimeout(() => {
+          timer = undefined;
+          lastWrite = Date.now();
+          persist();
+        }, 200 - (now - lastWrite));
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') persist();
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('pagehide', persist);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('pagehide', persist);
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [persist]);
+  useEffect(() => {
+    if (items.length > 0) saveExploreSnapshot(sessionStorage, q, { items, next, done, scrollY: scrollY.current });
+  }, [items, next, done, q]);
 
-  // Restore the saved offset once the seeded tiles are on screen. Tiles are
-  // fixed-aspect squares, so the layout height is final before images load.
+  // Restore the saved offset once the seeded tiles are on screen, and keep
+  // re-asserting it while the document is still growing towards it (a
+  // first attempt can land clamped below the target when layout is not
+  // final yet). restorePlan decides each step; a user gesture cancels the
+  // restore at once so it never fights the user for the scroll position.
   const restored = useRef(false);
   useEffect(() => {
     if (restored.current || !snapshot || items.length === 0) return;
     restored.current = true;
-    const y = snapshot.scrollY;
-    requestAnimationFrame(() => requestAnimationFrame(() => window.scrollTo(0, y)));
+    const target = snapshot.scrollY;
+    if (target <= 0) return;
+    restoring.current = true;
+    let attempt = 0;
+    let timer: number | undefined;
+    const stop = () => {
+      restoring.current = false;
+      if (timer !== undefined) window.clearTimeout(timer);
+      window.removeEventListener('wheel', stop);
+      window.removeEventListener('touchstart', stop);
+    };
+    const step = () => {
+      const maxY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+      const plan = restorePlan(target, window.scrollY, maxY, attempt);
+      if (plan.action === 'settled' || plan.action === 'exhausted') {
+        stop();
+        return;
+      }
+      if (plan.action === 'scroll') window.scrollTo(0, target);
+      attempt += 1;
+      timer = window.setTimeout(step, attempt < 3 ? 50 : 150);
+    };
+    window.addEventListener('wheel', stop, { passive: true });
+    window.addEventListener('touchstart', stop, { passive: true });
+    timer = window.setTimeout(step, 0);
+    return stop;
   }, [snapshot, items]);
 
   useEffect(() => {
