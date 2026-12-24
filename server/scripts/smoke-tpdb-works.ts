@@ -40,8 +40,8 @@ const scene = (id: string, title: string, date: string, type = 'scene') => ({
   tags: [{ name: 'Anal' }, { name: 'Blowjob' }],
 });
 const PAGES: Record<number, any[]> = {
-  1: [scene('w-1', 'First Scene', '2020-05-01'), scene('w-2', 'Second Movie', '2022-03-04', 'movie')],
-  2: [scene('w-3', 'Third Scene', '2021-06-07')],
+  1: [scene('w-1', 'First Scene', '2020-05-01', 'Scene'), scene('w-2', 'Second Scene', '2022-03-04', 'Scene')],
+  2: [scene('w-3', 'Third Scene', '2021-06-07', 'Scene')],
 };
 const stub = http.createServer((req, res) => {
   const url = new URL(req.url || '/', 'http://stub');
@@ -55,7 +55,15 @@ const stub = http.createServer((req, res) => {
   }
   res.setHeader('content-type', 'application/json');
   if (url.pathname === '/performers/uuid-jane') {
-    return res.end(JSON.stringify({ data: { id: 'uuid-jane', slug: 'jane-example', name: 'Jane Example', image: `http://127.0.0.1:${stubPort}/poster/main.jpg`, extras: { gender: 'FEMALE' } } }));
+    return res.end(JSON.stringify({ data: { id: 'uuid-jane', _id: 42, slug: 'jane-example', name: 'Jane Example', image: `http://127.0.0.1:${stubPort}/poster/main.jpg`, extras: { gender: 'FEMALE' } } }));
+  }
+  if (url.pathname === '/movies') {
+    if (url.searchParams.get('performer_id') !== '42') {
+      return res.end(JSON.stringify({ data: [], meta: { total: 0, last_page: 1, current_page: 1, per_page: 25 } }));
+    }
+    // One row is typed Scene: the movies walk must drop it (the endpoint
+    // is authoritative, a contradicting row is not a movie).
+    return res.end(JSON.stringify({ data: [scene('m-1', 'First Movie', '2019-01-02', 'Movie'), scene('m-2', 'Second Movie', '2023-08-09', 'Movie'), scene('x-1', 'A Scene In The Movies Feed', '2024-01-01', 'Scene')], meta: { total: 3, last_page: 1, current_page: 1, per_page: 25 } }));
   }
   if (url.pathname === '/performers/uuid-jane/scenes') {
     const page = Number(url.searchParams.get('page') || '1');
@@ -130,27 +138,34 @@ const attach = await call('POST', `/api/creators/${janeC}/performer`, { adult: 1
 expect('attaching the TPDB performer answers 200', attach.status === 200);
 
 const emptyList = await call('GET', `/api/creators/${janeC}/performer/tpdb/works`, { adult: 1 });
-expect('the works list starts empty', emptyList.status === 200 && emptyList.j?.total === 0);
+expect('the works list starts empty', emptyList.status === 200 && emptyList.j?.total === 0 && emptyList.j?.scenes === 0 && emptyList.j?.movies === 0);
 
 const locked = await call('POST', `/api/creators/${janeC}/performer/tpdb/works/fetch`, { body: {} });
 expect('a locked session cannot fetch (the profile itself is hidden)', locked.status === 404);
 
 const fetched = await call('POST', `/api/creators/${janeC}/performer/tpdb/works/fetch`, { adult: 1, body: {} });
-expect('fetching works answers 200 with the walked total', fetched.status === 200 && fetched.j?.fetched === 3 && fetched.j?.total === 3);
+expect('fetching works answers 200 with split counts', fetched.status === 200 && fetched.j?.fetched === 5 && fetched.j?.scenes === 3 && fetched.j?.movies === 2);
 expect('the fake key never appears in a response', !fetched.text.includes(FAKE_KEY));
 const rows = worksOf(janeC);
-expect('all three works are stored, newest first', rows.length === 3 && rows[0].work_id === 'w-2' && rows[2].work_id === 'w-1');
-expect('work fields are normalised', rows[0].type === 'movie' && rows[0].site_name === 'Studio Example' && rows[0].poster_url?.includes('w-2.jpg') && JSON.parse(rows[0].performers).includes('Jane Example') && JSON.parse(rows[0].tags).includes('Anal'));
+expect('scenes and movies are stored as separate kinds', rows.length === 5 && rows.filter((r) => r.type === 'scene').length === 3 && rows.filter((r) => r.type === 'movie').length === 2);
+expect('the Scene-typed row in the movies feed was dropped', !rows.some((r) => r.work_id === 'x-1'));
+const aScene = rows.find((r) => r.work_id === 'w-2');
+expect('work fields are normalised', !!aScene && aScene.site_name === 'Studio Example' && aScene.poster_url?.includes('w-2.jpg') && JSON.parse(aScene.performers).includes('Jane Example') && JSON.parse(aScene.tags).includes('Anal'));
 
 const page1 = await call('GET', `/api/creators/${janeC}/performer/tpdb/works?page=1&per_page=2`, { adult: 1 });
 const page2 = await call('GET', `/api/creators/${janeC}/performer/tpdb/works?page=2&per_page=2`, { adult: 1 });
-expect('the list pages through the stored rows', page1.j?.works?.length === 2 && page2.j?.works?.length === 1 && page1.j?.total === 3 && !!page1.j?.fetched_at);
+expect('the scene list pages through its own rows', page1.j?.works?.length === 2 && page2.j?.works?.length === 1 && page1.j?.total === 3 && page1.j?.scenes === 3 && page1.j?.movies === 2 && !!page1.j?.fetched_at);
+const movieList = await call('GET', `/api/creators/${janeC}/performer/tpdb/works?type=movie`, { adult: 1 });
+expect('the movie list holds only movies', movieList.j?.total === 2 && movieList.j?.works?.every((w: any) => w.type === 'movie'));
+const search = await call('GET', `/api/creators/${janeC}/performer/tpdb/works?type=scene&q=third`, { adult: 1 });
+expect('search filters by title within the kind', search.j?.total === 1 && search.j?.works?.[0]?.work_id === 'w-3');
 
 const refetch = await call('POST', `/api/creators/${janeC}/performer/tpdb/works/fetch`, { adult: 1, body: {} });
-expect('a re-fetch replaces instead of duplicating', refetch.status === 200 && worksOf(janeC).length === 3);
+expect('a re-fetch replaces instead of duplicating', refetch.status === 200 && worksOf(janeC).length === 5);
 
 const unlink = await call('DELETE', `/api/creators/${janeC}/performer?source=tpdb`, { adult: 1 });
 expect('unlinking ThePornDB drops the works rows', unlink.status === 200 && worksOf(janeC).length === 0);
+expect('the list starts empty again after unlink', (await call('GET', `/api/creators/${janeC}/performer/tpdb/works`, { adult: 1 })).j?.scenes === 0);
 
 console.log(`\n${passed} PASS, ${failed} FAIL`);
 process.exit(failed ? 1 : 0);

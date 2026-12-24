@@ -765,33 +765,40 @@ interface PerformerWork {
   site_name: string | null;
   url: string | null;
   poster_url: string | null;
+  image_url: string | null;
   duration: number | null;
   rating: number | null;
   performers: string[];
   tags: string[];
 }
 
-/** The performer's ThePornDB filmography: fetched on demand into local
- * rows, then paged from the server. Posters come through the image proxy
- * (the app never hotlinks); a card links to the scene's own page. */
+/** The performer's ThePornDB filmography, split the way Grabbit's
+ * Adflix page splits it: Scenes and Movies are separate lists with
+ * their own counts and search. Scenes render as landscape cards on
+ * their backdrop image, movies as portrait posters. Rows are fetched
+ * on demand into local storage; listing reads only the local rows. */
 function WorksBlock({ c }: { c: Creator }) {
+  const [tab, setTab] = useState<'scene' | 'movie'>('scene');
   const [works, setWorks] = useState<PerformerWork[]>([]);
   const [total, setTotal] = useState(0);
+  const [counts, setCounts] = useState({ scenes: 0, movies: 0 });
   const [fetchedAt, setFetchedAt] = useState<number | null>(null);
   const [page, setPage] = useState(0);
+  const [query, setQuery] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const toast = useToast();
   const PER_PAGE = 60;
 
   const load = useCallback(
-    async (nextPage: number) => {
+    async (nextPage: number, kind: 'scene' | 'movie', q: string) => {
       try {
-        const r = await get<{ works: PerformerWork[]; total: number; fetched_at: number | null }>(
-          `/api/creators/${c.id}/performer/tpdb/works?page=${nextPage + 1}&per_page=${PER_PAGE}`,
+        const r = await get<{ works: PerformerWork[]; total: number; scenes: number; movies: number; fetched_at: number | null }>(
+          `/api/creators/${c.id}/performer/tpdb/works?type=${kind}&q=${encodeURIComponent(q)}&page=${nextPage + 1}&per_page=${PER_PAGE}`,
         );
         setWorks((prev) => (nextPage === 0 ? r.works : [...prev, ...r.works]));
         setTotal(r.total);
+        setCounts({ scenes: r.scenes, movies: r.movies });
         setFetchedAt(r.fetched_at);
         setPage(nextPage);
       } catch (err) {
@@ -802,16 +809,17 @@ function WorksBlock({ c }: { c: Creator }) {
   );
 
   useEffect(() => {
-    void load(0);
-  }, [load]);
+    const t = setTimeout(() => void load(0, tab, query), query ? 300 : 0);
+    return () => clearTimeout(t);
+  }, [load, tab, query]);
 
   const fetchWorks = async () => {
     setBusy(true);
     setError('');
     try {
-      const r = await post<{ fetched: number; total: number }>(`/api/creators/${c.id}/performer/tpdb/works/fetch`, {});
-      toast({ text: `Fetched ${r.fetched} scenes & movies from ThePornDB` });
-      await load(0);
+      const r = await post<{ fetched: number; scenes: number; movies: number }>(`/api/creators/${c.id}/performer/tpdb/works/fetch`, {});
+      toast({ text: `Fetched ${r.scenes} scenes and ${r.movies} movies from ThePornDB` });
+      await load(0, tab, query);
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -819,45 +827,98 @@ function WorksBlock({ c }: { c: Creator }) {
     }
   };
 
+  const minutes = (sec: number | null) => (sec ? `${Math.round(sec / 60)} min` : null);
+  const known = counts.scenes + counts.movies;
+
   return (
     <div style={{ marginTop: 16 }}>
       <h4 style={{ margin: '0 0 8px' }}>Scenes & movies</h4>
       {error && <p className="error">{error}</p>}
-      {total === 0 ? (
+      {known === 0 ? (
         <button className="btn secondary small" disabled={busy} onClick={() => void fetchWorks()}>
           {busy ? 'Fetching…' : 'Fetch scenes & movies from ThePornDB'}
         </button>
       ) : (
         <>
-          <div className="muted" style={{ fontSize: 12, marginBottom: 8 }}>
-            {total} scenes & movies on ThePornDB{fetchedAt ? ` · fetched ${new Date(fetchedAt).toISOString().slice(0, 10)}` : ''}
-            <button className="btn secondary small" style={{ marginLeft: 8 }} disabled={busy} onClick={() => void fetchWorks()}>
+          <div className="row wrap" style={{ gap: 6 }}>
+            <button className={`btn small ${tab === 'scene' ? '' : 'secondary'}`} onClick={() => setTab('scene')}>
+              Scenes ({counts.scenes})
+            </button>
+            <button className={`btn small ${tab === 'movie' ? '' : 'secondary'}`} onClick={() => setTab('movie')}>
+              Movies ({counts.movies})
+            </button>
+            <button className="btn secondary small" disabled={busy} onClick={() => void fetchWorks()}>
               {busy ? 'Fetching…' : 'Refresh list'}
             </button>
+            {fetchedAt && (
+              <span className="muted" style={{ fontSize: 12 }}>
+                fetched {new Date(fetchedAt).toISOString().slice(0, 10)}
+              </span>
+            )}
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(110px, 1fr))', gap: 10 }}>
-            {works.map((w) => (
-              <a key={w.work_id} href={w.url ?? undefined} target="_blank" rel="noreferrer noopener" style={{ textDecoration: 'none', color: 'inherit' }}>
-                <div style={{ aspectRatio: '2/3', background: 'var(--surface-muted, #222)', borderRadius: 8, overflow: 'hidden' }}>
-                  {w.poster_url && (
-                    <img
-                      src={previewImg(w.poster_url)}
-                      alt=""
-                      loading="lazy"
-                      style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
-                      onError={(e) => (e.currentTarget.style.display = 'none')}
-                    />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={`Search ${tab === 'scene' ? 'scenes' : 'movies'} on TPDB`}
+            style={{ width: '100%', marginTop: 10 }}
+          />
+          {tab === 'scene' ? (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 12, marginTop: 10 }}>
+              {works.map((w) => (
+                <a key={w.work_id} href={w.url ?? undefined} target="_blank" rel="noreferrer noopener" style={{ textDecoration: 'none', color: 'inherit' }}>
+                  <div style={{ position: 'relative', aspectRatio: '16/9', background: 'var(--surface-muted, #222)', borderRadius: 8, overflow: 'hidden' }}>
+                    {(w.image_url || w.poster_url) && (
+                      <img
+                        src={previewImg(w.image_url ?? w.poster_url ?? '')}
+                        alt=""
+                        loading="lazy"
+                        style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                        onError={(e) => (e.currentTarget.style.display = 'none')}
+                      />
+                    )}
+                    <span style={{ position: 'absolute', left: 6, bottom: 6, fontSize: 11, background: 'rgba(0,0,0,.65)', padding: '2px 6px', borderRadius: 6 }}>
+                      {[w.date, minutes(w.duration), w.site_name].filter(Boolean).join(' · ')}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 13, marginTop: 5, lineHeight: 1.3 }}>{w.title}</div>
+                  {w.performers.length > 0 && (
+                    <div className="row wrap" style={{ gap: 4, marginTop: 4 }}>
+                      {w.performers.slice(0, 4).map((n) => (
+                        <span key={n} className="pill" style={{ fontSize: 11 }}>
+                          {n}
+                        </span>
+                      ))}
+                    </div>
                   )}
-                </div>
-                <div style={{ fontSize: 12, marginTop: 4, lineHeight: 1.3 }}>{w.title}</div>
-                <div className="muted" style={{ fontSize: 11 }}>
-                  {[w.date ? w.date.slice(0, 4) : null, w.site_name, w.type === 'movie' ? 'Movie' : null].filter(Boolean).join(' · ')}
-                </div>
-              </a>
-            ))}
-          </div>
+                </a>
+              ))}
+            </div>
+          ) : (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(110px, 1fr))', gap: 10, marginTop: 10 }}>
+              {works.map((w) => (
+                <a key={w.work_id} href={w.url ?? undefined} target="_blank" rel="noreferrer noopener" style={{ textDecoration: 'none', color: 'inherit' }}>
+                  <div style={{ aspectRatio: '2/3', background: 'var(--surface-muted, #222)', borderRadius: 8, overflow: 'hidden' }}>
+                    {w.poster_url && (
+                      <img
+                        src={previewImg(w.poster_url)}
+                        alt=""
+                        loading="lazy"
+                        style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                        onError={(e) => (e.currentTarget.style.display = 'none')}
+                      />
+                    )}
+                  </div>
+                  <div style={{ fontSize: 12, marginTop: 4, lineHeight: 1.3 }}>{w.title}</div>
+                  <div className="muted" style={{ fontSize: 11 }}>
+                    {[w.date, w.site_name].filter(Boolean).join(' · ')}
+                  </div>
+                </a>
+              ))}
+            </div>
+          )}
+          {works.length === 0 && <p className="muted">No matches.</p>}
           {works.length < total && (
-            <button className="btn secondary small" style={{ marginTop: 10 }} onClick={() => void load(page + 1)}>
+            <button className="btn secondary small" style={{ marginTop: 10 }} onClick={() => void load(page + 1, tab, query)}>
               Show more ({works.length} of {total})
             </button>
           )}

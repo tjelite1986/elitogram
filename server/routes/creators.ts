@@ -1587,6 +1587,7 @@ interface WorkRow {
   site_name: string | null;
   url: string | null;
   poster_url: string | null;
+  image_url: string | null;
   duration: number | null;
   rating: number | null;
   performers: string;
@@ -1602,6 +1603,7 @@ const workJson = (r: WorkRow) => ({
   site_name: r.site_name,
   url: r.url,
   poster_url: r.poster_url,
+  image_url: r.image_url,
   duration: r.duration,
   rating: r.rating,
   performers: parseStringArray(r.performers),
@@ -1621,7 +1623,7 @@ creators.post(
     if (!c.adult) throw new HttpError(400, 'Performer metadata is only available on an 18+ profile');
     const link = tpdbLinkRow(c.id);
     if (!link) throw new HttpError(404, 'No ThePornDB performer is linked to this profile');
-    let result: { works: import('../tpdb.js').PerformerWork[]; total: number };
+    let result: { works: import('../tpdb.js').PerformerWork[]; scenes: number; movies: number };
     try {
       result = await tpdb.getPerformerWorks(link.tpdb_id);
     } catch (e) {
@@ -1632,14 +1634,17 @@ creators.post(
     db.transaction(() => {
       db.prepare("DELETE FROM creator_performer_works WHERE creator_id = ? AND source = 'tpdb'").run(c.id);
       const ins = db.prepare(
-        `INSERT INTO creator_performer_works (creator_id, source, work_id, type, title, date, site_name, url, poster_url, duration, rating, performers, tags, fetched_at)
-         VALUES (?, 'tpdb', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO creator_performer_works (creator_id, source, work_id, type, title, date, site_name, url, poster_url, image_url, duration, rating, performers, tags, fetched_at)
+         VALUES (?, 'tpdb', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
       for (const w of result.works) {
-        ins.run(c.id, w.work_id, w.type, w.title, w.date, w.site_name, w.url, w.poster_url, w.duration, w.rating, JSON.stringify(w.performers), JSON.stringify(w.tags), fetchedAt);
+        ins.run(c.id, w.work_id, w.type, w.title, w.date, w.site_name, w.url, w.poster_url, w.image_url, w.duration, w.rating, JSON.stringify(w.performers), JSON.stringify(w.tags), fetchedAt);
       }
     })();
-    res.json({ ok: true, fetched: result.works.length, total: result.total, fetched_at: fetchedAt });
+    const stored = db
+      .prepare("SELECT type, COUNT(*) AS n FROM creator_performer_works WHERE creator_id = ? AND source = 'tpdb' GROUP BY type")
+      .all(c.id) as { type: string; n: number }[];
+    res.json({ ok: true, fetched: result.works.length, scenes: stored.find((x) => x.type === 'scene')?.n ?? 0, movies: stored.find((x) => x.type === 'movie')?.n ?? 0, fetched_at: fetchedAt });
   }),
 );
 
@@ -1651,12 +1656,23 @@ creators.get(
     const c = loadCreatorById(req, intParam(req.params.id));
     const page = Math.max(1, intParam(req.query.page ? String(req.query.page) : '1'));
     const perPage = Math.min(120, Math.max(1, Number(req.query.per_page) || 60));
-    const total = (db.prepare("SELECT COUNT(*) AS n FROM creator_performer_works WHERE creator_id = ? AND source = 'tpdb'").get(c.id) as any).n as number;
+    const type = req.query.type === 'movie' ? 'movie' : 'scene';
+    const q = str(req.query.q ? String(req.query.q) : '', 120).trim();
+    const counts = db
+      .prepare("SELECT type, COUNT(*) AS n FROM creator_performer_works WHERE creator_id = ? AND source = 'tpdb' GROUP BY type")
+      .all(c.id) as { type: string; n: number }[];
+    const countOf = (t: string) => counts.find((x) => x.type === t)?.n ?? 0;
+    const like = q ? `%${q.replace(/[%_]/g, '')}%` : null;
+    const total = (
+      db
+        .prepare(`SELECT COUNT(*) AS n FROM creator_performer_works WHERE creator_id = ? AND source = 'tpdb' AND type = ?${like ? ' AND title LIKE ?' : ''}`)
+        .get(...(like ? [c.id, type, like] : [c.id, type])) as any
+    ).n as number;
     const rows = db
-      .prepare("SELECT * FROM creator_performer_works WHERE creator_id = ? AND source = 'tpdb' ORDER BY (date IS NULL), date DESC, title LIMIT ? OFFSET ?")
-      .all(c.id, perPage, (page - 1) * perPage) as WorkRow[];
-    const fetchedAt = rows.length ? rows[0].fetched_at : ((db.prepare("SELECT MAX(fetched_at) AS f FROM creator_performer_works WHERE creator_id = ? AND source = 'tpdb'").get(c.id) as any).f as number | null);
-    res.json({ works: rows.map(workJson), total, page, per_page: perPage, fetched_at: fetchedAt });
+      .prepare(`SELECT * FROM creator_performer_works WHERE creator_id = ? AND source = 'tpdb' AND type = ?${like ? ' AND title LIKE ?' : ''} ORDER BY (date IS NULL), date DESC, title LIMIT ? OFFSET ?`)
+      .all(...(like ? [c.id, type, like, perPage, (page - 1) * perPage] : [c.id, type, perPage, (page - 1) * perPage])) as WorkRow[];
+    const fetchedAt = (db.prepare("SELECT MAX(fetched_at) AS f FROM creator_performer_works WHERE creator_id = ? AND source = 'tpdb'").get(c.id) as any).f as number | null;
+    res.json({ works: rows.map(workJson), total, scenes: countOf('scene'), movies: countOf('movie'), page, per_page: perPage, fetched_at: fetchedAt });
   }),
 );
 
