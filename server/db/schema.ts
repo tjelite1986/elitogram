@@ -465,5 +465,12 @@ export const migrations: string[] = [
   );
   CREATE INDEX creator_performer_works_list ON creator_performer_works (creator_id, source, date DESC, title);
   `,
+  // Performer filmography (additive): the wide backdrop image for a
+  // work, next to its portrait poster -- scene cards show the backdrop,
+  // movie cards the poster, as in Grabbit's Adflix lists.
+  `
+  ALTER TABLE creator_performer_works ADD COLUMN image_url TEXT;
+  `,
 ];
+
 

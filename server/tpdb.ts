@@ -320,6 +320,8 @@ export interface PerformerWork {
   rating: number | null;
   performers: string[];
   tags: string[];
+  /** Wide backdrop (scene cards); the poster stays the portrait cover. */
+  image_url: string | null;
 }
 
 const nameListOf = (v: any, cap: number): string[] => {
@@ -334,11 +336,17 @@ const nameListOf = (v: any, cap: number): string[] => {
 };
 
 /** One scene/movie row from /performers/<id>/scenes -> a stored work, or null. */
-export function normaliseWork(row: any): PerformerWork | null {
+export function normaliseWork(row: any, kind: 'scene' | 'movie'): PerformerWork | null {
   if (!row || typeof row !== 'object') return null;
   const work_id = row.id === undefined || row.id === null ? null : String(row.id).slice(0, 100);
   const title = clean(row.title, 300);
   if (!work_id || !title) return null;
+  // The endpoint is the authority on the kind (the per-item type field
+  // is capitalised and unreliable across routes: /performers/<id>/movies
+  // answers the scene list). A row whose own type plainly contradicts
+  // the endpoint is dropped, as in Grabbit's provider.
+  const ownType = typeof row.type === 'string' ? row.type.toLowerCase() : '';
+  if ((kind === 'movie' && ownType === 'scene') || (kind === 'scene' && ownType === 'movie')) return null;
   const dateRaw = typeof row.date === 'string' ? row.date.slice(0, 10) : '';
   const poster =
     httpsUrl(row.poster) ||
@@ -347,7 +355,7 @@ export function normaliseWork(row: any): PerformerWork | null {
     httpsUrl(Array.isArray(row.posters) && row.posters[0] ? row.posters[0].url || row.posters[0] : null);
   return {
     work_id,
-    type: row.type === 'movie' ? 'movie' : 'scene',
+    type: kind,
     title,
     date: /^\d{4}-\d{2}-\d{2}$/.test(dateRaw) ? dateRaw : null,
     site_name: clean(row.site && typeof row.site === 'object' ? row.site.name : row.site, 120),
@@ -357,6 +365,10 @@ export function normaliseWork(row: any): PerformerWork | null {
     rating: typeof row.rating === 'number' && row.rating > 0 ? row.rating : null,
     performers: nameListOf(row.performers, 12),
     tags: nameListOf(row.tags, 20),
+    image_url:
+      httpsUrl(row.image) ||
+      httpsUrl(row.background && typeof row.background === 'object' ? row.background.full : row.background) ||
+      poster,
   };
 }
 
@@ -388,7 +400,7 @@ const MATCH_RANK = { full: 0, close: 1, partial: 2, none: 3 } as const;
 export interface TpdbProvider {
   searchPerformers(query: string): Promise<PerformerMeta[]>;
   getPerformer(id: string): Promise<PerformerMeta | null>;
-  getPerformerWorks(id: string): Promise<{ works: PerformerWork[]; total: number }>;
+  getPerformerWorks(id: string): Promise<{ works: PerformerWork[]; scenes: number; movies: number }>;
 }
 
 export function createTpdbProvider({
@@ -442,29 +454,40 @@ export function createTpdbProvider({
         .slice(0, MAX_CANDIDATES)
         .map((x) => x.c);
     },
-    async getPerformerWorks(id: string): Promise<{ works: PerformerWork[]; total: number }> {
+    async getPerformerWorks(id: string): Promise<{ works: PerformerWork[]; scenes: number; movies: number }> {
       const pid = clean(id === undefined || id === null ? null : String(id), 100);
       if (!pid) throw new TpdbError('bad-response', 'No TPDB performer id to fetch');
-      // /scenes and /movies answer the same filmography for a performer;
-      // the per-item type says which kind each credit is. Pages are
-      // walked in order and the walk is capped, so a huge filmography
+      // Scenes and movies are separate lists on TPDB, as in Grabbit:
+      // scenes from /performers/<uuid>/scenes, movies from /movies
+      // filtered by the performer's NUMERIC id (the /performers/<uuid>/
+      // movies route misleadingly answers the scene list). Pages are
+      // walked in order and each walk is capped, so a huge filmography
       // costs a bounded number of calls.
-      const works: PerformerWork[] = [];
-      let total = 0;
-      for (let page = 1; page <= 40; page++) {
-        const body = await getRaw(`/performers/${encodeURIComponent(pid)}/scenes`, { per_page: String(PER_PAGE), page: String(page) });
-        const rows = Array.isArray(body) ? body : body && body.data;
-        if (!Array.isArray(rows)) throw new TpdbError('bad-response', 'TPDB sent an unexpected answer shape');
-        for (const row of rows) {
-          const w = normaliseWork(row);
-          if (w && !works.some((x) => x.work_id === w.work_id)) works.push(w);
+      const walk = async (path: string, kind: 'scene' | 'movie', params: Record<string, string> = {}): Promise<{ works: PerformerWork[]; total: number }> => {
+        const works: PerformerWork[] = [];
+        let total = 0;
+        for (let page = 1; page <= 40; page++) {
+          const body = await getRaw(path, { ...params, per_page: String(PER_PAGE), page: String(page) });
+          const rows = Array.isArray(body) ? body : body && body.data;
+          if (!Array.isArray(rows)) throw new TpdbError('bad-response', 'TPDB sent an unexpected answer shape');
+          for (const row of rows) {
+            const w = normaliseWork(row, kind);
+            if (w && !works.some((x) => x.work_id === w.work_id)) works.push(w);
+          }
+          const meta = body && typeof body === 'object' ? body.meta : null;
+          total = meta && typeof meta.total === 'number' ? meta.total : works.length;
+          const lastPage = meta && typeof meta.last_page === 'number' ? meta.last_page : page;
+          if (page >= lastPage || rows.length === 0) break;
         }
-        const meta = body && typeof body === 'object' ? body.meta : null;
-        total = meta && typeof meta.total === 'number' ? meta.total : works.length;
-        const lastPage = meta && typeof meta.last_page === 'number' ? meta.last_page : page;
-        if (page >= lastPage || rows.length === 0) break;
-      }
-      return { works, total };
+        return { works, total };
+      };
+      const scenes = await walk(`/performers/${encodeURIComponent(pid)}/scenes`, 'scene');
+      let movies: { works: PerformerWork[]; total: number } = { works: [], total: 0 };
+      const detail = await getRaw(`/performers/${encodeURIComponent(pid)}`);
+      const drow = Array.isArray(detail) ? detail[0] : detail && Array.isArray(detail.data) ? detail.data[0] : detail && detail.data && typeof detail.data === 'object' ? detail.data : detail;
+      const numericId = drow && typeof drow._id === 'number' && drow._id > 0 ? drow._id : null;
+      if (numericId !== null) movies = await walk('/movies', 'movie', { performer_id: String(numericId) });
+      return { works: [...scenes.works, ...movies.works], scenes: scenes.total, movies: movies.total };
     },
     async getPerformer(id: string): Promise<PerformerMeta | null> {
       const pid = clean(id === undefined || id === null ? null : String(id), 100);
