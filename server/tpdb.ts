@@ -467,6 +467,11 @@ export function createTpdbProvider({
         const works: PerformerWork[] = [];
         let total = 0;
         for (let page = 1; page <= 40; page++) {
+          // Paced: a full filmography is ~30 calls, and fired back to
+          // back they trip the TPDB burst limit (a 429 then fails the
+          // whole fetch). A short pause between pages keeps one fetch
+          // under it; a 429 still stops everything, as everywhere here.
+          if (page > 1) await new Promise((r) => setTimeout(r, 400));
           const body = await getRaw(path, { ...params, per_page: String(PER_PAGE), page: String(page) });
           const rows = Array.isArray(body) ? body : body && body.data;
           if (!Array.isArray(rows)) throw new TpdbError('bad-response', 'TPDB sent an unexpected answer shape');
