@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { del, get, patch, post, upload, type Tile } from '../api';
 import { Grid } from '../components/Grid';
@@ -523,21 +523,37 @@ function Stars({ rating }: { rating: number }) {
   );
 }
 
-/** The cached gallery as a snap-scroll strip with a position counter.
- * With onPick, the currently shown picture can be made the profile's
- * own picture. */
-function PerformerGallery({ images, name, onPick, fallbackImage }: { images: string[]; name: string; onPick?: (image: string) => void; fallbackImage?: string }) {
-  const track = useRef<HTMLDivElement>(null);
-  const [index, setIndex] = useState(0);
+/** The cached gallery as a grid. With onPick, tapping a picture
+ * selects it (accent ring) and the button under the grid makes it the
+ * profile picture; the fresh avatar is then shown round beside the
+ * button, so the result is visible without scrolling back to the top
+ * of the page. A side-scroll strip made the current picture ambiguous
+ * and the header change invisible (field report 2026-12-24). */
+function PerformerGallery({ images, name, onPick, fallbackImage }: { images: string[]; name: string; onPick?: (image: string) => Promise<string | null>; fallbackImage?: string }) {
+  const [selected, setSelected] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [pickedAvatar, setPickedAvatar] = useState<string | null>(null);
   if (!images.length && fallbackImage) {
     return (
       <div style={{ marginTop: 12, textAlign: 'center' }}>
         <img src={previewImg(fallbackImage)} alt="" style={{ height: 280, maxWidth: '88%', objectFit: 'cover', borderRadius: 10 }} onError={(e) => (e.currentTarget.style.display = 'none')} />
         {onPick && (
-          <div style={{ marginTop: 6 }}>
-            <button className="btn secondary small" onClick={() => onPick(fallbackImage)}>
+          <div style={{ marginTop: 6, display: 'flex', gap: 8, alignItems: 'center', justifyContent: 'center' }}>
+            <button
+              className="btn secondary small"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                try {
+                  setPickedAvatar(await onPick(fallbackImage));
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
               Set as profile picture
             </button>
+            {pickedAvatar && <img src={pickedAvatar} alt="" style={{ width: 36, height: 36, borderRadius: '50%', objectFit: 'cover' }} />}
           </div>
         )}
       </div>
@@ -567,37 +583,45 @@ function PerformerGallery({ images, name, onPick, fallbackImage }: { images: str
       </div>
     );
   }
-  const onScroll = () => {
-    const el = track.current;
-    if (!el) return;
-    let best = 0;
-    let bestDist = Infinity;
-    Array.from(el.children).forEach((child, i) => {
-      const d = Math.abs((child as HTMLElement).offsetLeft - el.scrollLeft);
-      if (d < bestDist) {
-        bestDist = d;
-        best = i;
-      }
-    });
-    setIndex(best);
+  const pick = async () => {
+    if (!onPick) return;
+    setBusy(true);
+    try {
+      setPickedAvatar(await onPick(images[selected]));
+    } finally {
+      setBusy(false);
+    }
   };
   return (
     <div style={{ marginTop: 12 }}>
-      <div ref={track} onScroll={onScroll} style={{ display: 'flex', gap: 8, overflowX: 'auto', scrollSnapType: 'x mandatory', scrollbarWidth: 'none' }}>
-        {images.map((src) => (
-          <img key={src} src={src} alt="" style={{ height: 280, width: 'auto', maxWidth: '88%', objectFit: 'cover', borderRadius: 10, scrollSnapAlign: 'start', flex: '0 0 auto' }} />
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(104px, 1fr))', gap: 8 }}>
+        {images.map((src, i) => (
+          <button
+            key={src}
+            type="button"
+            onClick={() => setSelected(i)}
+            aria-label={`Picture ${i + 1} of ${images.length}`}
+            style={{
+              padding: 0,
+              border: 'none',
+              background: 'none',
+              borderRadius: 10,
+              overflow: 'hidden',
+              aspectRatio: '3 / 4',
+              cursor: onPick ? 'pointer' : 'default',
+              boxShadow: onPick && i === selected ? '0 0 0 3px var(--accent)' : undefined,
+            }}
+          >
+            <img src={src} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
+          </button>
         ))}
       </div>
-      {images.length > 1 && (
-        <div className="muted" style={{ fontSize: 12, marginTop: 4, textAlign: 'center' }}>
-          {index + 1} of {images.length}
-        </div>
-      )}
       {onPick && (
-        <div style={{ textAlign: 'center', marginTop: 6 }}>
-          <button className="btn secondary small" onClick={() => onPick(images[index])}>
-            Set as profile picture
+        <div style={{ marginTop: 8, display: 'flex', gap: 8, alignItems: 'center', justifyContent: 'center' }}>
+          <button className="btn secondary small" disabled={busy} onClick={() => void pick()}>
+            {busy ? 'Setting…' : `Set picture ${selected + 1} of ${images.length} as profile picture`}
           </button>
+          {pickedAvatar && <img src={pickedAvatar} alt="" title="Current profile picture" style={{ width: 36, height: 36, borderRadius: '50%', objectFit: 'cover' }} />}
         </div>
       )}
     </div>
@@ -978,13 +1002,15 @@ function PerformerSection({ c, p, onUnlink, onChangeMatch, onReload }: { c: Crea
     p.counts.movies != null ? `${p.counts.movies.toLocaleString('en-US')} movies on ${sourceName}` : null,
   ].filter(Boolean);
 
-  const pickAvatar = async (image: string) => {
+  const pickAvatar = async (image: string): Promise<string | null> => {
     try {
-      await post(`/api/creators/${c.id}/performer/avatar`, { source: p.source, image });
+      const r = await post<{ creator: Creator }>(`/api/creators/${c.id}/performer/avatar`, { source: p.source, image });
       toast({ text: 'Profile picture updated' });
       onReload();
+      return `${r.creator.avatar}?v=${Date.now()}`;
     } catch (err) {
       toast({ text: errorText(err), error: true });
+      return null;
     }
   };
 
@@ -1003,7 +1029,7 @@ function PerformerSection({ c, p, onUnlink, onChangeMatch, onReload }: { c: Crea
 
   return (
     <div>
-      <PerformerGallery images={p.images} name={p.name} fallbackImage={p.image_url ?? undefined} onPick={can('profiles') ? (image) => void pickAvatar(image) : undefined} />
+      <PerformerGallery images={p.images} name={p.name} fallbackImage={p.image_url ?? undefined} onPick={can('profiles') ? pickAvatar : undefined} />
       <h3 style={{ margin: '12px 0 2px' }}>
         {p.name} <span className="pill adult">{sourceName}</span>
       </h3>
