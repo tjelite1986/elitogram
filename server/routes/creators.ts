@@ -15,6 +15,7 @@ import { thenude, thenudeCovers, parseThenudeUrl, parseThenudeCoverUrl, parseThe
 import { tpdbStatus } from './tpdb.js';
 import { squareAvatar } from '../jobs/maintenance.js';
 import { cachePerformerImages, removePerformerImageFiles } from '../media/performerImages.js';
+import { startWorkImageCaching, removeWorkImageFiles } from '../media/workImages.js';
 import { getWebPerformer, isWebSource, parseWebUrl, WEB_SOURCES, WebSourceError, type WebMeta } from '../websources.js';
 
 export const creators = Router();
@@ -1580,6 +1581,8 @@ creators.post(
 // other remote performer picture in this app.
 
 interface WorkRow {
+  poster_path: string | null;
+  image_path: string | null;
   work_id: string;
   type: string;
   title: string;
@@ -1602,8 +1605,8 @@ const workJson = (r: WorkRow) => ({
   date: r.date,
   site_name: r.site_name,
   url: r.url,
-  poster_url: r.poster_url,
-  image_url: r.image_url,
+  poster_url: r.poster_path ?? r.poster_url,
+  image_url: r.image_path ?? r.image_url,
   duration: r.duration,
   rating: r.rating,
   performers: parseStringArray(r.performers),
@@ -1631,6 +1634,9 @@ creators.post(
       throw e;
     }
     const fetchedAt = now();
+    const replacedPaths = db
+      .prepare("SELECT poster_path, image_path FROM creator_performer_works WHERE creator_id = ? AND source = 'tpdb'")
+      .all(c.id) as { poster_path: string | null; image_path: string | null }[];
     db.transaction(() => {
       db.prepare("DELETE FROM creator_performer_works WHERE creator_id = ? AND source = 'tpdb'").run(c.id);
       const ins = db.prepare(
@@ -1641,6 +1647,10 @@ creators.post(
         ins.run(c.id, w.work_id, w.type, w.title, w.date, w.site_name, w.url, w.poster_url, w.image_url, w.duration, w.rating, JSON.stringify(w.performers), JSON.stringify(w.tags), fetchedAt);
       }
     })();
+    void removeWorkImageFiles(replacedPaths.flatMap((r) => [r.poster_path, r.image_path]));
+    // Pictures cache locally in the background; the list serves each
+    // work through the image proxy until its own copy has landed.
+    startWorkImageCaching(c.id, fetchedAt);
     const stored = db
       .prepare("SELECT type, COUNT(*) AS n FROM creator_performer_works WHERE creator_id = ? AND source = 'tpdb' GROUP BY type")
       .all(c.id) as { type: string; n: number }[];
@@ -1755,6 +1765,10 @@ creators.delete('/creators/:id/performer', refuseScoped, requirePerm('profiles')
     if (rows.length > 1) throw new HttpError(400, 'This profile has more than one performer link; specify which source to unlink');
     db.prepare('DELETE FROM creator_performer_meta WHERE creator_id = ?').run(c.id);
   }
+  const orphanPaths = db
+    .prepare('SELECT poster_path, image_path FROM creator_performer_works WHERE creator_id = ? AND source NOT IN (SELECT source FROM creator_performer_meta WHERE creator_id = ?)')
+    .all(c.id, c.id) as { poster_path: string | null; image_path: string | null }[];
   db.prepare('DELETE FROM creator_performer_works WHERE creator_id = ? AND source NOT IN (SELECT source FROM creator_performer_meta WHERE creator_id = ?)').run(c.id, c.id);
+  void removeWorkImageFiles(orphanPaths.flatMap((r) => [r.poster_path, r.image_path]));
   res.json({ ok: true, performers: performersOf(c.id) });
 });

@@ -7,6 +7,7 @@ import { creatorScopeSql, effectiveAudience, isScoped, scopeAllows, scopeOf, sco
 import { ah, intParam } from '../http.js';
 import { APP_DIRS, mediaAbs, mediaIdentity } from '../media/files.js';
 import { PERFORMER_IMAGE_FILE } from '../media/performerImages.js';
+import { WORK_IMAGE_FILE } from '../media/workImages.js';
 import { thumbnail } from '../media/probe.js';
 import { fallbackAvatar, fallbackBanner, mimeFor, sendFile } from '../media/serve.js';
 import { mentionOriginVisibleSql } from '../views.js';
@@ -174,8 +175,10 @@ function describePicture(req: Request, res: Response, kind: 'creator' | 'user', 
  */
 media.get('/pf/:file', (req, res) => {
   const file = req.params.file;
-  if (!PERFORMER_IMAGE_FILE.test(file) || isScoped(req) || !adultUnlocked(req)) return notFound(res);
-  const listed = db.prepare('SELECT 1 FROM creator_performer_meta WHERE images LIKE ?').get(`%"/m/pf/${file}"%`);
+  if ((!PERFORMER_IMAGE_FILE.test(file) && !WORK_IMAGE_FILE.test(file)) || isScoped(req) || !adultUnlocked(req)) return notFound(res);
+  const listed =
+    db.prepare('SELECT 1 FROM creator_performer_meta WHERE images LIKE ?').get(`%"/m/pf/${file}"%`) ||
+    db.prepare('SELECT 1 FROM creator_performer_works WHERE poster_path = ? OR image_path = ?').get(`/m/pf/${file}`, `/m/pf/${file}`);
   if (!listed) return notFound(res);
   sendFile(req, res, mediaAbs(`${APP_DIRS.performers}/${file}`), mimeFor(file, 'image/jpeg'));
 });
