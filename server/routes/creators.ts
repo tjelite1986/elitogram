@@ -1006,7 +1006,6 @@ function enrichmentPlan(rows: ThenudeFavouriteRow[]): { summary: Record<string, 
     matched++;
     for (const m of targets) {
       used.add(`${m.creator_id}:${m.source}`);
-    matched++;
     let extras: Record<string, unknown> = {};
     try {
       const e = JSON.parse(m.extras || '{}');
@@ -1376,12 +1375,12 @@ creators.delete('/creators/:id/performer', refuseScoped, requirePerm('profiles')
   // profile carrying both links is ambiguous and refused.
   const source = str(req.query.source, 20).trim() || str((req as any).body?.source, 20).trim();
   if (source && source !== 'tpdb' && source !== 'thenude') throw new HttpError(400, 'Unknown performer source');
+  // Unlink stays idempotent, as it was for single links: removing a
+  // link that is not there is a successful no-op.
   if (source) {
-    const r = db.prepare('DELETE FROM creator_performer_meta WHERE creator_id = ? AND source = ?').run(c.id, source);
-    if (!r.changes) throw new HttpError(404, `No ${source} performer is linked to this profile`);
+    db.prepare('DELETE FROM creator_performer_meta WHERE creator_id = ? AND source = ?').run(c.id, source);
   } else {
     const rows = db.prepare('SELECT source FROM creator_performer_meta WHERE creator_id = ?').all(c.id) as { source: string }[];
-    if (!rows.length) throw new HttpError(404, 'No performer is linked to this profile');
     if (rows.length > 1) throw new HttpError(400, 'This profile has two performer links; specify which source to unlink');
     db.prepare('DELETE FROM creator_performer_meta WHERE creator_id = ?').run(c.id);
   }

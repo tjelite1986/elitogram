@@ -54,6 +54,8 @@ interface Creator {
   last_sync_result?: string | null;
   can_manage: boolean;
   performer?: PerformerMeta | null;
+  /** One link per source (TPDB first); `performer` mirrors the first. */
+  performers?: PerformerMeta[];
 }
 
 export function Person() {
@@ -65,6 +67,7 @@ export function Person() {
   const [syncing, setSyncing] = useState('');
   const [selecting, setSelecting] = useState(false);
   const [performerOpen, setPerformerOpen] = useState(false);
+  const [performerSource, setPerformerSource] = useState<'tpdb' | 'thenude'>('tpdb');
   const [selected, setSelected] = useState<number[]>([]);
   const grid = useInfinite<Tile>(`/api/creators/${encodeURIComponent(handle)}/posts`);
   const nav = useNavigate();
@@ -151,23 +154,25 @@ export function Person() {
     }
   };
 
-  const unlinkPerformer = async () => {
-    if (!c.performer) return;
+  const unlinkPerformer = async (p: PerformerMeta) => {
     const ok = await confirm({
-      title: `Remove the performer link?`,
-      body: `${c.performer.name} (${c.performer.source === 'thenude' ? 'TheNude' : 'ThePornDB'}) will no longer be linked to @${c.handle}. The profile's own name, bio and picture stay as they are.`,
+      title: `Remove the ${p.source === 'thenude' ? 'TheNude' : 'ThePornDB'} link?`,
+      body: `${p.name} (${p.source === 'thenude' ? 'TheNude' : 'ThePornDB'}) will no longer be linked to @${c.handle}. Any other performer link stays, and the profile's own name, bio and picture stay as they are.`,
       confirmLabel: 'Remove link',
       danger: true,
     });
     if (!ok) return;
     try {
-      await del(`/api/creators/${c.id}/performer`);
+      await del(`/api/creators/${c.id}/performer?source=${p.source}`);
       toast({ text: 'Performer link removed' });
       void load();
     } catch (err) {
       toast({ text: errorText(err), error: true });
     }
   };
+
+  const performers: PerformerMeta[] = c.performers?.length ? c.performers : c.performer ? [c.performer] : [];
+  const missingSource: 'tpdb' | 'thenude' = performers.some((x) => x.source === 'tpdb') ? 'thenude' : 'tpdb';
 
   const toggleSelect = (id: number) => setSelected((list) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]));
 
@@ -239,7 +244,19 @@ export function Person() {
             {c.tiktok_handle && <span>TikTok: @{c.tiktok_handle}{c.tiktok_autopoll ? ' (auto)' : ''}</span>}
           </div>
         )}
-        {c.performer && <PerformerSection c={c} onUnlink={unlinkPerformer} onChangeMatch={() => setPerformerOpen(true)} onReload={() => void load()} />}
+        {performers.map((p) => (
+          <PerformerSection
+            key={p.source}
+            c={c}
+            p={p}
+            onUnlink={() => void unlinkPerformer(p)}
+            onChangeMatch={() => {
+              setPerformerSource(p.source);
+              setPerformerOpen(true);
+            }}
+            onReload={() => void load()}
+          />
+        ))}
         {can('sources') && (c.ig_handle || c.tiktok_handle) && (
           <div className="row wrap" style={{ marginTop: 8 }}>
             {c.ig_handle && (
@@ -273,9 +290,15 @@ export function Person() {
             </button>
           )}
           {selecting && selected.length > 0 && <span className="hint">The first selected post becomes the stack.</span>}
-          {c.adult && !c.performer && (
-            <button className="btn secondary small" onClick={() => setPerformerOpen(true)}>
-              Add performer metadata
+          {c.adult && performers.length < 2 && (
+            <button
+              className="btn secondary small"
+              onClick={() => {
+                setPerformerSource(missingSource);
+                setPerformerOpen(true);
+              }}
+            >
+              {performers.length === 0 ? 'Add performer metadata' : `Add ${missingSource === 'thenude' ? 'TheNude' : 'ThePornDB'} metadata`}
             </button>
           )}
         </div>
@@ -284,6 +307,7 @@ export function Person() {
       {performerOpen && (
         <PerformerDialog
           c={c}
+          initialSource={performerSource}
           onClose={() => setPerformerOpen(false)}
           onDone={() => {
             setPerformerOpen(false);
@@ -682,8 +706,7 @@ function ThenudeCovers({ c }: { c: Creator }) {
   );
 }
 
-function PerformerSection({ c, onUnlink, onChangeMatch, onReload }: { c: Creator; onUnlink: () => void; onChangeMatch: () => void; onReload: () => void }) {
-  const p = c.performer!;
+function PerformerSection({ c, p, onUnlink, onChangeMatch, onReload }: { c: Creator; p: PerformerMeta; onUnlink: () => void; onChangeMatch: () => void; onReload: () => void }) {
   const sourceName = p.source === 'thenude' ? 'TheNude' : 'ThePornDB';
   const { can } = useSession();
   const toast = useToast();
@@ -701,7 +724,7 @@ function PerformerSection({ c, onUnlink, onChangeMatch, onReload }: { c: Creator
   const refresh = async () => {
     setRefreshing(true);
     try {
-      await post(`/api/creators/${c.id}/performer/refresh`);
+      await post(`/api/creators/${c.id}/performer/refresh`, { source: p.source });
       toast({ text: `Performer detail refreshed from ${sourceName}` });
       onReload();
     } catch (err) {
@@ -839,8 +862,8 @@ interface FavChange {
  * birthplaces on performer links that already exist (preview first;
  * nothing is written until Apply, and conflicts are never overwritten).
  */
-function PerformerDialog({ c, onClose, onDone }: { c: Creator; onClose: () => void; onDone: () => void }) {
-  const [source, setSource] = useState<'tpdb' | 'thenude'>(c.performer?.source === 'thenude' ? 'thenude' : 'tpdb');
+function PerformerDialog({ c, initialSource, onClose, onDone }: { c: Creator; initialSource: 'tpdb' | 'thenude'; onClose: () => void; onDone: () => void }) {
+  const [source, setSource] = useState<'tpdb' | 'thenude'>(initialSource);
   const [q, setQ] = useState(c.display_name && c.display_name !== c.handle ? c.display_name : c.handle);
   const [results, setResults] = useState<PerformerMeta[] | null>(null);
   const [picked, setPicked] = useState<PerformerMeta | null>(null);
