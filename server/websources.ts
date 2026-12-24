@@ -267,7 +267,7 @@ const iafd: WebSourceDef = {
     if (!name) return null;
     const meta = emptyMeta(ref, name);
     const lines = textLines(html);
-    const labels = ['AKA', 'Birthday', 'Birthplace', 'Gender', 'Years Active', 'Ethnicity', 'Nationality', 'Hair Colors', 'Eye Color', 'Height', 'Weight', 'Measurements'];
+    const labels = ['AKA', 'Birthday', 'Astrology', 'Birthplace', 'Gender', 'Years Active', 'Ethnicity', 'Nationality', 'Hair Colors', 'Eye Color', 'Height', 'Weight', 'Measurements', 'Tattoos', 'Piercings', 'Shoe size'];
     const f = labelledFields(lines, labels, ['AKA']);
     const b = bornOf(first(f, 'birthday'));
     meta.born = b.born;
@@ -282,7 +282,27 @@ const iafd: WebSourceDef = {
     putExtra(meta, 'weight', first(f, 'weight'));
     putExtra(meta, 'measurements', first(f, 'measurements'));
     putExtra(meta, 'years_active', first(f, 'years active'));
+    // The word Astrology also appears in the page's search menu; the
+    // profile value is the one that is a zodiac sign.
+    const astro = all(f, 'astrology').find((v) => /^(aries|taurus|gemini|cancer|leo|virgo|libra|scorpio|sagittarius|capricorn|aquarius|pisces)$/i.test(v));
+    putExtra(meta, 'astrology', astro ?? null);
+    putExtra(meta, 'tattoos', first(f, 'tattoos'));
+    putExtra(meta, 'piercings', first(f, 'piercings'));
+    putExtra(meta, 'shoe_size', first(f, 'shoe size'));
     meta.aliases = all(f, 'aka').filter((a) => a.length <= 60).slice(0, 20);
+    // The Databases list links the performer's page on sister databases
+    // (EGAFD for European performers); keep them as external sites.
+    for (const m of html.matchAll(/<a[^>]+href=["'](https?:\/\/[^"']+)["'][^>]*>([^<]{2,40})<\/a>/gi)) {
+      if ((/egafd/i.test(m[1]) || /egafd/i.test(m[2])) && new URL(m[1]).pathname.length > 1) meta.sites.push({ name: clean(m[2], 40) ?? 'EGAFD', url: m[1] });
+    }
+    // The credits button states the filmography size; the table itself
+    // names every distributor she is credited with, which is the studio
+    // list for this source (the titles themselves are IAFD's catalogue,
+    // not imported).
+    const credits = /Performer Credits \((\d+)\)/.exec(html);
+    if (credits) putExtra(meta, 'credits', credits[1]);
+    const dists = [...html.matchAll(/<a href="\/distrib\.rme\/[^"]*">([^<]+)<\/a>/gi)].map((m) => clean(m[1], 60)).filter((d): d is string => !!d);
+    meta.studios = [...new Set(dists)].slice(0, 80);
     const shot = /<img[^>]+src=["'](https:\/\/www\.iafd\.com\/graphics\/headshots\/[^"']+\.jpe?g)["']/i.exec(html);
     if (shot) {
       meta.image_url = shot[1];
