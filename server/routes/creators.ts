@@ -1,13 +1,17 @@
 import { Router, type Request } from 'express';
 import { db, now } from '../db/index.js';
 import { adultUnlocked, can, requirePerm } from '../auth.js';
-import { ah, HttpError, str } from '../http.js';
+import { ah, HttpError, intParam, str } from '../http.js';
 import { creatorScopeSql, parseClassify, refuseScoped, scopeOf, scopeSql } from '../audience.js';
 import { parseCursor, cursorSql, nextCursor, gridTiles, mentionOriginVisibleSql, mentionTargetSql, POST_FROM, visible } from '../views.js';
 import { parseUpload } from '../media/upload.js';
-import { APP_DIRS, isReservedName, mediaRel, placeFile, sniffFile, validateHandle } from '../media/files.js';
+import { APP_DIRS, isReservedName, mediaAbs, mediaRel, placeFile, sniffFile, validateHandle } from '../media/files.js';
 import { createCreator, creatorIdentityRev, findCreatorByName, MediaRejected, moveMediaToAuthor, reindexCreator, returnMediaHome, withMoveLock } from '../library.js';
 import { notify } from '../notify.js';
+import fsp from 'node:fs/promises';
+import { tpdb, tpdbPerformerUrl, TpdbError, type PerformerMeta } from '../tpdb.js';
+import { tpdbStatus } from './tpdb.js';
+import { squareAvatar } from '../jobs/maintenance.js';
 
 export const creators = Router();
 
@@ -56,6 +60,37 @@ function loadCreator(req: Request, handle: string, { allowLimited = false } = {}
   // only through a post of that scope that mentions it.
   if (scope && !db.prepare(`SELECT 1 FROM creators c WHERE c.id = ? AND ${mentionOriginVisibleSql(req)}`).get(c.id)) throw new HttpError(404, 'Profile not found');
   return c;
+}
+
+/** The stored ThePornDB performer link of a creator, as the client shows it. */
+function performerJson(m: any): Record<string, unknown> {
+  let aliases: string[] = [];
+  try {
+    const a = JSON.parse(m.aliases);
+    if (Array.isArray(a)) aliases = a.filter((x: unknown): x is string => typeof x === 'string');
+  } catch {
+    aliases = [];
+  }
+  return {
+    tpdb_id: m.tpdb_id,
+    slug: m.slug,
+    name: m.name,
+    image_url: m.image_url,
+    bio: m.bio,
+    rating: m.rating,
+    born: m.born,
+    nationality: m.nationality,
+    gender: m.gender,
+    birthplace: m.birthplace,
+    aliases,
+    url: tpdbPerformerUrl(m as PerformerMeta),
+    updated_at: m.updated_at,
+  };
+}
+
+export function performerOf(creatorId: number): Record<string, unknown> | null {
+  const m = db.prepare('SELECT * FROM creator_performer_meta WHERE creator_id = ?').get(creatorId) as any;
+  return m ? performerJson(m) : null;
 }
 
 function creatorJson(req: Request, c: any) {
@@ -131,6 +166,9 @@ function creatorJson(req: Request, c: any) {
     last_sync_result: full ? c.last_sync_result : undefined,
     can_manage: full,
     identity_rev: creatorIdentityRev(c.id),
+    // Performer metadata is 18+ data about an 18+ profile; a profile that is
+    // not flagged adult never exposes a (possibly stale) link row.
+    performer: c.adult ? performerOf(c.id) : null,
   };
 }
 
@@ -603,3 +641,103 @@ creators.get('/creators-deleted', refuseScoped, requirePerm('profiles'), (_req, 
   res.json({ items: db.prepare("SELECT id, handle, display_name FROM creators WHERE deleted = 1 AND handle NOT LIKE '%~merged%' ORDER BY handle").all() });
 });
 
+
+// --- ThePornDB performer links ------------------------------------------------
+// Ported from Grabbit's Adflix pattern: server-side search, a candidate the
+// editor picks by hand, an explicit confirm, then the metadata is stored
+// locally and local data wins. Attaching fills only empty creator fields
+// (the importer's applyProfile precedent) and never overwrites them.
+
+function loadCreatorById(req: Request, id: number): any {
+  const c = db.prepare('SELECT * FROM creators WHERE id = ? AND deleted = 0').get(id) as any;
+  if (!c) throw new HttpError(404, 'Profile not found');
+  // An 18+ profile is invisible until unlocked, here as everywhere.
+  if (c.adult && !adultUnlocked(req)) throw new HttpError(404, 'Profile not found');
+  return c;
+}
+
+creators.post(
+  '/creators/:id/performer',
+  refuseScoped,
+  requirePerm('profiles'),
+  ah(async (req, res) => {
+    const c = loadCreatorById(req, intParam(req.params.id));
+    if (!c.adult) throw new HttpError(400, 'Performer metadata can only be attached to an 18+ profile');
+    const tpdbId = str(req.body?.tpdbId, 100).trim();
+    if (!tpdbId) throw new HttpError(400, 'Send the tpdbId of the performer to link');
+    const refuseTaken = (metaId: string) => {
+      const taken = db.prepare('SELECT creator_id FROM creator_performer_meta WHERE tpdb_id = ?').get(metaId) as { creator_id: number } | undefined;
+      if (taken && taken.creator_id !== c.id) {
+        const other = db.prepare('SELECT handle FROM creators WHERE id = ?').pluck().get(taken.creator_id) as string | undefined;
+        throw new HttpError(409, `That performer is already linked to ${other ? `@${other}` : 'another profile'}`);
+      }
+    };
+    refuseTaken(tpdbId);
+    let meta: PerformerMeta | null;
+    try {
+      meta = await tpdb.getPerformer(tpdbId);
+    } catch (e) {
+      if (e instanceof TpdbError) throw new HttpError(tpdbStatus(e), e.message);
+      throw e;
+    }
+    if (!meta) throw new HttpError(404, 'That performer was not found on ThePornDB');
+    // TPDB answers the record it holds for the id; the stored id is its own.
+    refuseTaken(meta.tpdb_id);
+    db.transaction(() => {
+      db.prepare(
+        `INSERT INTO creator_performer_meta (creator_id, tpdb_id, slug, name, image_url, bio, rating, born, nationality, gender, birthplace, aliases, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(creator_id) DO UPDATE SET tpdb_id = excluded.tpdb_id, slug = excluded.slug, name = excluded.name,
+           image_url = excluded.image_url, bio = excluded.bio, rating = excluded.rating, born = excluded.born,
+           nationality = excluded.nationality, gender = excluded.gender, birthplace = excluded.birthplace,
+           aliases = excluded.aliases, updated_at = excluded.updated_at`,
+      ).run(
+        c.id,
+        meta.tpdb_id,
+        meta.slug,
+        meta.name,
+        meta.image_url,
+        meta.bio,
+        meta.rating,
+        meta.born,
+        meta.nationality,
+        meta.gender,
+        meta.birthplace,
+        JSON.stringify(meta.aliases),
+        now(),
+      );
+      // Fill empty fields only; a name or bio the profile already carries is
+      // local data and wins over TPDB, as with an imported profile sidecar.
+      if (!c.display_name || c.display_name === c.handle) db.prepare('UPDATE creators SET display_name = ? WHERE id = ?').run(meta.name.slice(0, 120), c.id);
+      if (!c.bio && meta.bio) db.prepare('UPDATE creators SET bio = ? WHERE id = ?').run(meta.bio.slice(0, 2000), c.id);
+    })();
+    // A missing picture is filled from the performer image through the same
+    // squareAvatar pipeline the importer uses. Best effort: a picture TPDB
+    // or the network will not give never fails the link itself.
+    if (!c.avatar_path && meta.image_url) {
+      const tmp = mediaAbs(`${APP_DIRS.tmp}/performer-${c.id}-${Date.now()}`);
+      try {
+        const r = await fetch(meta.image_url, { signal: AbortSignal.timeout(30_000) });
+        const buf = Buffer.from(await r.arrayBuffer());
+        if (!r.ok || !/^image\//.test(r.headers.get('content-type') ?? '') || buf.length > 10 * 1024 * 1024) throw new Error(`performer picture: HTTP ${r.status}`);
+        await fsp.writeFile(tmp, buf);
+        const rel = await squareAvatar(tmp, `c${c.id}`);
+        db.prepare("UPDATE creators SET avatar_path = ?, avatar_source = 'profile' WHERE id = ? AND avatar_path IS NULL").run(rel, c.id);
+      } catch {
+        /* the stored image_url still shows in the performer block */
+      } finally {
+        await fsp.rm(tmp, { force: true });
+      }
+    }
+    reindexCreator(c.id);
+    const fresh = db.prepare('SELECT * FROM creators WHERE id = ?').get(c.id) as any;
+    res.json({ ok: true, performer: performerOf(c.id), creator: creatorJson(req, fresh) });
+  }),
+);
+
+creators.delete('/creators/:id/performer', refuseScoped, requirePerm('profiles'), (req, res) => {
+  const c = loadCreatorById(req, intParam(req.params.id));
+  // Only the link row goes; fields the attach filled stay as local data.
+  db.prepare('DELETE FROM creator_performer_meta WHERE creator_id = ?').run(c.id);
+  res.json({ ok: true });
+});

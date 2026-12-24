@@ -361,4 +361,26 @@ export const migrations: string[] = [
   ALTER TABLE dedupe_deletes ADD COLUMN survivor_sha256 TEXT;
   ALTER TABLE dedupe_deletes ADD COLUMN held_path TEXT;
   `,
+  // Performer metadata (additive): at most one ThePornDB performer link per
+  // creator, and a performer may be linked to only one creator (tpdb_id is
+  // UNIQUE). The row is a cache of what TPDB reported at link time; the
+  // creator's own fields stay authoritative and are only filled while empty
+  // (see the performer attach route). Older images ignore the table.
+  `
+  CREATE TABLE creator_performer_meta (
+    creator_id INTEGER PRIMARY KEY REFERENCES creators(id) ON DELETE CASCADE,
+    tpdb_id TEXT NOT NULL UNIQUE,
+    slug TEXT,
+    name TEXT NOT NULL,
+    image_url TEXT,
+    bio TEXT,
+    rating REAL,
+    born TEXT,
+    nationality TEXT,
+    gender TEXT,
+    birthplace TEXT,
+    aliases TEXT NOT NULL DEFAULT '[]',
+    updated_at INTEGER NOT NULL
+  );
+  `,
 ];

@@ -16,6 +16,7 @@ import { social } from './routes/social.js';
 import { media } from './routes/media.js';
 import { admin } from './routes/admin.js';
 import { dedupe } from './routes/dedupe.js';
+import { tpdbRoutes } from './routes/tpdb.js';
 import { refuseScoped } from './audience.js';
 import { registerJob, startScheduler, warnIfBackupDisabled } from './jobs/scheduler.js';
 import { runImport } from './jobs/importer.js';
@@ -71,7 +72,7 @@ app.get('/healthz', (_req, res) => {
 });
 
 app.use('/api', account);
-app.use('/api', requireUser, posts, creators, stories, social);
+app.use('/api', requireUser, posts, creators, tpdbRoutes, stories, social);
 app.use('/api/admin', requireUser, refuseScoped, admin);
 app.use('/api', (_req, res) => {
   res.status(404).json({ error: 'Not found' });

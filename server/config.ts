@@ -62,5 +62,11 @@ export const config = {
   // Test only (smoke-races.ts): a pause after a reassignment moved its files, so
   // a test can change the post meanwhile. 0 (the default) means no pause.
   testMoveDelayMs: Math.max(0, Math.min(10000, Number(env('TEST_MOVE_DELAY_MS', '0')) || 0)),
+  // ThePornDB (performer metadata for 18+ profiles). The key is read from
+  // the environment at call time by server/tpdb.ts and is never logged,
+  // stored or returned; empty means "not configured" and the performer
+  // endpoints answer 503. TPDB_API_BASE exists so tests can point the
+  // client at a local stub; production uses the default.
+  tpdbApiBase: env('TPDB_API_BASE', 'https://api.theporndb.net').replace(/\/$/, ''),
   staticDir: path.resolve(env('STATIC_DIR', './dist/client')),
 };
