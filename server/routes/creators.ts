@@ -15,6 +15,7 @@ import { thenude, thenudeCovers, parseThenudeUrl, parseThenudeCoverUrl, parseThe
 import { tpdbStatus } from './tpdb.js';
 import { squareAvatar } from '../jobs/maintenance.js';
 import { cachePerformerImages, removePerformerImageFiles } from '../media/performerImages.js';
+import { getWebPerformer, isWebSource, parseWebUrl, WEB_SOURCES, WebSourceError, type WebMeta } from '../websources.js';
 
 export const creators = Router();
 
@@ -91,7 +92,7 @@ function performerJson(m: any): Record<string, unknown> {
   const countsRaw = rawExtras.counts && typeof rawExtras.counts === 'object' ? rawExtras.counts : {};
   return {
     tpdb_id: m.tpdb_id,
-    source: m.source === 'thenude' ? 'thenude' : 'tpdb',
+    source: ['tpdb', 'thenude', 'iafd', 'boobpedia', 'afdb', 'europornstar'].includes(m.source) ? m.source : 'tpdb',
     source_id: m.source_id ?? null,
     source_url: m.source_url ?? null,
     slug: m.slug,
@@ -104,7 +105,7 @@ function performerJson(m: any): Record<string, unknown> {
     gender: m.gender,
     birthplace: m.birthplace,
     aliases: parseStringArray(m.aliases),
-    url: m.source === 'thenude' && m.source_url ? m.source_url : tpdbPerformerUrl(m as PerformerMeta),
+    url: m.source !== 'tpdb' && m.source_url ? m.source_url : tpdbPerformerUrl(m as PerformerMeta),
     updated_at: m.updated_at,
     extras,
     sites,
@@ -119,9 +120,11 @@ function performerJson(m: any): Record<string, unknown> {
   };
 }
 
+const SOURCE_ORDER = "CASE source WHEN 'tpdb' THEN 0 WHEN 'iafd' THEN 1 WHEN 'boobpedia' THEN 2 WHEN 'thenude' THEN 3 WHEN 'afdb' THEN 4 WHEN 'europornstar' THEN 5 ELSE 6 END";
+
 export function performerOf(creatorId: number): Record<string, unknown> | null {
   const m = db
-    .prepare("SELECT * FROM creator_performer_meta WHERE creator_id = ? ORDER BY CASE source WHEN 'tpdb' THEN 0 ELSE 1 END")
+    .prepare(`SELECT * FROM creator_performer_meta WHERE creator_id = ? ORDER BY ${SOURCE_ORDER}`)
     .get(creatorId) as any;
   return m ? performerJson(m) : null;
 }
@@ -129,7 +132,7 @@ export function performerOf(creatorId: number): Record<string, unknown> | null {
 /** Every performer link of a creator (one per source), TPDB first. */
 export function performersOf(creatorId: number): Record<string, unknown>[] {
   const rows = db
-    .prepare("SELECT * FROM creator_performer_meta WHERE creator_id = ? ORDER BY CASE source WHEN 'tpdb' THEN 0 ELSE 1 END")
+    .prepare(`SELECT * FROM creator_performer_meta WHERE creator_id = ? ORDER BY ${SOURCE_ORDER}`)
     .all(creatorId) as any[];
   return rows.map(performerJson);
 }
@@ -729,11 +732,32 @@ function extrasJsonOf(meta: PerformerMeta): string {
  * duplicate links; source/source_id/source_url carry the real origin.
  */
 interface StoredPerformer extends PerformerMeta {
-  source: 'tpdb' | 'thenude';
+  source: string;
   source_id: string;
   source_url: string | null;
 }
 const tpdbStored = (meta: PerformerMeta): StoredPerformer => ({ ...meta, source: 'tpdb', source_id: meta.tpdb_id, source_url: null });
+const webStored = (source: string, meta: WebMeta): StoredPerformer => ({
+  tpdb_id: `${source}:${meta.source_id}`,
+  slug: null,
+  name: meta.name,
+  image_url: meta.image_url,
+  bio: meta.bio,
+  rating: null,
+  born: meta.born,
+  nationality: meta.nationality,
+  gender: meta.gender,
+  birthplace: meta.birthplace,
+  aliases: meta.aliases,
+  extras: meta.extras,
+  sites: meta.sites,
+  studios: meta.studios,
+  counts: meta.counts,
+  image_urls: meta.image_urls,
+  source,
+  source_id: meta.source_id,
+  source_url: meta.source_url,
+});
 const thenudeStored = (meta: ThenudeMeta): StoredPerformer => ({
   tpdb_id: `thenude:${meta.source_id}`,
   slug: null,
@@ -757,7 +781,7 @@ const thenudeStored = (meta: ThenudeMeta): StoredPerformer => ({
 });
 
 /** 409 when a performer (either source) is already linked to another creator. */
-function refusePerformerTaken(creatorId: number, source: 'tpdb' | 'thenude', sourceId: string, legacyKey: string): void {
+function refusePerformerTaken(creatorId: number, source: string, sourceId: string, legacyKey: string): void {
   const taken = db
     .prepare('SELECT creator_id FROM creator_performer_meta WHERE tpdb_id = ? OR (source = ? AND source_id = ?)')
     .get(legacyKey, source, sourceId) as { creator_id: number } | undefined;
@@ -769,6 +793,13 @@ function refusePerformerTaken(creatorId: number, source: 'tpdb' | 'thenude', sou
 
 /** HTTP status for a TheNude failure; messages never carry request data. */
 function thenudeStatus(e: ThenudeError): number {
+  if (e.code === 'bad-url') return 400;
+  if (e.code === 'rate-limited') return 429;
+  return 502;
+}
+
+/** HTTP status for a web-source failure; same codes as TheNude's. */
+function webStatus(e: WebSourceError): number {
   if (e.code === 'bad-url') return 400;
   if (e.code === 'rate-limited') return 429;
   return 502;
@@ -935,6 +966,78 @@ creators.post(
     refusePerformerTaken(c.id, 'thenude', meta.source_id, `thenude:${meta.source_id}`);
     // Attaching over an existing link replaces it (change-match), as TPDB.
     await storePerformerMeta(c, thenudeStored(meta));
+    const fresh = db.prepare('SELECT * FROM creators WHERE id = ?').get(c.id) as any;
+    res.json({ ok: true, performer: performerOf(c.id), creator: creatorJson(req, fresh) });
+  }),
+);
+
+// --- Web performer sources (batch 1: IAFD, Boobpedia, AFDB, EuroPornstar) -------
+// The TheNude flow generalised: the editor picks a source and pastes a
+// profile URL, the server fetches and parses the page and answers a
+// preview; only the explicit attach stores anything. One stored row per
+// source per creator, so sources never overwrite each other's values.
+
+creators.post(
+  '/creators/:id/performer/web/preview',
+  refuseScoped,
+  requirePerm('profiles'),
+  ah(async (req, res) => {
+    const c = loadCreatorById(req, intParam(req.params.id));
+    if (!c.adult) throw new HttpError(400, 'Performer metadata can only be attached to an 18+ profile');
+    const source = str(req.body?.source, 20).trim();
+    if (!isWebSource(source)) throw new HttpError(400, 'Unknown performer source');
+    const url = str(req.body?.url, 2048).trim();
+    if (!parseWebUrl(source, url)) throw new HttpError(400, `Paste a ${WEB_SOURCES[source].label} profile URL`);
+    let meta: WebMeta;
+    try {
+      meta = await getWebPerformer(source, url);
+    } catch (e) {
+      if (e instanceof WebSourceError) throw new HttpError(webStatus(e), e.message);
+      throw e;
+    }
+    res.json({
+      candidate: {
+        source,
+        source_id: meta.source_id,
+        source_url: meta.source_url,
+        name: meta.name,
+        image_url: meta.image_url,
+        bio: meta.bio,
+        born: meta.born,
+        birthplace: meta.birthplace,
+        aliases: meta.aliases,
+        extras: meta.extras,
+        studios: meta.studios,
+        image_urls: meta.image_urls,
+      },
+    });
+  }),
+);
+
+creators.post(
+  '/creators/:id/performer/web',
+  refuseScoped,
+  requirePerm('profiles'),
+  ah(async (req, res) => {
+    const c = loadCreatorById(req, intParam(req.params.id));
+    if (!c.adult) throw new HttpError(400, 'Performer metadata can only be attached to an 18+ profile');
+    const source = str(req.body?.source, 20).trim();
+    if (!isWebSource(source)) throw new HttpError(400, 'Unknown performer source');
+    const url = str(req.body?.url, 2048).trim();
+    const ref = parseWebUrl(source, url);
+    if (!ref) throw new HttpError(400, `Paste a ${WEB_SOURCES[source].label} profile URL`);
+    refusePerformerTaken(c.id, source, ref.id, `${source}:${ref.id}`);
+    let meta: WebMeta;
+    try {
+      meta = await getWebPerformer(source, url);
+    } catch (e) {
+      if (e instanceof WebSourceError) throw new HttpError(webStatus(e), e.message);
+      throw e;
+    }
+    refusePerformerTaken(c.id, source, meta.source_id, `${source}:${meta.source_id}`);
+    // Attaching over an existing link of the same source replaces it
+    // (change-match); other sources' links are untouched.
+    await storePerformerMeta(c, webStored(source, meta));
     const fresh = db.prepare('SELECT * FROM creators WHERE id = ?').get(c.id) as any;
     res.json({ ok: true, performer: performerOf(c.id), creator: creatorJson(req, fresh) });
   }),
@@ -1412,7 +1515,7 @@ creators.post(
   ah(async (req, res) => {
     const c = loadCreatorById(req, intParam(req.params.id));
     const wanted = str(req.body?.source, 20).trim();
-    if (wanted && wanted !== 'tpdb' && wanted !== 'thenude') throw new HttpError(400, 'Unknown performer source');
+    if (wanted && wanted !== 'tpdb' && wanted !== 'thenude' && !isWebSource(wanted)) throw new HttpError(400, 'Unknown performer source');
     const rows = db.prepare('SELECT source, source_id, source_url, tpdb_id FROM creator_performer_meta WHERE creator_id = ?').all(c.id) as {
       source: string;
       source_id: string | null;
@@ -1422,6 +1525,21 @@ creators.post(
     if (!rows.length) throw new HttpError(404, 'No performer is linked to this profile');
     const link = wanted ? rows.find((r) => r.source === wanted) : rows.length === 1 ? rows[0] : (rows.find((r) => r.source === 'tpdb') ?? rows[0]);
     if (!link) throw new HttpError(404, `No ${wanted} performer is linked to this profile`);
+    if (isWebSource(link.source)) {
+      // Web-source refresh re-fetches the stored profile URL, as TheNude's.
+      if (!link.source_url) throw new HttpError(404, 'The stored link has no source URL to refresh from');
+      let wmeta: WebMeta;
+      try {
+        wmeta = await getWebPerformer(link.source, link.source_url);
+      } catch (e) {
+        if (e instanceof WebSourceError) throw new HttpError(webStatus(e), e.message);
+        throw e;
+      }
+      await storePerformerMeta(c, webStored(link.source, wmeta));
+      const freshW = db.prepare('SELECT * FROM creators WHERE id = ?').get(c.id) as any;
+      res.json({ ok: true, performer: performerOf(c.id), creator: creatorJson(req, freshW) });
+      return;
+    }
     if (link.source === 'thenude') {
       // TheNude refresh re-fetches the stored profile URL and re-parses it.
       if (!link.source_url) throw new HttpError(404, 'The stored TheNude link has no source URL to refresh from');
@@ -1459,14 +1577,14 @@ creators.delete('/creators/:id/performer', refuseScoped, requirePerm('profiles')
   // data, and the other source's link is untouched. Without a source, a
   // profile carrying both links is ambiguous and refused.
   const source = str(req.query.source, 20).trim() || str((req as any).body?.source, 20).trim();
-  if (source && source !== 'tpdb' && source !== 'thenude') throw new HttpError(400, 'Unknown performer source');
+  if (source && source !== 'tpdb' && source !== 'thenude' && !isWebSource(source)) throw new HttpError(400, 'Unknown performer source');
   // Unlink stays idempotent, as it was for single links: removing a
   // link that is not there is a successful no-op.
   if (source) {
     db.prepare('DELETE FROM creator_performer_meta WHERE creator_id = ? AND source = ?').run(c.id, source);
   } else {
     const rows = db.prepare('SELECT source FROM creator_performer_meta WHERE creator_id = ?').all(c.id) as { source: string }[];
-    if (rows.length > 1) throw new HttpError(400, 'This profile has two performer links; specify which source to unlink');
+    if (rows.length > 1) throw new HttpError(400, 'This profile has more than one performer link; specify which source to unlink');
     db.prepare('DELETE FROM creator_performer_meta WHERE creator_id = ?').run(c.id);
   }
   res.json({ ok: true, performers: performersOf(c.id) });
