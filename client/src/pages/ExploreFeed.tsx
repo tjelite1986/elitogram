@@ -4,7 +4,8 @@ import { get, type Post } from '../api';
 import { FeedViewer } from '../components/FeedViewer';
 import { PostCard } from '../components/PostCard';
 import { Icon } from '../icons';
-import { Sentinel, errorText, usePageTitle } from '../ui';
+import { Sentinel, errorText, usePageTitle, useSession } from '../ui';
+import { PinPrompt } from '../components/PinPrompt';
 
 interface ExploreFeedPage {
   items: Post[];
@@ -35,6 +36,9 @@ export function ExploreFeed() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [viewer, setViewer] = useState<number | null>(null);
+  const [pinOpen, setPinOpen] = useState(false);
+  const { adultUntil } = useSession();
+  const adultUnlockedNow = !!adultUntil && adultUntil > Date.now();
   const busyTop = useRef(false);
   const busyBottom = useRef(false);
   const anchored = useRef(false);
@@ -140,10 +144,23 @@ export function ExploreFeed() {
       {loading && <div className="loading">Loading…</div>}
       {error && (
         <div className="empty error">
-          {error === 'Post not found' ? 'This post is not available in Explore.' : error}{' '}
-          <Link to={`/explore${q ? `?q=${encodeURIComponent(q)}` : ''}`}>Back to Explore</Link>
+          {error === 'Post not found' && !adultUnlockedNow ? (
+            <>
+              <p>This post is not available while 18+ content is hidden. If it is an 18+ post, unlock to see it.</p>
+              <button className="btn" onClick={() => setPinOpen(true)}>
+                Unlock 18+
+              </button>{' '}
+              <Link to={`/explore${q ? `?q=${encodeURIComponent(q)}` : ''}`}>Back to Explore</Link>
+            </>
+          ) : (
+            <>
+              {error === 'Post not found' ? 'This post is not available in Explore.' : error}{' '}
+              <Link to={`/explore${q ? `?q=${encodeURIComponent(q)}` : ''}`}>Back to Explore</Link>
+            </>
+          )}
         </div>
       )}
+      {pinOpen && <PinPrompt onClose={() => setPinOpen(false)} />}
       {!loading && !error && items.length === 0 && <div className="empty">No posts.</div>}
       <Sentinel onVisible={moreBottom} disabled={next === null} />
       {viewer !== null && (
