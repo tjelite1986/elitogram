@@ -255,7 +255,7 @@ const iafd: WebSourceDef = {
     if (!u) return null;
     // IAFD profile URLs carry the id in the path: /person.rme/id=<uuid>
     // (older links: /person.rme/perfid=<slug>); a query form is accepted too.
-    const path = /^\/person\.rme\/(?:id=([0-9a-f-]{36})|perfid=([a-z0-9_.-]{2,80}))\/?$/i.exec(u.pathname);
+    const path = /^\/person\.rme\/(?:id=([0-9a-f-]{36})|perfid=([a-z0-9_.-]{2,80}))(?:\/gender=[fm])?\/?$/i.exec(u.pathname);
     const id = path?.[1] ?? u.searchParams.get('id');
     if (id && /^[0-9a-f-]{36}$/i.test(id)) return { id: id.toLowerCase(), url: `https://www.iafd.com/person.rme/id=${id.toLowerCase()}` };
     const perfid = path?.[2] ?? u.searchParams.get('perfid');
