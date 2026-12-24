@@ -6,6 +6,7 @@ import { ConfirmProvider, SessionProvider, ToastProvider, useSession } from './u
 import { Layout } from './components/Layout';
 import { Feed } from './pages/Feed';
 import { Explore } from './pages/Explore';
+import { ExploreFeed } from './pages/ExploreFeed';
 import { Videos } from './pages/Videos';
 import { PostPage } from './pages/PostPage';
 import { People } from './pages/People';
@@ -34,6 +35,7 @@ function App() {
       <Route element={<Protected />}>
         <Route index element={<Feed />} />
         <Route path="explore" element={<Explore />} />
+        <Route path="explore/feed/:id" element={<ExploreFeed />} />
         <Route path="videos" element={<Videos />} />
         <Route path="p/:id" element={<PostPage />} />
         <Route path="p/:id/edit" element={<EditPost />} />
