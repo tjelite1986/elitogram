@@ -652,7 +652,12 @@ export function parseThenudeCoversHtml(html: string, pageUrl: URL): { items: The
     const before = html.slice(Math.max(0, idx - 1500), idx);
     const anchors = [...before.matchAll(/<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)];
     const last = anchors[anchors.length - 1];
-    const titleText = last ? stripTags(last[2]) : '';
+    let titleText = last ? stripTags(last[2]) : '';
+    if (titleText.length <= 10) {
+      const ahead = [...html.slice(idx, idx + 1200).matchAll(/<a[^>]+href=["'][^"']+["'][^>]*>([\s\S]*?)<\/a>/gi)];
+      const withText = ahead.map((a) => stripTags(a[1])).find((t) => t.length > 10);
+      if (withText) titleText = withText;
+    }
     const after = stripTags(html.slice(idx, idx + 800));
     const studioMatch = /\b(EROUTIQUE|[A-Z][A-Z0-9-]{2,30})\b/.exec(after);
     items.push({

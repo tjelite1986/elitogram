@@ -1260,7 +1260,9 @@ creators.post(
       }
       const result = await createPost({
         author: { creatorId: c.id },
-        uploaderId: (req as any).user?.id ?? null,
+        // posts.uploader_id references users: a caller without a user
+        // row (API clients) stores null instead of failing the insert.
+        uploaderId: (req as any).user?.id && db.prepare('SELECT 1 FROM users WHERE id = ?').get((req as any).user.id) ? (req as any).user.id : null,
         caption,
         createdAt: Number.isFinite(createdAt) ? createdAt : undefined,
         sourceUrl: ref.url,
