@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { del, get, patch, post as apiPost, type Post } from '../api';
+import { authorName, del, get, patch, post as apiPost, type Post } from '../api';
 import { Carousel } from '../components/Carousel';
 import { MentionInput } from '../components/MentionInput';
 import { authorLink, useLike } from '../components/PostCard';
@@ -167,7 +167,7 @@ function PostView({ id }: { id: number }) {
           </Link>
           <div className="grow">
             <Link to={authorLink(post)} style={{ fontWeight: 600 }}>
-              {post.author.handle}
+              {authorName(post.author)}
             </Link>
             {post.adult && <span className="pill adult" style={{ marginLeft: 6 }}>18+</span>}
           </div>

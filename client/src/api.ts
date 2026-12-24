@@ -71,6 +71,11 @@ export interface Author {
   adult: boolean;
 }
 
+/** The name an author is presented by: a creator's real (display) name when
+ * one is set, otherwise the handle. Import-created creators carry their
+ * source folder's name as the handle, which is not their real name. */
+export const authorName = (a: Author): string => (a.type === 'creator' && a.name && a.name !== a.handle ? a.name : a.handle);
+
 export interface Media {
   id: number;
   kind: 'image' | 'video';
