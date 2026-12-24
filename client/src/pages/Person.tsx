@@ -7,6 +7,9 @@ import { Avatar, Modal, Switch, errorText, useConfirm, useInfinite, usePageTitle
 
 interface PerformerMeta {
   tpdb_id: string;
+  source: 'tpdb' | 'thenude';
+  source_id: string | null;
+  source_url: string | null;
   slug: string | null;
   name: string;
   image_url: string | null;
@@ -152,7 +155,7 @@ export function Person() {
     if (!c.performer) return;
     const ok = await confirm({
       title: `Remove the performer link?`,
-      body: `${c.performer.name} (ThePornDB) will no longer be linked to @${c.handle}. The profile's own name, bio and picture stay as they are.`,
+      body: `${c.performer.name} (${c.performer.source === 'thenude' ? 'TheNude' : 'ThePornDB'}) will no longer be linked to @${c.handle}. The profile's own name, bio and picture stay as they are.`,
       confirmLabel: 'Remove link',
       danger: true,
     });
@@ -527,6 +530,16 @@ const INFO_ROWS: [string, string][] = [
   ['Piercings', 'piercings'],
   ['Fake boobs', 'fake_boobs'],
   ['Same-sex only', 'same_sex_only'],
+  ['Born', 'born_text'],
+  ['First seen', 'first_seen'],
+  ['Last seen', 'last_seen'],
+  ['Body type', 'body_type'],
+  ['Breasts', 'breasts'],
+  ['Activities', 'activities'],
+  ['Tags', 'tags'],
+  ['Covers', 'covers'],
+  ['Photosets', 'photosets'],
+  ['Videos', 'videos'],
 ];
 
 /**
@@ -537,6 +550,7 @@ const INFO_ROWS: [string, string][] = [
  */
 function PerformerSection({ c, onUnlink, onChangeMatch, onReload }: { c: Creator; onUnlink: () => void; onChangeMatch: () => void; onReload: () => void }) {
   const p = c.performer!;
+  const sourceName = p.source === 'thenude' ? 'TheNude' : 'ThePornDB';
   const { can } = useSession();
   const toast = useToast();
   const [bioOpen, setBioOpen] = useState(false);
@@ -546,15 +560,15 @@ function PerformerSection({ c, onUnlink, onChangeMatch, onReload }: { c: Creator
   const infoRows = INFO_ROWS.filter(([, key]) => p.extras[key]);
   const hasInfo = infoRows.length > 0 || p.aliases.length > 0 || p.sites.length > 0 || p.studios.length > 0;
   const counts = [
-    p.counts.scenes != null ? `${p.counts.scenes.toLocaleString('en-US')} scenes on ThePornDB` : null,
-    p.counts.movies != null ? `${p.counts.movies.toLocaleString('en-US')} movies on ThePornDB` : null,
+    p.counts.scenes != null ? `${p.counts.scenes.toLocaleString('en-US')} scenes on ${sourceName}` : null,
+    p.counts.movies != null ? `${p.counts.movies.toLocaleString('en-US')} movies on ${sourceName}` : null,
   ].filter(Boolean);
 
   const refresh = async () => {
     setRefreshing(true);
     try {
       await post(`/api/creators/${c.id}/performer/refresh`);
-      toast({ text: 'Performer detail refreshed from ThePornDB' });
+      toast({ text: `Performer detail refreshed from ${sourceName}` });
       onReload();
     } catch (err) {
       toast({ text: errorText(err), error: true });
@@ -567,7 +581,7 @@ function PerformerSection({ c, onUnlink, onChangeMatch, onReload }: { c: Creator
     <div>
       <PerformerGallery images={p.images} name={p.name} />
       <h3 style={{ margin: '12px 0 2px' }}>
-        {p.name} <span className="pill adult">ThePornDB</span>
+        {p.name} <span className="pill adult">{sourceName}</span>
       </h3>
       {p.rating != null && (
         <div style={{ fontSize: 14 }}>
@@ -591,7 +605,7 @@ function PerformerSection({ c, onUnlink, onChangeMatch, onReload }: { c: Creator
       {counts.length > 0 && <div className="muted" style={{ fontSize: 13, marginTop: 6 }}>{counts.join(' · ')}</div>}
       <div style={{ marginTop: 6 }}>
         <a href={p.url} target="_blank" rel="noreferrer noopener">
-          View on ThePornDB
+          View on {sourceName}
         </a>
       </div>
       {hasInfo && (
@@ -633,17 +647,17 @@ function PerformerSection({ c, onUnlink, onChangeMatch, onReload }: { c: Creator
       {can('profiles') && (
         <div style={{ marginTop: 16, borderTop: '1px solid var(--border, #333)', paddingTop: 10 }}>
           <div className="muted" style={{ fontSize: 12 }}>
-            Linked to TPDB as {p.name}.{p.fetched_at ? ` Detail fetched ${new Date(p.fetched_at).toISOString().slice(0, 10)}.` : ''}
+            Linked to {sourceName} as {p.name}.{p.fetched_at ? ` Detail fetched ${new Date(p.fetched_at).toISOString().slice(0, 10)}.` : ''}
           </div>
           <div className="row wrap" style={{ marginTop: 8 }}>
             <button className="btn secondary small" disabled={refreshing} onClick={refresh}>
-              {refreshing ? 'Refreshing…' : 'Refresh from TPDB'}
+              {refreshing ? 'Refreshing…' : `Refresh from ${sourceName}`}
             </button>
             <button className="btn secondary small" onClick={onChangeMatch}>
-              Change TPDB match
+              Change {sourceName} match
             </button>
             <button className="btn secondary small" onClick={onUnlink}>
-              Unlink TPDB
+              Unlink {sourceName}
             </button>
           </div>
         </div>
@@ -652,16 +666,56 @@ function PerformerSection({ c, onUnlink, onChangeMatch, onReload }: { c: Creator
   );
 }
 
+interface ThenudeCandidate {
+  source_id: string;
+  source_url: string;
+  name: string;
+  image_url: string | null;
+  bio: string | null;
+  born: string | null;
+  birthplace: string | null;
+  aliases: string[];
+  extras: Record<string, string>;
+  studios: string[];
+  image_urls: string[];
+}
+
+interface FavSummary {
+  rows: number;
+  matched: number;
+  filled: number;
+  upgraded: number;
+  conflicts: number;
+  unmatched: number;
+}
+interface FavChange {
+  creator_id: number;
+  name: string;
+  actions: string[];
+}
+
 /**
- * Search ThePornDB for a performer and link the pick to this 18+ profile.
- * Nothing is applied from the search alone: a candidate is chosen by hand
- * and confirmed, then the server stores the metadata. When TPDB has no API
- * key configured the server's answer says so, and the dialog shows it.
+ * Link a performer to this 18+ profile, from either source. ThePornDB:
+ * search, pick a candidate by hand, confirm. TheNude (for performers
+ * TPDB does not carry): paste a profile URL, the server fetches and
+ * parses the page, a preview is shown, and only the confirm stores
+ * anything. The dialog also hosts the favourites enrichment: paste a
+ * shared TheNude favourites list URL to fill empty birth dates and
+ * birthplaces on performer links that already exist (preview first;
+ * nothing is written until Apply, and conflicts are never overwritten).
  */
 function PerformerDialog({ c, onClose, onDone }: { c: Creator; onClose: () => void; onDone: () => void }) {
+  const [source, setSource] = useState<'tpdb' | 'thenude'>(c.performer?.source === 'thenude' ? 'thenude' : 'tpdb');
   const [q, setQ] = useState(c.display_name && c.display_name !== c.handle ? c.display_name : c.handle);
   const [results, setResults] = useState<PerformerMeta[] | null>(null);
   const [picked, setPicked] = useState<PerformerMeta | null>(null);
+  const [tnUrl, setTnUrl] = useState('');
+  const [tnCandidate, setTnCandidate] = useState<ThenudeCandidate | null>(null);
+  const [tnPicked, setTnPicked] = useState<ThenudeCandidate | null>(null);
+  const [favUrl, setFavUrl] = useState('');
+  const [favSummary, setFavSummary] = useState<FavSummary | null>(null);
+  const [favChanges, setFavChanges] = useState<FavChange[]>([]);
+  const [favApplied, setFavApplied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const toast = useToast();
@@ -698,57 +752,213 @@ function PerformerDialog({ c, onClose, onDone }: { c: Creator; onClose: () => vo
     }
   };
 
+  const previewThenude = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
+    setTnCandidate(null);
+    try {
+      const r = await post<{ candidate: ThenudeCandidate }>(`/api/creators/${c.id}/performer/thenude/preview`, { url: tnUrl });
+      setTnCandidate(r.candidate);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const attachThenude = async () => {
+    if (!tnPicked) return;
+    setBusy(true);
+    setError('');
+    try {
+      await post(`/api/creators/${c.id}/performer/thenude`, { url: tnPicked.source_url });
+      toast({ text: `Linked ${tnPicked.name} from TheNude` });
+      onDone();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const previewFavourites = async () => {
+    setBusy(true);
+    setError('');
+    setFavApplied(false);
+    try {
+      const r = await post<{ summary: FavSummary; changes: FavChange[] }>('/api/performers/thenude/favourites/preview', { url: favUrl });
+      setFavSummary(r.summary);
+      setFavChanges(r.changes);
+    } catch (err) {
+      setFavSummary(null);
+      setFavChanges([]);
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const applyFavourites = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      const r = await post<{ summary: FavSummary; changes: FavChange[] }>('/api/performers/thenude/favourites/apply', { url: favUrl });
+      setFavSummary(r.summary);
+      setFavChanges(r.changes);
+      setFavApplied(true);
+      toast({ text: 'Performer details enriched from the favourites list' });
+      onDone();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <Modal title={`Performer metadata for @${c.handle}`} onClose={onClose} wide>
-      {!picked ? (
+      {!picked && !tnPicked ? (
         <>
-          <form onSubmit={search}>
-            <label>
-              <span className="label">Performer name on ThePornDB</span>
-              <div className="row">
-                <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Performer name" autoFocus />
-                <button className="btn" disabled={busy || q.trim().length < 2}>
-                  {busy ? 'Searching…' : 'Search'}
-                </button>
-              </div>
-            </label>
-          </form>
-          {error && <div className="hint" style={{ marginTop: 10 }}>{error}</div>}
-          {results && results.length > 0 && (
-            <div className="stack" style={{ marginTop: 12 }}>
-              {results.map((r) => (
+          <div className="row wrap" style={{ gap: 8, marginBottom: 12 }}>
+            <button type="button" className={source === 'tpdb' ? 'btn small' : 'btn secondary small'} onClick={() => setSource('tpdb')}>
+              ThePornDB search
+            </button>
+            <button type="button" className={source === 'thenude' ? 'btn small' : 'btn secondary small'} onClick={() => setSource('thenude')}>
+              TheNude link
+            </button>
+          </div>
+          {source === 'tpdb' ? (
+            <>
+              <form onSubmit={search}>
+                <label>
+                  <span className="label">Performer name on ThePornDB</span>
+                  <div className="row">
+                    <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Performer name" autoFocus />
+                    <button className="btn" disabled={busy || q.trim().length < 2}>
+                      {busy ? 'Searching…' : 'Search'}
+                    </button>
+                  </div>
+                </label>
+              </form>
+              {results && results.length > 0 && (
+                <div className="stack" style={{ marginTop: 12 }}>
+                  {results.map((r) => (
+                    <button
+                      key={r.tpdb_id}
+                      type="button"
+                      className="btn secondary"
+                      style={{ display: 'flex', alignItems: 'center', gap: 12, textAlign: 'left', width: '100%' }}
+                      onClick={() => setPicked(r)}
+                    >
+                      {r.image_url && <img src={r.image_url} alt="" style={{ width: 44, height: 44, objectFit: 'cover', borderRadius: 8 }} />}
+                      <span className="grow">
+                        <b>{r.name}</b>
+                        {r.rating != null && <span className="muted"> ★ {r.rating.toFixed(1)}</span>}
+                        <br />
+                        <span className="muted" style={{ fontSize: 12 }}>
+                          {[r.born ? `Born ${r.born}` : null, r.nationality, r.aliases.length ? `aka ${r.aliases.join(', ')}` : null].filter(Boolean).join(' · ')}
+                        </span>
+                        {r.bio && (
+                          <span className="muted" style={{ fontSize: 12, display: 'block' }}>
+                            {r.bio.length > 160 ? r.bio.slice(0, 160) + '…' : r.bio}
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              <form onSubmit={previewThenude}>
+                <label>
+                  <span className="label">TheNude profile URL</span>
+                  <div className="row">
+                    <input value={tnUrl} onChange={(e) => setTnUrl(e.target.value)} placeholder="https://www.thenude.com/Eufrat_3278.htm" autoFocus />
+                    <button className="btn" disabled={busy || !tnUrl.trim()}>
+                      {busy ? 'Fetching…' : 'Fetch preview'}
+                    </button>
+                  </div>
+                </label>
+              </form>
+              <p className="hint" style={{ marginTop: 8 }}>
+                For performers ThePornDB does not carry. The server fetches and parses the page; nothing is stored until you confirm.
+              </p>
+              {tnCandidate && (
                 <button
-                  key={r.tpdb_id}
                   type="button"
                   className="btn secondary"
-                  style={{ display: 'flex', alignItems: 'center', gap: 12, textAlign: 'left', width: '100%' }}
-                  onClick={() => setPicked(r)}
+                  style={{ display: 'flex', alignItems: 'center', gap: 12, textAlign: 'left', width: '100%', marginTop: 12 }}
+                  onClick={() => setTnPicked(tnCandidate)}
                 >
-                  {r.image_url && <img src={r.image_url} alt="" style={{ width: 44, height: 44, objectFit: 'cover', borderRadius: 8 }} />}
+                  {tnCandidate.image_url && <img src={tnCandidate.image_url} alt="" style={{ width: 44, height: 44, objectFit: 'cover', borderRadius: 8 }} />}
                   <span className="grow">
-                    <b>{r.name}</b>
-                    {r.rating != null && <span className="muted"> ★ {r.rating.toFixed(1)}</span>}
+                    <b>{tnCandidate.name}</b>
                     <br />
                     <span className="muted" style={{ fontSize: 12 }}>
-                      {[r.born ? `Born ${r.born}` : null, r.nationality, r.aliases.length ? `aka ${r.aliases.join(', ')}` : null].filter(Boolean).join(' · ')}
+                      {[tnCandidate.extras.born_text ? `Born ${tnCandidate.extras.born_text}` : tnCandidate.born ? `Born ${tnCandidate.born}` : null, tnCandidate.birthplace, tnCandidate.aliases.length ? `aka ${tnCandidate.aliases.slice(0, 6).join(', ')}` : null]
+                        .filter(Boolean)
+                        .join(' · ')}
                     </span>
-                    {r.bio && (
+                    {tnCandidate.bio && (
                       <span className="muted" style={{ fontSize: 12, display: 'block' }}>
-                        {r.bio.length > 160 ? r.bio.slice(0, 160) + '…' : r.bio}
+                        {tnCandidate.bio.length > 160 ? tnCandidate.bio.slice(0, 160) + '…' : tnCandidate.bio}
                       </span>
                     )}
                   </span>
                 </button>
-              ))}
-            </div>
+              )}
+            </>
           )}
+          {error && <div className="hint" style={{ marginTop: 10 }}>{error}</div>}
+          <div style={{ marginTop: 20, borderTop: '1px solid var(--border, #333)', paddingTop: 12 }}>
+            <span className="label">Enrich from a shared TheNude favourites list</span>
+            <p className="hint" style={{ marginTop: 4 }}>
+              A shared favourites list carries exact birth dates for many models. This only fills empty fields on performer links that already exist, and upgrades a
+              partial birth date when month and year agree — it never creates profiles and never overwrites a stored value.
+            </p>
+            <div className="row" style={{ marginTop: 8 }}>
+              <input value={favUrl} onChange={(e) => { setFavUrl(e.target.value); setFavSummary(null); setFavApplied(false); }} placeholder="https://www.thenude.com/index.php?page=favourites&action=shared&member_id=…" />
+              <button type="button" className="btn secondary" disabled={busy || !favUrl.trim()} onClick={previewFavourites}>
+                {busy ? 'Working…' : 'Preview enrichment'}
+              </button>
+            </div>
+            {favSummary && (
+              <div style={{ marginTop: 10 }}>
+                <div className="muted" style={{ fontSize: 13 }}>
+                  {favSummary.rows} rows · {favSummary.matched} matched · {favSummary.filled} to fill · {favSummary.upgraded} partial dates to upgrade · {favSummary.conflicts} conflicts (kept
+                  as stored) · {favSummary.unmatched} unmatched
+                </div>
+                {favChanges.length > 0 && (
+                  <div className="stack" style={{ gap: 4, marginTop: 8 }}>
+                    {favChanges.map((ch) => (
+                      <div key={ch.creator_id} style={{ fontSize: 12 }}>
+                        <b>{ch.name}</b> — {ch.actions.join('; ')}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {!favApplied ? (
+                  <div className="row" style={{ marginTop: 10 }}>
+                    <button type="button" className="btn" disabled={busy} onClick={applyFavourites}>
+                      {busy ? 'Applying…' : 'Apply enrichment'}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="hint" style={{ marginTop: 8 }}>Enrichment applied.</div>
+                )}
+              </div>
+            )}
+          </div>
           <div className="modal-actions">
             <button type="button" className="btn secondary" onClick={onClose}>
               Cancel
             </button>
           </div>
         </>
-      ) : (
+      ) : picked ? (
         <>
           <div className="row" style={{ alignItems: 'flex-start', gap: 12 }}>
             {picked.image_url && <img src={picked.image_url} alt="" style={{ width: 64, height: 64, objectFit: 'cover', borderRadius: 10 }} />}
@@ -777,6 +987,40 @@ function PerformerDialog({ c, onClose, onDone }: { c: Creator; onClose: () => vo
               Back
             </button>
             <button type="button" className="btn" disabled={busy} onClick={attach}>
+              {busy ? 'Linking…' : 'Link performer'}
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="row" style={{ alignItems: 'flex-start', gap: 12 }}>
+            {tnPicked!.image_url && <img src={tnPicked!.image_url} alt="" style={{ width: 64, height: 64, objectFit: 'cover', borderRadius: 10 }} />}
+            <div className="grow">
+              <div>
+                <b>{tnPicked!.name}</b>
+              </div>
+              <div className="muted" style={{ fontSize: 12 }}>
+                {[tnPicked!.extras.born_text ? `Born ${tnPicked!.extras.born_text}` : tnPicked!.born ? `Born ${tnPicked!.born}` : null, tnPicked!.birthplace, tnPicked!.extras.measurements, tnPicked!.extras.height]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </div>
+              {tnPicked!.bio && (
+                <div className="caption" style={{ marginTop: 4 }}>
+                  {tnPicked!.bio.length > 400 ? tnPicked!.bio.slice(0, 400) + '…' : tnPicked!.bio}
+                </div>
+              )}
+            </div>
+          </div>
+          <p className="hint" style={{ marginTop: 12 }}>
+            Link this performer to @{c.handle}? The metadata is stored on the profile. Fields the profile already has (name, bio,
+            picture) are kept — only empty ones are filled from TheNude.
+          </p>
+          {error && <div className="hint" style={{ marginTop: 8 }}>{error}</div>}
+          <div className="modal-actions">
+            <button type="button" className="btn secondary" onClick={() => setTnPicked(null)}>
+              Back
+            </button>
+            <button type="button" className="btn" disabled={busy} onClick={attachThenude}>
               {busy ? 'Linking…' : 'Link performer'}
             </button>
           </div>
