@@ -440,4 +440,30 @@ export const migrations: string[] = [
   ALTER TABLE creator_performer_meta_new RENAME TO creator_performer_meta;
   CREATE UNIQUE INDEX creator_performer_meta_source_id ON creator_performer_meta (source, source_id) WHERE source_id IS NOT NULL;
   `,
+  // Performer filmography (additive): the scenes and movies a ThePornDB
+  // performer is credited in, fetched on demand from the TPDB API and
+  // stored per creator so the profile can show them with covers without
+  // calling the API on every view. Posters stay remote (served through
+  // the candidate image proxy); a fetch replaces the source's rows whole.
+  `
+  CREATE TABLE creator_performer_works (
+    creator_id INTEGER NOT NULL REFERENCES creators(id) ON DELETE CASCADE,
+    source TEXT NOT NULL DEFAULT 'tpdb',
+    work_id TEXT NOT NULL,
+    type TEXT NOT NULL DEFAULT 'scene',
+    title TEXT NOT NULL,
+    date TEXT,
+    site_name TEXT,
+    url TEXT,
+    poster_url TEXT,
+    duration INTEGER,
+    rating REAL,
+    performers TEXT NOT NULL DEFAULT '[]',
+    tags TEXT NOT NULL DEFAULT '[]',
+    fetched_at INTEGER NOT NULL,
+    PRIMARY KEY (creator_id, source, work_id)
+  );
+  CREATE INDEX creator_performer_works_list ON creator_performer_works (creator_id, source, date DESC, title);
+  `,
 ];
+
