@@ -5,12 +5,12 @@ import { ah, HttpError, intParam, str } from '../http.js';
 import { creatorScopeSql, parseClassify, refuseScoped, scopeOf, scopeSql } from '../audience.js';
 import { parseCursor, cursorSql, nextCursor, gridTiles, mentionOriginVisibleSql, mentionTargetSql, POST_FROM, visible } from '../views.js';
 import { parseUpload } from '../media/upload.js';
-import { APP_DIRS, isReservedName, mediaAbs, mediaRel, placeFile, sniffFile, validateHandle } from '../media/files.js';
-import { createCreator, creatorIdentityRev, findCreatorByName, MediaRejected, moveMediaToAuthor, reindexCreator, returnMediaHome, withMoveLock } from '../library.js';
+import { APP_DIRS, isReservedName, mediaAbs, mediaRel, placeFile, sniffBuffer, sniffFile, validateHandle } from '../media/files.js';
+import { createCreator, createPost, creatorIdentityRev, findCreatorByName, MediaRejected, moveMediaToAuthor, reindexCreator, returnMediaHome, withMoveLock } from '../library.js';
 import { notify } from '../notify.js';
 import fsp from 'node:fs/promises';
 import { tpdb, tpdbPerformerUrl, TpdbError, type PerformerMeta } from '../tpdb.js';
-import { thenude, parseThenudeUrl, parseThenudeFavouritesUrl, ThenudeError, type ThenudeMeta, type ThenudeFavouriteRow } from '../thenude.js';
+import { thenude, thenudeCovers, parseThenudeUrl, parseThenudeCoverUrl, parseThenudeFavouritesUrl, ThenudeError, type ThenudeMeta, type ThenudeFavouriteRow } from '../thenude.js';
 import { tpdbStatus } from './tpdb.js';
 import { squareAvatar } from '../jobs/maintenance.js';
 import { cachePerformerImages, removePerformerImageFiles } from '../media/performerImages.js';
@@ -1108,6 +1108,182 @@ creators.post(
     const plan = enrichmentPlan(rows);
     applyEnrichment(plan.changes);
     res.json({ ok: true, summary: plan.summary, changes: plan.changes.map((c) => ({ creator_id: c.creator_id, name: c.name, actions: c.actions })) });
+  }),
+);
+
+// --- TheNude covers -------------------------------------------------------------
+// A TheNude-linked profile's covers list, and downloading one cover as an
+// album post: the full cover picture plus its (at most 15) gallery
+// pictures, in that order, as ONE keyed post on the creator. The key
+// (thenude-cover:<cover-id>) makes a second download of the same cover a
+// no-op that points at the existing post, and keeps the post out of the
+// daily unstack sweep, which only splits unkeyed posts. List thumbnails
+// are proxied through the server because the CSP never loads
+// static.thenude.com in the browser. Items without a cover page
+// (EROUTIQUE-style external sets) are listed as unavailable.
+
+const coverPostKey = (coverId: string): string => `thenude-cover:${coverId}`;
+
+function thenudeLinkOf(creatorId: number): { source_url: string } {
+  const link = db.prepare('SELECT source, source_url FROM creator_performer_meta WHERE creator_id = ?').get(creatorId) as
+    | { source: string; source_url: string | null }
+    | undefined;
+  if (!link || link.source !== 'thenude' || !link.source_url) throw new HttpError(404, 'This profile is not linked to a TheNude performer');
+  return { source_url: link.source_url };
+}
+
+function coverPostOf(coverId: string): { id: number } | undefined {
+  return db.prepare('SELECT id FROM posts WHERE source_key = ? AND deleted = 0').get(coverPostKey(coverId)) as { id: number } | undefined;
+}
+
+creators.get(
+  '/creators/:id/performer/thenude/covers',
+  refuseScoped,
+  requirePerm('profiles'),
+  ah(async (req, res) => {
+    const c = loadCreatorById(req, intParam(req.params.id));
+    if (!c.adult) throw new HttpError(400, 'Covers are only available on an 18+ profile');
+    const link = thenudeLinkOf(c.id);
+    const page = Math.max(1, Number(req.query.page) || 1);
+    let data: Awaited<ReturnType<typeof thenudeCovers.getCovers>>;
+    try {
+      data = await thenudeCovers.getCovers(link.source_url, page);
+    } catch (e) {
+      if (e instanceof ThenudeError) throw new HttpError(thenudeStatus(e), e.message);
+      throw e;
+    }
+    res.json({
+      page: data.page,
+      total_pages: data.total_pages,
+      covers: data.items.map((item) => {
+        const existing = item.cover_id ? coverPostOf(item.cover_id) : undefined;
+        return { ...item, downloaded: !!existing, post_id: existing?.id ?? null };
+      }),
+    });
+  }),
+);
+
+creators.get(
+  '/creators/:id/performer/thenude/covers/thumb',
+  refuseScoped,
+  requirePerm('profiles'),
+  ah(async (req, res) => {
+    const c = loadCreatorById(req, intParam(req.params.id));
+    if (!c.adult) throw new HttpError(400, 'Covers are only available on an 18+ profile');
+    thenudeLinkOf(c.id);
+    const raw = String(req.query.u || '');
+    let u: URL;
+    try {
+      u = new URL(raw);
+    } catch {
+      throw new HttpError(400, 'Bad thumbnail URL');
+    }
+    if (!u.pathname.includes('/admin/covers/') || !u.pathname.includes('/thumbs/')) throw new HttpError(400, 'That is not a cover thumbnail');
+    let buf: Buffer;
+    try {
+      buf = await thenudeCovers.getImage(raw);
+    } catch (e) {
+      if (e instanceof ThenudeError) throw new HttpError(thenudeStatus(e), e.message);
+      throw e;
+    }
+    const sniff = sniffBuffer(buf);
+    if (!sniff || sniff.kind !== 'image') throw new HttpError(502, 'That thumbnail is not an image');
+    res.set('content-type', sniff.mime);
+    res.set('cache-control', 'private, max-age=86400');
+    res.send(buf);
+  }),
+);
+
+creators.post(
+  '/creators/:id/performer/thenude/covers/download',
+  refuseScoped,
+  requirePerm('profiles'),
+  ah(async (req, res) => {
+    const c = loadCreatorById(req, intParam(req.params.id));
+    if (!c.adult) throw new HttpError(400, 'Covers are only available on an 18+ profile');
+    thenudeLinkOf(c.id);
+    const ref = parseThenudeCoverUrl(str(req.body?.coverUrl, 2048).trim());
+    if (!ref) throw new HttpError(400, 'That is not a TheNude cover URL');
+    const existing = coverPostOf(ref.id);
+    if (existing) {
+      res.json({ ok: true, already: true, post_id: existing.id, fetched: 0, total: 0 });
+      return;
+    }
+    let album: Awaited<ReturnType<typeof thenudeCovers.getCoverAlbum>>;
+    try {
+      album = await thenudeCovers.getCoverAlbum(ref.url);
+    } catch (e) {
+      if (e instanceof ThenudeError) throw new HttpError(thenudeStatus(e), e.message);
+      throw e;
+    }
+    // The cover picture is the album: if it fails, nothing is created.
+    let coverBuf: Buffer;
+    try {
+      coverBuf = await thenudeCovers.getImage(album.cover_image_url);
+    } catch (e) {
+      if (e instanceof ThenudeError) throw new HttpError(502, 'The cover picture could not be downloaded; nothing was created');
+      throw e;
+    }
+    const coverSniff = sniffBuffer(coverBuf);
+    if (!coverSniff || coverSniff.kind !== 'image') throw new HttpError(502, 'The cover picture is not an image; nothing was created');
+    const buffers: { buf: Buffer; ext: string }[] = [{ buf: coverBuf, ext: coverSniff.ext }];
+    let galleryFailed = 0;
+    for (const url of album.gallery_image_urls) {
+      try {
+        const buf = await thenudeCovers.getImage(url);
+        const sniff = sniffBuffer(buf);
+        if (!sniff || sniff.kind !== 'image') {
+          galleryFailed++;
+          continue;
+        }
+        buffers.push({ buf, ext: sniff.ext });
+      } catch (e) {
+        if (e instanceof ThenudeError && e.code === 'rate-limited') throw new HttpError(thenudeStatus(e), e.message);
+        galleryFailed++;
+      }
+    }
+    const title = str(req.body?.title, 300).trim();
+    const studio = str(req.body?.studio, 120).trim();
+    const dateText = str(req.body?.dateText, 60).trim();
+    const dateIso = str(req.body?.date, 10).trim();
+    const caption = [title || 'TheNude cover', [studio, dateText].filter(Boolean).join(' · ')].filter(Boolean).join('\n').slice(0, 5000);
+    const createdAt = /^\d{4}-\d{2}-\d{2}$/.test(dateIso) ? Date.parse(`${dateIso}T12:00:00Z`) : NaN;
+    const dir = mediaAbs(`${APP_DIRS.tmp}/tncover-${c.id}-${ref.id}-${Date.now()}`);
+    await fsp.mkdir(dir, { recursive: true });
+    try {
+      const files = [] as { abs: string; name: string }[];
+      for (let i = 0; i < buffers.length; i++) {
+        const name = i === 0 ? `cover${buffers[i].ext}` : `gallery-${i}${buffers[i].ext}`;
+        const abs = `${dir}/${name}`;
+        await fsp.writeFile(abs, buffers[i].buf);
+        files.push({ abs, name });
+      }
+      const result = await createPost({
+        author: { creatorId: c.id },
+        uploaderId: (req as any).user?.id ?? null,
+        caption,
+        createdAt: Number.isFinite(createdAt) ? createdAt : undefined,
+        sourceUrl: ref.url,
+        sourceKey: coverPostKey(ref.id),
+        adult: true,
+        audience: 'unknown',
+        files,
+      });
+      if (!result.postId) {
+        throw new HttpError(502, `The downloaded pictures could not be stored (${result.rejected.map((r) => r.reason).join('; ') || 'rejected'}); nothing was created`);
+      }
+      res.json({
+        ok: true,
+        already: false,
+        post_id: result.postId,
+        fetched: buffers.length,
+        total: 1 + album.gallery_image_urls.length,
+        gallery_failed: galleryFailed,
+        added: result.added,
+      });
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    }
   }),
 );
 
