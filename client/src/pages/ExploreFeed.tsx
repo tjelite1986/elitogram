@@ -1,0 +1,163 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { get, type Post } from '../api';
+import { FeedViewer } from '../components/FeedViewer';
+import { PostCard } from '../components/PostCard';
+import { Icon } from '../icons';
+import { Sentinel, errorText, usePageTitle } from '../ui';
+
+interface ExploreFeedPage {
+  items: Post[];
+  next: string | null;
+  prev: string | null;
+}
+
+/**
+ * Explore opened as a feed: the same posts, in the same order and with the
+ * same visibility as the Explore grid (GET /api/explore-feed), rendered as
+ * full posts like the home Feed. The post that was tapped is the anchor —
+ * the first load is a window around it, scrolling up loads the posts above
+ * it and scrolling down pages onward. Back returns to the grid, which
+ * restores its items and scroll position from its snapshot.
+ */
+export function ExploreFeed() {
+  usePageTitle('Explore');
+  const { id } = useParams();
+  const anchorId = Number(id);
+  const [params] = useSearchParams();
+  const q = params.get('q') ?? '';
+  const nav = useNavigate();
+  const base = `/api/explore-feed${q ? `?q=${encodeURIComponent(q)}` : ''}`;
+  const sep = base.includes('?') ? '&' : '?';
+  const [items, setItems] = useState<Post[]>([]);
+  const [next, setNext] = useState<string | null>(null);
+  const [prev, setPrev] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [viewer, setViewer] = useState<number | null>(null);
+  const busyTop = useRef(false);
+  const busyBottom = useRef(false);
+  const anchored = useRef(false);
+
+  const loadAnchor = useCallback(async () => {
+    setLoading(true);
+    try {
+      const page = await get<ExploreFeedPage>(`${base}${sep}anchor=${anchorId}`);
+      anchored.current = false;
+      setItems(page.items);
+      setNext(page.next);
+      setPrev(page.prev);
+      setError(null);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [base, sep, anchorId]);
+
+  useEffect(() => {
+    void loadAnchor();
+  }, [loadAnchor]);
+
+  useEffect(() => {
+    window.addEventListener('eg-adult', loadAnchor);
+    return () => window.removeEventListener('eg-adult', loadAnchor);
+  }, [loadAnchor]);
+
+  useEffect(() => {
+    document.documentElement.classList.add('snap-posts');
+    return () => document.documentElement.classList.remove('snap-posts');
+  }, []);
+
+  // Land on the tapped post once the window is rendered.
+  useEffect(() => {
+    if (anchored.current || items.length === 0) return;
+    const el = document.getElementById(`post-${anchorId}`);
+    if (el) {
+      anchored.current = true;
+      el.scrollIntoView({ block: 'start' });
+    }
+  }, [items, anchorId]);
+
+  const moreBottom = useCallback(() => {
+    if (busyBottom.current || next === null) return;
+    busyBottom.current = true;
+    get<ExploreFeedPage>(`${base}${sep}cursor=${encodeURIComponent(next)}`)
+      .then((page) => {
+        setItems((cur) => [...cur, ...page.items]);
+        setNext(page.next);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        busyBottom.current = false;
+      });
+  }, [base, sep, next]);
+
+  const moreTop = useCallback(() => {
+    if (busyTop.current || prev === null) return;
+    busyTop.current = true;
+    // Prepending grows the document above the viewport; shift the scroll
+    // offset by the added height so the post on screen does not move.
+    const heightBefore = document.documentElement.scrollHeight;
+    const yBefore = window.scrollY;
+    get<ExploreFeedPage>(`${base}${sep}before=${encodeURIComponent(prev)}`)
+      .then((page) => {
+        setItems((cur) => [...page.items, ...cur]);
+        setPrev(page.prev);
+        requestAnimationFrame(() => {
+          window.scrollTo(0, yBefore + (document.documentElement.scrollHeight - heightBefore));
+        });
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        busyTop.current = false;
+      });
+  }, [base, sep, prev]);
+
+  const back = () => {
+    // Arriving from the grid there is history to pop; a direct link has not.
+    if ((window.history.state as { idx?: number } | null)?.idx) nav(-1);
+    else nav(`/explore${q ? `?q=${encodeURIComponent(q)}` : ''}`);
+  };
+
+  return (
+    <div className="page feed">
+      <div className="row" style={{ padding: '8px 12px', gap: 6 }}>
+        <button className="btn small secondary" onClick={back} aria-label="Back to Explore">
+          <Icon name="left" /> Explore
+        </button>
+        <span className="grow" />
+        {items.length > 0 && (
+          <button className="btn small secondary" onClick={() => setViewer(Math.max(0, items.findIndex((p) => p.id === anchorId)))} aria-label="Full screen">
+            <Icon name="expand" /> Full screen
+          </button>
+        )}
+      </div>
+      <Sentinel onVisible={moreTop} disabled={prev === null || loading} />
+      {items.map((p, i) => (
+        <PostCard key={p.id} post={p} onOpen={() => setViewer(i)} />
+      ))}
+      {loading && <div className="loading">Loading…</div>}
+      {error && (
+        <div className="empty error">
+          {error === 'Post not found' ? 'This post is not available in Explore.' : error}{' '}
+          <Link to={`/explore${q ? `?q=${encodeURIComponent(q)}` : ''}`}>Back to Explore</Link>
+        </div>
+      )}
+      {!loading && !error && items.length === 0 && <div className="empty">No posts.</div>}
+      <Sentinel onVisible={moreBottom} disabled={next === null} />
+      {viewer !== null && (
+        <FeedViewer
+          posts={items}
+          start={viewer}
+          more={moreBottom}
+          done={next === null}
+          onClose={(i) => {
+            setViewer(null);
+            requestAnimationFrame(() => document.getElementById(`post-${items[i]?.id}`)?.scrollIntoView({ block: 'start' }));
+          }}
+        />
+      )}
+    </div>
+  );
+}
