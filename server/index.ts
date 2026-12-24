@@ -21,7 +21,7 @@ import { registerJob, startScheduler, warnIfBackupDisabled } from './jobs/schedu
 import { runImport } from './jobs/importer.js';
 import { runInstagramJob, runTikTokJob } from './sync/sources.js';
 import {
-  runAvatarBackfill, runBackup, runDbMaintenance, runDownloaderUpdate, runDuplicateScan, runMetadataBackfill, runMissingCheck, runStoryExpiry,
+  runAvatarBackfill, runBackup, runDbMaintenance, runDownloaderUpdate, runDuplicateScan, runMetadataBackfill, runMissingCheck, runStoryExpiry, runUnstackSweep,
 } from './jobs/maintenance.js';
 
 ensureMediaDirs();
@@ -39,6 +39,7 @@ registerJob({ name: 'db_backup', title: 'Database backup', description: `Consist
 registerJob({ name: 'db_maintenance', title: 'Database maintenance', description: 'Optimises indexes, prunes sessions, checkpoints the WAL', defaultInterval: 10080, run: runDbMaintenance });
 registerJob({ name: 'metadata_backfill', title: 'Mentions and hashtags', description: 'Links @mentions and #hashtags in existing captions; resumable, never changes captions or files', defaultInterval: 10080, run: runMetadataBackfill });
 registerJob({ name: 'update_downloaders', title: 'Update downloaders', description: 'Upgrades yt-dlp and gallery-dl', defaultInterval: 1440, run: runDownloaderUpdate });
+registerJob({ name: 'unstack_sweep', title: 'Unstack large posts', description: 'Splits unkeyed posts with more than 10 items into one post per item, at most 25 posts per run; keyed carousels are never touched', defaultInterval: 1440, defaultEnabled: true, run: runUnstackSweep });
 warnIfBackupDisabled();
 startScheduler();
 
