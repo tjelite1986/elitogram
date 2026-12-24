@@ -581,6 +581,8 @@ const INFO_ROWS: [string, string][] = [
   ['First seen', 'first_seen'],
   ['Last seen', 'last_seen'],
   ['Years active', 'years_active'],
+  ['Credits', 'credits'],
+  ['Shoe size', 'shoe_size'],
   ['Body type', 'body_type'],
   ['Breasts', 'breasts'],
   ['Activities', 'activities'],

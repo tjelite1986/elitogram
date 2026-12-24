@@ -33,6 +33,17 @@ const iafdHtml = () => `<!doctype html><html><head><title>veronica da souza - ia
 <div><p>Height</p></div><div><p>5 feet, 6 inches (168 cm)</p></div>
 <div><p>Weight</p></div><div><p>129 lbs (59 kg)</p></div>
 <div><p>Measurements</p></div><div><p>34D-26-36</p></div>
+<div><p>Tattoos</p></div><div><p>None</p></div>
+<div><p>Piercings</p></div><div><p>Left nipple</p></div>
+<div><p>Shoe size</p></div><div><p>US 8.5</p></div>
+<div><p>Astrology</p></div><div><p>Cancer</p></div>
+<div><p>Databases</p></div><div><p><a href="https://www.egafd.com/actresses/gallery/veronika">EGAFD</a></p></div>
+<button>Performer Credits (251)</button>
+<table id="personal"><tbody>
+<tr><td><a href="https://www.iafd.com/title.rme/id=x">1 By Day 120</a></td><td>2002</td><td><a href="/distrib.rme/distrib=6780/ddfnetwork%2ecom.htm">ddfnetwork.com</a></td></tr>
+<tr><td><a href="https://www.iafd.com/title.rme/id=y">About Face 3</a></td><td>2006</td><td><a href="/distrib.rme/distrib=1/3rd.htm">3rd Degree</a></td></tr>
+<tr><td><a href="https://www.iafd.com/title.rme/id=z">1 By Day 292</a></td><td>2002</td><td><a href="/distrib.rme/distrib=6780/ddfnetwork%2ecom.htm">ddfnetwork.com</a></td></tr>
+</tbody></table>
 </body></html>`;
 
 const boobHtml = () => `<!doctype html><html><head><title>Veronica da Souza - Boobpedia</title></head><body>
@@ -119,6 +130,9 @@ expect('the IAFD fixture parses', !!iafdMeta);
 expect('IAFD name/born/birthplace/nationality', iafdMeta?.name === 'Veronica Da Souza' && iafdMeta?.born === '1978-07-15' && iafdMeta?.birthplace === 'Czech Republic' && iafdMeta?.nationality === 'Czech');
 expect('IAFD aliases and extras', !!iafdMeta && iafdMeta.aliases.includes('Denisa K.') && iafdMeta.extras.measurements === '34D-26-36' && iafdMeta.extras.eye === 'Blue' && iafdMeta.extras.years_active === '2001-2015');
 expect('IAFD headshot is the image', iafdMeta?.image_url?.includes('/graphics/headshots/') ?? false);
+expect('IAFD tattoos/piercings/astrology/shoe size are parsed', iafdMeta?.extras.tattoos === 'None' && iafdMeta?.extras.piercings === 'Left nipple' && iafdMeta?.extras.astrology === 'Cancer' && iafdMeta?.extras.shoe_size === 'US 8.5');
+expect('IAFD credits count and distributor studios are parsed', iafdMeta?.extras.credits === '251' && JSON.stringify(iafdMeta?.studios) === JSON.stringify(['ddfnetwork.com', '3rd Degree']));
+expect('IAFD database links land in sites', iafdMeta?.sites.some((x) => x.name === 'EGAFD') ?? false);
 const boobMeta = WEB_SOURCES.boobpedia.parse(boobHtml(), parseWebUrl('boobpedia', 'https://www.boobpedia.com/boobs/Veronica_da_Souza')!);
 expect('the Boobpedia fixture parses', !!boobMeta);
 expect('Boobpedia born/birthplace from the intro line', boobMeta?.born === '1978-07-15' && boobMeta?.birthplace === 'Prague');
