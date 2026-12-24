@@ -5,6 +5,22 @@ import { Grid } from '../components/Grid';
 import { Icon } from '../icons';
 import { Avatar, Modal, Switch, errorText, useConfirm, useInfinite, usePageTitle, useSession, useToast } from '../ui';
 
+interface PerformerMeta {
+  tpdb_id: string;
+  slug: string | null;
+  name: string;
+  image_url: string | null;
+  bio: string | null;
+  rating: number | null;
+  born: string | null;
+  nationality: string | null;
+  gender: string | null;
+  birthplace: string | null;
+  aliases: string[];
+  url: string;
+  updated_at: number;
+}
+
 interface Creator {
   id: number;
   handle: string;
@@ -27,6 +43,7 @@ interface Creator {
   last_sync_at?: number | null;
   last_sync_result?: string | null;
   can_manage: boolean;
+  performer?: PerformerMeta | null;
 }
 
 export function Person() {
@@ -37,6 +54,7 @@ export function Person() {
   const [bust, setBust] = useState(0);
   const [syncing, setSyncing] = useState('');
   const [selecting, setSelecting] = useState(false);
+  const [performerOpen, setPerformerOpen] = useState(false);
   const [selected, setSelected] = useState<number[]>([]);
   const grid = useInfinite<Tile>(`/api/creators/${encodeURIComponent(handle)}/posts`);
   const nav = useNavigate();
@@ -123,6 +141,24 @@ export function Person() {
     }
   };
 
+  const unlinkPerformer = async () => {
+    if (!c.performer) return;
+    const ok = await confirm({
+      title: `Remove the performer link?`,
+      body: `${c.performer.name} (ThePornDB) will no longer be linked to @${c.handle}. The profile's own name, bio and picture stay as they are.`,
+      confirmLabel: 'Remove link',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await del(`/api/creators/${c.id}/performer`);
+      toast({ text: 'Performer link removed' });
+      void load();
+    } catch (err) {
+      toast({ text: errorText(err), error: true });
+    }
+  };
+
   const toggleSelect = (id: number) => setSelected((list) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]));
 
   const stack = async () => {
@@ -193,6 +229,34 @@ export function Person() {
             {c.tiktok_handle && <span>TikTok: @{c.tiktok_handle}{c.tiktok_autopoll ? ' (auto)' : ''}</span>}
           </div>
         )}
+        {c.performer && (
+          <div className="row" style={{ marginTop: 12, alignItems: 'flex-start', gap: 12 }}>
+            {c.performer.image_url && <img src={c.performer.image_url} alt="" style={{ width: 64, height: 64, objectFit: 'cover', borderRadius: 10 }} />}
+            <div className="grow">
+              <div>
+                <b>{c.performer.name}</b>
+                {c.performer.rating != null && <span className="muted"> ★ {c.performer.rating.toFixed(1)}</span>}
+                <span className="pill adult" style={{ marginLeft: 8 }}>ThePornDB</span>
+              </div>
+              {(c.performer.born || c.performer.nationality || c.performer.birthplace) && (
+                <div className="muted" style={{ fontSize: 12 }}>
+                  {[c.performer.born ? `Born ${c.performer.born}` : null, c.performer.birthplace, c.performer.nationality].filter(Boolean).join(' · ')}
+                </div>
+              )}
+              {c.performer.aliases.length > 0 && <div className="muted" style={{ fontSize: 12 }}>Also known as {c.performer.aliases.join(', ')}</div>}
+              {c.performer.bio && (
+                <div className="caption" style={{ marginTop: 4 }}>
+                  {c.performer.bio.length > 400 ? c.performer.bio.slice(0, 400) + '…' : c.performer.bio}
+                </div>
+              )}
+              <div style={{ marginTop: 4 }}>
+                <a href={c.performer.url} target="_blank" rel="noreferrer noopener">
+                  View on ThePornDB
+                </a>
+              </div>
+            </div>
+          </div>
+        )}
         {can('sources') && (c.ig_handle || c.tiktok_handle) && (
           <div className="row wrap" style={{ marginTop: 8 }}>
             {c.ig_handle && (
@@ -226,9 +290,29 @@ export function Person() {
             </button>
           )}
           {selecting && selected.length > 0 && <span className="hint">The first selected post becomes the stack.</span>}
+          {c.adult &&
+            (c.performer ? (
+              <button className="btn secondary small" onClick={unlinkPerformer}>
+                Remove performer link
+              </button>
+            ) : (
+              <button className="btn secondary small" onClick={() => setPerformerOpen(true)}>
+                Add performer metadata
+              </button>
+            ))}
         </div>
       )}
       <Grid {...grid} empty="No posts yet." selecting={selecting} selected={new Set(selected)} onToggle={toggleSelect} />
+      {performerOpen && (
+        <PerformerDialog
+          c={c}
+          onClose={() => setPerformerOpen(false)}
+          onDone={() => {
+            setPerformerOpen(false);
+            void load();
+          }}
+        />
+      )}
       {editing && (
         <EditCreator
           c={c}
@@ -368,6 +452,140 @@ function EditCreator({ c, onClose, onSaved, onDelete }: { c: Creator; onClose: (
           </button>
         </div>
       </form>
+    </Modal>
+  );
+}
+
+/**
+ * Search ThePornDB for a performer and link the pick to this 18+ profile.
+ * Nothing is applied from the search alone: a candidate is chosen by hand
+ * and confirmed, then the server stores the metadata. When TPDB has no API
+ * key configured the server's answer says so, and the dialog shows it.
+ */
+function PerformerDialog({ c, onClose, onDone }: { c: Creator; onClose: () => void; onDone: () => void }) {
+  const [q, setQ] = useState(c.display_name && c.display_name !== c.handle ? c.display_name : c.handle);
+  const [results, setResults] = useState<PerformerMeta[] | null>(null);
+  const [picked, setPicked] = useState<PerformerMeta | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const toast = useToast();
+
+  const search = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
+    setPicked(null);
+    try {
+      const r = await get<{ candidates: PerformerMeta[] }>(`/api/tpdb/performers/search?q=${encodeURIComponent(q)}`);
+      setResults(r.candidates);
+      if (!r.candidates.length) setError('No performers matched that name on ThePornDB.');
+    } catch (err) {
+      setResults(null);
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const attach = async () => {
+    if (!picked) return;
+    setBusy(true);
+    setError('');
+    try {
+      await post(`/api/creators/${c.id}/performer`, { tpdbId: picked.tpdb_id });
+      toast({ text: `Linked ${picked.name} from ThePornDB` });
+      onDone();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal title={`Performer metadata for @${c.handle}`} onClose={onClose} wide>
+      {!picked ? (
+        <>
+          <form onSubmit={search}>
+            <label>
+              <span className="label">Performer name on ThePornDB</span>
+              <div className="row">
+                <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Performer name" autoFocus />
+                <button className="btn" disabled={busy || q.trim().length < 2}>
+                  {busy ? 'Searching…' : 'Search'}
+                </button>
+              </div>
+            </label>
+          </form>
+          {error && <div className="hint" style={{ marginTop: 10 }}>{error}</div>}
+          {results && results.length > 0 && (
+            <div className="stack" style={{ marginTop: 12 }}>
+              {results.map((r) => (
+                <button
+                  key={r.tpdb_id}
+                  type="button"
+                  className="btn secondary"
+                  style={{ display: 'flex', alignItems: 'center', gap: 12, textAlign: 'left', width: '100%' }}
+                  onClick={() => setPicked(r)}
+                >
+                  {r.image_url && <img src={r.image_url} alt="" style={{ width: 44, height: 44, objectFit: 'cover', borderRadius: 8 }} />}
+                  <span className="grow">
+                    <b>{r.name}</b>
+                    {r.rating != null && <span className="muted"> ★ {r.rating.toFixed(1)}</span>}
+                    <br />
+                    <span className="muted" style={{ fontSize: 12 }}>
+                      {[r.born ? `Born ${r.born}` : null, r.nationality, r.aliases.length ? `aka ${r.aliases.join(', ')}` : null].filter(Boolean).join(' · ')}
+                    </span>
+                    {r.bio && (
+                      <span className="muted" style={{ fontSize: 12, display: 'block' }}>
+                        {r.bio.length > 160 ? r.bio.slice(0, 160) + '…' : r.bio}
+                      </span>
+                    )}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="modal-actions">
+            <button type="button" className="btn secondary" onClick={onClose}>
+              Cancel
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="row" style={{ alignItems: 'flex-start', gap: 12 }}>
+            {picked.image_url && <img src={picked.image_url} alt="" style={{ width: 64, height: 64, objectFit: 'cover', borderRadius: 10 }} />}
+            <div className="grow">
+              <div>
+                <b>{picked.name}</b>
+                {picked.rating != null && <span className="muted"> ★ {picked.rating.toFixed(1)}</span>}
+              </div>
+              <div className="muted" style={{ fontSize: 12 }}>
+                {[picked.born ? `Born ${picked.born}` : null, picked.nationality].filter(Boolean).join(' · ')}
+              </div>
+              {picked.bio && (
+                <div className="caption" style={{ marginTop: 4 }}>
+                  {picked.bio.length > 400 ? picked.bio.slice(0, 400) + '…' : picked.bio}
+                </div>
+              )}
+            </div>
+          </div>
+          <p className="hint" style={{ marginTop: 12 }}>
+            Link this performer to @{c.handle}? The metadata is stored on the profile. Fields the profile already has (name, bio,
+            picture) are kept — only empty ones are filled from ThePornDB.
+          </p>
+          {error && <div className="hint" style={{ marginTop: 8 }}>{error}</div>}
+          <div className="modal-actions">
+            <button type="button" className="btn secondary" onClick={() => setPicked(null)}>
+              Back
+            </button>
+            <button type="button" className="btn" disabled={busy} onClick={attach}>
+              {busy ? 'Linking…' : 'Link performer'}
+            </button>
+          </div>
+        </>
+      )}
     </Modal>
   );
 }
