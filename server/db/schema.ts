@@ -383,4 +383,15 @@ export const migrations: string[] = [
     updated_at INTEGER NOT NULL
   );
   `,
+  // Performer detail (additive): the full TPDB detail behind the link --
+  // extras is a bounded JSON object (the Info & sites fields, plus the
+  // external sites, the studios and the scene/movie counts when TPDB
+  // reports them), images holds the locally cached gallery as served
+  // paths (/m/pf/..., poster first; the remote image_url stays the
+  // fallback record), and fetched_at stamps the last successful fetch.
+  `
+  ALTER TABLE creator_performer_meta ADD COLUMN extras TEXT NOT NULL DEFAULT '{}';
+  ALTER TABLE creator_performer_meta ADD COLUMN images TEXT NOT NULL DEFAULT '[]';
+  ALTER TABLE creator_performer_meta ADD COLUMN fetched_at INTEGER;
+  `,
 ];

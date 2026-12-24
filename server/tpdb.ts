@@ -101,6 +101,7 @@ function pick(row: any, extra: Record<string, unknown>, keys: string[]): unknown
   return null;
 }
 const asText = (v: unknown, max = 300): string | null => {
+  if (v && typeof v === 'object' && !Array.isArray(v)) return clean((v as any).name, max);
   if (Array.isArray(v)) {
     const parts = v.map((x) => clean(typeof x === 'string' ? x : (x as any)?.name, 120)).filter(Boolean) as string[];
     return parts.length ? parts.join(', ').slice(0, max) : null;
@@ -108,6 +109,147 @@ const asText = (v: unknown, max = 300): string | null => {
   if (typeof v === 'boolean') return v ? 'Yes' : null;
   return clean(typeof v === 'number' ? String(v) : v, max);
 };
+
+// A reported boolean is data either way: false reads "No", never silence
+// (Grabbit's yesNo). Anything else falls back to plain text.
+const yesNo = (v: unknown): string | null => (v === true ? 'Yes' : v === false ? 'No' : asText(v, 40));
+
+// Gallery/poster URLs: https, as with every remote image here -- plus http
+// on a loopback host, which can only be a local stub provider (the tests
+// point TPDB_API_BASE at one). A public http URL is still dropped.
+const imageUrlOf = (v: unknown): string | null => {
+  const u = httpsUrl(v);
+  if (u) return u;
+  if (typeof v !== 'string' || v.length > 2048) return null;
+  try {
+    const p = new URL(v);
+    return p.protocol === 'http:' && ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(p.hostname) && !p.username && !p.password ? p.toString() : null;
+  } catch {
+    return null;
+  }
+};
+
+export const MAX_PERFORMER_IMAGES = 24;
+const MAX_SITES = 40;
+const MAX_STUDIOS = 60;
+
+/**
+ * Every picture TPDB reports for the performer, poster first: the main
+ * image, then the posters/gallery lists in their reported order, then the
+ * per-site pictures. Remote URLs only -- the caller caches them locally
+ * before anything is shown. Mirrors Grabbit's imageUrlsOf.
+ */
+function imageUrlsOf(row: any, extra: Record<string, unknown>): string[] {
+  const out: string[] = [];
+  const push = (v: unknown) => {
+    const url = imageUrlOf(typeof v === 'string' ? v : v && ((v as any).url || (v as any).src || (v as any).image || (v as any).poster || (v as any).full || (v as any).large || (v as any).medium));
+    if (url && !out.includes(url)) out.push(url);
+  };
+  const pushList = (list: unknown) => {
+    const rows = (Array.isArray(list) ? [...list] : []).sort((a, b) => (Number((a as any)?.order) || 0) - (Number((b as any)?.order) || 0));
+    for (const v of rows) push(v);
+  };
+  for (const src of [row, extra]) {
+    if (!src || typeof src !== 'object') continue;
+    push((src as any).image);
+    push((src as any).poster);
+    push((src as any).photo);
+    push((src as any).avatar);
+    for (const k of ['posters', 'images', 'gallery', 'photos', 'pictures']) pushList((src as any)[k]);
+  }
+  for (const sp of Array.isArray(row?.site_performers) ? row.site_performers : []) {
+    if (!sp || typeof sp !== 'object') continue;
+    push(sp.image);
+    push(sp.poster);
+    pushList(sp.posters);
+    pushList(sp.images);
+  }
+  return out.slice(0, MAX_PERFORMER_IMAGES);
+}
+
+/**
+ * External sites: extras.links is an object { label: url } on the live API
+ * (an empty array when the performer has none); older shapes carry sites /
+ * links arrays. Only http/https URLs survive, the count is bounded.
+ * Mirrors Grabbit's sitesOf.
+ */
+function sitesOf(row: any, extra: Record<string, unknown>): { name: string; url: string }[] {
+  const out: { name: string; url: string }[] = [];
+  const push = (name: unknown, url: unknown) => {
+    if (out.length >= MAX_SITES) return;
+    const u = httpsUrl(url) || imageUrlOf(url);
+    if (u && !out.some((x) => x.url === u)) out.push({ name: clean(name, 120) || new URL(u).hostname, url: u });
+  };
+  for (const src of [extra, row]) {
+    const links = src && (src as any).links;
+    if (links && typeof links === 'object' && !Array.isArray(links)) {
+      for (const [name, url] of Object.entries(links)) push(name, url);
+    }
+  }
+  const listed = pick(row, extra, ['sites', 'urls', 'socials', 'external_links', 'websites']);
+  for (const item of Array.isArray(listed) ? listed : []) {
+    if (typeof item === 'string') push(null, item);
+    else if (item) push((item as any).name || (item as any).label || (item as any).site, (item as any).url || (item as any).href || (item as any).link);
+  }
+  const linksArr = (Array.isArray(extra.links) && extra.links) || (Array.isArray(row?.links) && row.links) || [];
+  for (const item of linksArr as any[]) {
+    if (typeof item === 'string') push(null, item);
+    else if (item) push(item.name || item.label, item.url || item.href);
+  }
+  return out;
+}
+
+/** Studio names: the sites the performer is credited on (site_performers). */
+function studiosOf(row: any): string[] {
+  const out: string[] = [];
+  for (const sp of Array.isArray(row?.site_performers) ? row.site_performers : []) {
+    const name = clean(sp?.site?.name || sp?.site_name, 120);
+    if (name && !out.includes(name)) out.push(name);
+    if (out.length >= MAX_STUDIOS) break;
+  }
+  return out;
+}
+
+const countOf = (row: any, extra: Record<string, unknown>, keys: string[]): number | null => {
+  const v = pick(row, extra, keys);
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  return Number.isInteger(n) && n >= 0 ? n : null;
+};
+
+/**
+ * The Info & sites fields of a detail row, keyed as the client labels them.
+ * Only fields TPDB actually reported are present; every value is a bounded
+ * string. Mirrors the field picks of Grabbit's performerDetail.
+ */
+function detailExtrasOf(row: any, extra: Record<string, unknown>): Record<string, string> {
+  const out: Record<string, string> = {};
+  const set = (key: string, v: string | null) => {
+    if (v) out[key] = v;
+  };
+  set('gender', prettyEnum(pick(row, extra, ['gender', 'sex'])));
+  set('birthday', dateOf(pick(row, extra, ['birthday', 'birth_date', 'date_of_birth', 'born'])));
+  set('astrology', asText(pick(row, extra, ['astrology', 'zodiac', 'star_sign']), 60));
+  set('birthplace', asText(pick(row, extra, ['birthplace', 'birth_place', 'place_of_birth', 'born_in']), 200));
+  set('ethnicity', prettyEnum(pick(row, extra, ['ethnicity', 'race'])));
+  set('nationality', asText(pick(row, extra, ['nationality', 'country', 'citizenship']), 100));
+  set('cupsize', asText(pick(row, extra, ['cupsize', 'cup_size', 'cupSize', 'cup']), 40));
+  set('hair', prettyEnum(pick(row, extra, ['hair', 'hair_colour', 'hair_color'])));
+  set('eye', prettyEnum(pick(row, extra, ['eye', 'eye_colour', 'eye_color', 'eyes'])));
+  const heightRaw = pick(row, extra, ['height', 'height_cm']);
+  set('height', typeof heightRaw === 'number' && heightRaw > 0 ? `${Math.round(heightRaw)} cm` : asText(heightRaw, 60));
+  const weightRaw = pick(row, extra, ['weight', 'weight_kg']);
+  set('weight', typeof weightRaw === 'number' && weightRaw > 0 ? `${Math.round(weightRaw)} kg` : asText(weightRaw, 60));
+  const bust = asText(pick(row, extra, ['bust']), 40);
+  const waist = asText(pick(row, extra, ['waist']), 40);
+  const hips = asText(pick(row, extra, ['hips', 'hip']), 40);
+  set('measurements', asText(pick(row, extra, ['measurements', 'measurement', 'figure'])) || (bust && waist && hips ? `${bust}-${waist}-${hips}` : null));
+  set('tattoos', asText(pick(row, extra, ['tattoos', 'tattoo'])));
+  set('piercings', asText(pick(row, extra, ['piercings', 'piercing'])));
+  set('fake_boobs', yesNo(pick(row, extra, ['fake_boobs', 'fakeBoobs', 'implants'])));
+  set('same_sex_only', yesNo(pick(row, extra, ['same_sex_only', 'sameSexOnly'])));
+  return out;
+}
 
 export interface PerformerMeta {
   tpdb_id: string;
@@ -121,6 +263,16 @@ export interface PerformerMeta {
   gender: string | null;
   birthplace: string | null;
   aliases: string[];
+  /** The full detail extras (Info & sites fields), only reported values. */
+  extras: Record<string, string>;
+  /** External sites from extras.links, name -> url, bounded. */
+  sites: { name: string; url: string }[];
+  /** Studio (site) names the performer is credited on. */
+  studios: string[];
+  /** Scene/movie totals, when the payload itself carries them. */
+  counts: { scenes: number | null; movies: number | null };
+  /** Remote gallery URLs, poster first, bounded; cached locally on attach. */
+  image_urls: string[];
 }
 
 /** One performer row (search or detail shape) -> the stored metadata, or null. */
@@ -130,6 +282,7 @@ export function normalisePerformer(row: any): PerformerMeta | null {
   const tpdb_id = row.id === undefined || row.id === null ? null : String(row.id).slice(0, 100);
   const name = clean(row.name, 200);
   if (!tpdb_id || !name) return null;
+  const extras = detailExtrasOf(row, extra);
   return {
     tpdb_id,
     slug: clean(row.slug, 200),
@@ -139,11 +292,19 @@ export function normalisePerformer(row: any): PerformerMeta | null {
       httpsUrl(Array.isArray(row.posters) && row.posters[0] && (row.posters[0].url || row.posters[0])),
     bio: cleanText(pick(row, extra, ['bio', 'description', 'about', 'biography'])),
     rating: ratingOf(pick(row, extra, ['rating', 'score', 'average_rating'])),
-    born: dateOf(pick(row, extra, ['birthday', 'birth_date', 'date_of_birth', 'born'])),
-    nationality: asText(pick(row, extra, ['nationality', 'country', 'citizenship']), 100),
-    gender: prettyEnum(pick(row, extra, ['gender', 'sex'])),
-    birthplace: asText(pick(row, extra, ['birthplace', 'birth_place', 'place_of_birth', 'born_in']), 200),
+    born: extras.birthday ?? dateOf(pick(row, extra, ['birthday', 'birth_date', 'date_of_birth', 'born'])),
+    nationality: extras.nationality ?? asText(pick(row, extra, ['nationality', 'country', 'citizenship']), 100),
+    gender: extras.gender ?? prettyEnum(pick(row, extra, ['gender', 'sex'])),
+    birthplace: extras.birthplace ?? asText(pick(row, extra, ['birthplace', 'birth_place', 'place_of_birth', 'born_in']), 200),
     aliases: namesOf(row.aliases || extra.aliases || row.aka || extra.aka),
+    extras,
+    sites: sitesOf(row, extra),
+    studios: studiosOf(row),
+    counts: {
+      scenes: countOf(row, extra, ['scenes_count', 'scene_count', 'total_scenes']),
+      movies: countOf(row, extra, ['movies_count', 'movie_count', 'total_movies']),
+    },
+    image_urls: imageUrlsOf(row, extra),
   };
 }
 

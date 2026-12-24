@@ -5,7 +5,8 @@ import { db } from '../db/index.js';
 import { adultUnlocked } from '../auth.js';
 import { creatorScopeSql, effectiveAudience, isScoped, scopeAllows, scopeOf, scopeSql } from '../audience.js';
 import { ah, intParam } from '../http.js';
-import { mediaAbs, mediaIdentity } from '../media/files.js';
+import { APP_DIRS, mediaAbs, mediaIdentity } from '../media/files.js';
+import { PERFORMER_IMAGE_FILE } from '../media/performerImages.js';
 import { thumbnail } from '../media/probe.js';
 import { fallbackAvatar, fallbackBanner, mimeFor, sendFile } from '../media/serve.js';
 import { mentionOriginVisibleSql } from '../views.js';
@@ -164,6 +165,20 @@ function describePicture(req: Request, res: Response, kind: 'creator' | 'user', 
     res.setHeader('X-Egram-Creator', handle);
   }
 }
+
+/**
+ * A cached ThePornDB performer picture. Performer metadata is 18+ data, so
+ * the picture answers only for an unlocked session, never in an audience
+ * scope, and only while a stored performer link still lists the file --
+ * unlinking (or a refresh that replaces the gallery) retires it.
+ */
+media.get('/pf/:file', (req, res) => {
+  const file = req.params.file;
+  if (!PERFORMER_IMAGE_FILE.test(file) || isScoped(req) || !adultUnlocked(req)) return notFound(res);
+  const listed = db.prepare('SELECT 1 FROM creator_performer_meta WHERE images LIKE ?').get(`%"/m/pf/${file}"%`);
+  if (!listed) return notFound(res);
+  sendFile(req, res, mediaAbs(`${APP_DIRS.performers}/${file}`), mimeFor(file, 'image/jpeg'));
+});
 
 media.get('/ca/:id(\\d+)', (req, res) => {
   const c = db.prepare('SELECT id, handle, display_name, avatar_path, avatar_source, adult FROM creators WHERE id = ?').get(intParam(req.params.id)) as any;
