@@ -10,6 +10,7 @@ import { createCreator, creatorIdentityRev, findCreatorByName, MediaRejected, mo
 import { notify } from '../notify.js';
 import fsp from 'node:fs/promises';
 import { tpdb, tpdbPerformerUrl, TpdbError, type PerformerMeta } from '../tpdb.js';
+import { thenude, parseThenudeUrl, parseThenudeFavouritesUrl, ThenudeError, type ThenudeMeta, type ThenudeFavouriteRow } from '../thenude.js';
 import { tpdbStatus } from './tpdb.js';
 import { squareAvatar } from '../jobs/maintenance.js';
 import { cachePerformerImages, removePerformerImageFiles } from '../media/performerImages.js';
@@ -89,6 +90,9 @@ function performerJson(m: any): Record<string, unknown> {
   const countsRaw = rawExtras.counts && typeof rawExtras.counts === 'object' ? rawExtras.counts : {};
   return {
     tpdb_id: m.tpdb_id,
+    source: m.source === 'thenude' ? 'thenude' : 'tpdb',
+    source_id: m.source_id ?? null,
+    source_url: m.source_url ?? null,
     slug: m.slug,
     name: m.name,
     image_url: m.image_url,
@@ -99,7 +103,7 @@ function performerJson(m: any): Record<string, unknown> {
     gender: m.gender,
     birthplace: m.birthplace,
     aliases: parseStringArray(m.aliases),
-    url: tpdbPerformerUrl(m as PerformerMeta),
+    url: m.source === 'thenude' && m.source_url ? m.source_url : tpdbPerformerUrl(m as PerformerMeta),
     updated_at: m.updated_at,
     extras,
     sites,
@@ -701,25 +705,78 @@ function extrasJsonOf(meta: PerformerMeta): string {
 }
 
 /**
+ * What storePerformerMeta persists: a TPDB detail, or a TheNude parse
+ * normalised onto the same shape. A TheNude row's legacy tpdb_id column
+ * carries 'thenude:<id>' so its UNIQUE constraint keeps guarding
+ * duplicate links; source/source_id/source_url carry the real origin.
+ */
+interface StoredPerformer extends PerformerMeta {
+  source: 'tpdb' | 'thenude';
+  source_id: string;
+  source_url: string | null;
+}
+const tpdbStored = (meta: PerformerMeta): StoredPerformer => ({ ...meta, source: 'tpdb', source_id: meta.tpdb_id, source_url: null });
+const thenudeStored = (meta: ThenudeMeta): StoredPerformer => ({
+  tpdb_id: `thenude:${meta.source_id}`,
+  slug: null,
+  name: meta.name,
+  image_url: meta.image_url,
+  bio: meta.bio,
+  rating: null,
+  born: meta.born,
+  nationality: null,
+  gender: null,
+  birthplace: meta.birthplace,
+  aliases: meta.aliases,
+  extras: meta.extras,
+  sites: meta.sites,
+  studios: meta.studios,
+  counts: meta.counts,
+  image_urls: meta.image_urls,
+  source: 'thenude',
+  source_id: meta.source_id,
+  source_url: meta.source_url,
+});
+
+/** 409 when a performer (either source) is already linked to another creator. */
+function refusePerformerTaken(creatorId: number, source: 'tpdb' | 'thenude', sourceId: string, legacyKey: string): void {
+  const taken = db
+    .prepare('SELECT creator_id FROM creator_performer_meta WHERE tpdb_id = ? OR (source = ? AND source_id = ?)')
+    .get(legacyKey, source, sourceId) as { creator_id: number } | undefined;
+  if (taken && taken.creator_id !== creatorId) {
+    const other = db.prepare('SELECT handle FROM creators WHERE id = ?').pluck().get(taken.creator_id) as string | undefined;
+    throw new HttpError(409, `That performer is already linked to ${other ? `@${other}` : 'another profile'}`);
+  }
+}
+
+/** HTTP status for a TheNude failure; messages never carry request data. */
+function thenudeStatus(e: ThenudeError): number {
+  if (e.code === 'bad-url') return 400;
+  if (e.code === 'rate-limited') return 429;
+  return 502;
+}
+
+/**
  * Stores a fetched performer detail on a creator: the link row is replaced
  * (attach, change-match and refresh all land here), the gallery is cached
  * locally first so the stored paths are the ones that actually arrived, and
  * the creator's own fields are only ever filled while empty.
  */
-async function storePerformerMeta(c: any, meta: PerformerMeta): Promise<void> {
+async function storePerformerMeta(c: any, meta: StoredPerformer): Promise<void> {
   const fetchedAt = now();
   const previous = db.prepare('SELECT images FROM creator_performer_meta WHERE creator_id = ?').get(c.id) as any;
   const replaced = previous ? parseStringArray(previous.images) : [];
   const images = await cachePerformerImages(c.id, meta.image_urls, fetchedAt);
   db.transaction(() => {
     db.prepare(
-      `INSERT INTO creator_performer_meta (creator_id, tpdb_id, slug, name, image_url, bio, rating, born, nationality, gender, birthplace, aliases, extras, images, fetched_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO creator_performer_meta (creator_id, tpdb_id, slug, name, image_url, bio, rating, born, nationality, gender, birthplace, aliases, extras, images, fetched_at, updated_at, source, source_id, source_url)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(creator_id) DO UPDATE SET tpdb_id = excluded.tpdb_id, slug = excluded.slug, name = excluded.name,
          image_url = excluded.image_url, bio = excluded.bio, rating = excluded.rating, born = excluded.born,
          nationality = excluded.nationality, gender = excluded.gender, birthplace = excluded.birthplace,
          aliases = excluded.aliases, extras = excluded.extras, images = excluded.images,
-         fetched_at = excluded.fetched_at, updated_at = excluded.updated_at`,
+         fetched_at = excluded.fetched_at, updated_at = excluded.updated_at,
+         source = excluded.source, source_id = excluded.source_id, source_url = excluded.source_url`,
     ).run(
       c.id,
       meta.tpdb_id,
@@ -737,6 +794,9 @@ async function storePerformerMeta(c: any, meta: PerformerMeta): Promise<void> {
       JSON.stringify(images),
       fetchedAt,
       fetchedAt,
+      meta.source,
+      meta.source_id,
+      meta.source_url,
     );
     // Fill empty fields only; a name or bio the profile already carries is
     // local data and wins over TPDB, as with an imported profile sidecar.
@@ -775,13 +835,7 @@ creators.post(
     if (!c.adult) throw new HttpError(400, 'Performer metadata can only be attached to an 18+ profile');
     const tpdbId = str(req.body?.tpdbId, 100).trim();
     if (!tpdbId) throw new HttpError(400, 'Send the tpdbId of the performer to link');
-    const refuseTaken = (metaId: string) => {
-      const taken = db.prepare('SELECT creator_id FROM creator_performer_meta WHERE tpdb_id = ?').get(metaId) as { creator_id: number } | undefined;
-      if (taken && taken.creator_id !== c.id) {
-        const other = db.prepare('SELECT handle FROM creators WHERE id = ?').pluck().get(taken.creator_id) as string | undefined;
-        throw new HttpError(409, `That performer is already linked to ${other ? `@${other}` : 'another profile'}`);
-      }
-    };
+    const refuseTaken = (metaId: string) => refusePerformerTaken(c.id, 'tpdb', metaId, metaId);
     refuseTaken(tpdbId);
     let meta: PerformerMeta | null;
     try {
@@ -795,9 +849,265 @@ creators.post(
     refuseTaken(meta.tpdb_id);
     // Attaching to a creator that already holds a link replaces it
     // (change-match); refuseTaken above still guards every other creator.
-    await storePerformerMeta(c, meta);
+    await storePerformerMeta(c, tpdbStored(meta));
     const fresh = db.prepare('SELECT * FROM creators WHERE id = ?').get(c.id) as any;
     res.json({ ok: true, performer: performerOf(c.id), creator: creatorJson(req, fresh) });
+  }),
+);
+
+// --- TheNude performer links --------------------------------------------------
+// Second source for performers TPDB does not carry: the editor pastes a
+// TheNude profile URL, the server fetches and parses the page and answers
+// a preview; only the explicit attach stores anything. The same guards
+// apply as for TPDB: 18+ profiles only, one creator per performer.
+
+creators.post(
+  '/creators/:id/performer/thenude/preview',
+  refuseScoped,
+  requirePerm('profiles'),
+  ah(async (req, res) => {
+    const c = loadCreatorById(req, intParam(req.params.id));
+    if (!c.adult) throw new HttpError(400, 'Performer metadata can only be attached to an 18+ profile');
+    const url = str(req.body?.url, 2048).trim();
+    if (!parseThenudeUrl(url)) throw new HttpError(400, 'Paste a TheNude profile URL, e.g. https://www.thenude.com/Eufrat_3278.htm');
+    let meta: ThenudeMeta;
+    try {
+      meta = await thenude.getPerformerByUrl(url);
+    } catch (e) {
+      if (e instanceof ThenudeError) throw new HttpError(thenudeStatus(e), e.message);
+      throw e;
+    }
+    res.json({
+      candidate: {
+        source: 'thenude',
+        source_id: meta.source_id,
+        source_url: meta.source_url,
+        name: meta.name,
+        image_url: meta.image_url,
+        bio: meta.bio,
+        born: meta.born,
+        birthplace: meta.birthplace,
+        aliases: meta.aliases,
+        extras: meta.extras,
+        studios: meta.studios,
+        image_urls: meta.image_urls,
+      },
+    });
+  }),
+);
+
+creators.post(
+  '/creators/:id/performer/thenude',
+  refuseScoped,
+  requirePerm('profiles'),
+  ah(async (req, res) => {
+    const c = loadCreatorById(req, intParam(req.params.id));
+    if (!c.adult) throw new HttpError(400, 'Performer metadata can only be attached to an 18+ profile');
+    const url = str(req.body?.url, 2048).trim();
+    const ref = parseThenudeUrl(url);
+    if (!ref) throw new HttpError(400, 'Paste a TheNude profile URL, e.g. https://www.thenude.com/Eufrat_3278.htm');
+    refusePerformerTaken(c.id, 'thenude', ref.id, `thenude:${ref.id}`);
+    let meta: ThenudeMeta;
+    try {
+      meta = await thenude.getPerformerByUrl(url);
+    } catch (e) {
+      if (e instanceof ThenudeError) throw new HttpError(thenudeStatus(e), e.message);
+      throw e;
+    }
+    refusePerformerTaken(c.id, 'thenude', meta.source_id, `thenude:${meta.source_id}`);
+    // Attaching over an existing link replaces it (change-match), as TPDB.
+    await storePerformerMeta(c, thenudeStored(meta));
+    const fresh = db.prepare('SELECT * FROM creators WHERE id = ?').get(c.id) as any;
+    res.json({ ok: true, performer: performerOf(c.id), creator: creatorJson(req, fresh) });
+  }),
+);
+
+// --- TheNude favourites enrichment ----------------------------------------------
+// A shared TheNude favourites list carries exact birth dates for many
+// models whose profile page states only a month and year. Enrichment
+// ONLY touches performer links that already exist: it matches list rows
+// to stored links by name or alias (normalised, exact), fills fields
+// that are empty, and upgrades a partial (month+year) birth date to the
+// list's exact date only when month and year agree. A disagreement is a
+// conflict: the stored value wins and the field is counted, not changed.
+// The preview computes the same plan and writes nothing.
+
+const foldName = (v: unknown): string =>
+  String(v || '')
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]+/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+
+interface EnrichChange {
+  creator_id: number;
+  name: string;
+  actions: string[];
+  born?: string;
+  birthplace?: string;
+  upgrade?: boolean;
+}
+
+function enrichmentPlan(rows: ThenudeFavouriteRow[]): { summary: Record<string, number>; changes: EnrichChange[] } {
+  const links = db.prepare('SELECT * FROM creator_performer_meta').all() as any[];
+  const byName = new Map<string, any>();
+  for (const m of links) {
+    byName.set(foldName(m.name), m);
+    for (const a of parseStringArray(m.aliases)) byName.set(foldName(a), m);
+  }
+  const used = new Set<number>();
+  const changes = new Map<number, EnrichChange>();
+  const changeFor = (m: any): EnrichChange => {
+    let ch = changes.get(m.creator_id);
+    if (!ch) {
+      ch = { creator_id: m.creator_id, name: m.name, actions: [] };
+      changes.set(m.creator_id, ch);
+    }
+    return ch;
+  };
+  let matched = 0;
+  let conflicts = 0;
+  let unmatched = 0;
+  for (const row of rows) {
+    const m = byName.get(foldName(row.name));
+    if (!m || used.has(m.creator_id)) {
+      unmatched++;
+      continue;
+    }
+    used.add(m.creator_id);
+    matched++;
+    let extras: Record<string, unknown> = {};
+    try {
+      const e = JSON.parse(m.extras || '{}');
+      if (e && typeof e === 'object' && !Array.isArray(e)) extras = e;
+    } catch {
+      extras = {};
+    }
+    const ch = changeFor(m);
+    // Birth date: fill, upgrade a partial, or count a conflict.
+    if (row.born) {
+      const [fy, fm] = [Number(row.born.slice(0, 4)), Number(row.born.slice(5, 7))];
+      if (m.born) {
+        if (m.born !== row.born) {
+          conflicts++;
+          ch.actions.push(`born conflict: stored ${m.born}, list says ${row.born} -- kept stored`);
+        }
+      } else if (typeof extras.born_text === 'string' && extras.born_text) {
+        const pm = /^([A-Za-z]+)\s+(\d{4})$/.exec(extras.born_text.trim());
+        const monthNum = pm ? ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'].indexOf(pm[1].toLowerCase()) + 1 : 0;
+        if (monthNum && (monthNum !== fm || Number(pm?.[2]) !== fy)) {
+          conflicts++;
+          ch.actions.push(`born conflict: stored partial ${extras.born_text}, list says ${row.born} -- kept stored`);
+        } else if (monthNum) {
+          ch.born = row.born;
+          ch.upgrade = true;
+          ch.actions.push(`born upgraded: ${extras.born_text} -> ${row.born}`);
+        } else {
+          ch.born = row.born;
+          ch.actions.push(`born filled: ${row.born}`);
+        }
+      } else {
+        ch.born = row.born;
+        ch.actions.push(`born filled: ${row.born}`);
+      }
+    } else if (row.born_year && !m.born && !(typeof extras.born_text === 'string' && extras.born_text)) {
+      ch.actions.push(`born year noted: ${row.born_year}`);
+      (ch as any).bornYear = row.born_year;
+    }
+    // Birthplace: fill when empty, conflict when different.
+    if (row.birthplace) {
+      if (!m.birthplace) {
+        ch.birthplace = row.birthplace;
+        ch.actions.push(`birthplace filled: ${row.birthplace}`);
+      } else if (foldName(m.birthplace) !== foldName(row.birthplace)) {
+        conflicts++;
+        ch.actions.push(`birthplace conflict: stored ${m.birthplace}, list says ${row.birthplace} -- kept stored`);
+      }
+    }
+    if (!ch.actions.length) changes.delete(m.creator_id);
+  }
+  const list = [...changes.values()];
+  return {
+    summary: {
+      rows: rows.length,
+      matched,
+      filled: list.filter((c) => c.actions.some((a) => a.includes(' filled'))).length,
+      upgraded: list.filter((c) => c.upgrade).length,
+      conflicts,
+      unmatched,
+    },
+    changes: list,
+  };
+}
+
+function applyEnrichment(changes: EnrichChange[]): void {
+  db.transaction(() => {
+    for (const ch of changes) {
+      const m = db.prepare('SELECT * FROM creator_performer_meta WHERE creator_id = ?').get(ch.creator_id) as any;
+      if (!m) continue;
+      let extras: Record<string, unknown> = {};
+      try {
+        const e = JSON.parse(m.extras || '{}');
+        if (e && typeof e === 'object' && !Array.isArray(e)) extras = e;
+      } catch {
+        extras = {};
+      }
+      const bornYear = (ch as any).bornYear as number | undefined;
+      if (bornYear && !ch.born) extras.born_text = String(bornYear);
+      if (ch.born) {
+        extras.birthday = ch.born;
+        if (ch.upgrade) delete extras.born_text;
+      }
+      if (ch.birthplace) extras.birthplace = ch.birthplace;
+      const extrasJson = JSON.stringify(extras);
+      if (extrasJson.length <= EXTRAS_MAX_JSON) {
+        db.prepare('UPDATE creator_performer_meta SET born = COALESCE(?, born), birthplace = COALESCE(?, birthplace), extras = ?, updated_at = ? WHERE creator_id = ?').run(
+          ch.born ?? null,
+          ch.birthplace ?? null,
+          extrasJson,
+          now(),
+          ch.creator_id,
+        );
+      }
+    }
+  })();
+}
+
+async function loadFavourites(req: Request): Promise<ThenudeFavouriteRow[]> {
+  if (!adultUnlocked(req)) throw new HttpError(403, 'Performer metadata is 18+ data: unlock 18+ to use TheNude enrichment');
+  const url = str((req as any).body?.url, 2048).trim();
+  if (!parseThenudeFavouritesUrl(url)) {
+    throw new HttpError(400, 'Paste a shared TheNude favourites URL (index.php?page=favourites&action=shared&member_id=<n>)');
+  }
+  try {
+    return await thenude.getFavourites(url);
+  } catch (e) {
+    if (e instanceof ThenudeError) throw new HttpError(thenudeStatus(e), e.message);
+    throw e;
+  }
+}
+
+creators.post(
+  '/performers/thenude/favourites/preview',
+  refuseScoped,
+  requirePerm('profiles'),
+  ah(async (req, res) => {
+    const rows = await loadFavourites(req);
+    const plan = enrichmentPlan(rows);
+    res.json({ summary: plan.summary, changes: plan.changes.map((c) => ({ creator_id: c.creator_id, name: c.name, actions: c.actions })) });
+  }),
+);
+
+creators.post(
+  '/performers/thenude/favourites/apply',
+  refuseScoped,
+  requirePerm('profiles'),
+  ah(async (req, res) => {
+    const rows = await loadFavourites(req);
+    const plan = enrichmentPlan(rows);
+    applyEnrichment(plan.changes);
+    res.json({ ok: true, summary: plan.summary, changes: plan.changes.map((c) => ({ creator_id: c.creator_id, name: c.name, actions: c.actions })) });
   }),
 );
 
@@ -807,8 +1117,25 @@ creators.post(
   requirePerm('profiles'),
   ah(async (req, res) => {
     const c = loadCreatorById(req, intParam(req.params.id));
-    const link = db.prepare('SELECT tpdb_id FROM creator_performer_meta WHERE creator_id = ?').get(c.id) as { tpdb_id: string } | undefined;
+    const link = db.prepare('SELECT source, source_id, source_url, tpdb_id FROM creator_performer_meta WHERE creator_id = ?').get(c.id) as
+      | { source: string; source_id: string | null; source_url: string | null; tpdb_id: string }
+      | undefined;
     if (!link) throw new HttpError(404, 'No performer is linked to this profile');
+    if (link.source === 'thenude') {
+      // TheNude refresh re-fetches the stored profile URL and re-parses it.
+      if (!link.source_url) throw new HttpError(404, 'The stored TheNude link has no source URL to refresh from');
+      let nmeta: ThenudeMeta;
+      try {
+        nmeta = await thenude.getPerformerByUrl(link.source_url);
+      } catch (e) {
+        if (e instanceof ThenudeError) throw new HttpError(thenudeStatus(e), e.message);
+        throw e;
+      }
+      await storePerformerMeta(c, thenudeStored(nmeta));
+      const freshN = db.prepare('SELECT * FROM creators WHERE id = ?').get(c.id) as any;
+      res.json({ ok: true, performer: performerOf(c.id), creator: creatorJson(req, freshN) });
+      return;
+    }
     let meta: PerformerMeta | null;
     try {
       meta = await tpdb.getPerformer(link.tpdb_id);
@@ -819,7 +1146,7 @@ creators.post(
     if (!meta) throw new HttpError(404, 'That performer was not found on ThePornDB');
     // Refresh replaces the stored detail and re-caches the gallery; the
     // creator's own fields are never overwritten (fill-empty still applies).
-    await storePerformerMeta(c, meta);
+    await storePerformerMeta(c, tpdbStored(meta));
     const fresh = db.prepare('SELECT * FROM creators WHERE id = ?').get(c.id) as any;
     res.json({ ok: true, performer: performerOf(c.id), creator: creatorJson(req, fresh) });
   }),
