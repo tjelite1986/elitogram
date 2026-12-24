@@ -405,4 +405,39 @@ export const migrations: string[] = [
   ALTER TABLE creator_performer_meta ADD COLUMN source_id TEXT;
   ALTER TABLE creator_performer_meta ADD COLUMN source_url TEXT;
   `,
+  // Dual performer links (table rebuild): a creator may carry one link
+  // PER SOURCE -- a ThePornDB link and a TheNude link at the same time.
+  // The primary key becomes (creator_id, source); tpdb_id stays UNIQUE
+  // (a TheNude row carries 'thenude:<id>' there), and a partial unique
+  // index guards (source, source_id) pairs. Existing rows are copied
+  // verbatim; nothing about a single-source profile changes.
+  `
+  CREATE TABLE creator_performer_meta_new (
+    creator_id INTEGER NOT NULL REFERENCES creators(id) ON DELETE CASCADE,
+    source TEXT NOT NULL DEFAULT 'tpdb',
+    tpdb_id TEXT NOT NULL UNIQUE,
+    slug TEXT,
+    name TEXT NOT NULL,
+    image_url TEXT,
+    bio TEXT,
+    rating REAL,
+    born TEXT,
+    nationality TEXT,
+    gender TEXT,
+    birthplace TEXT,
+    aliases TEXT NOT NULL DEFAULT '[]',
+    extras TEXT NOT NULL DEFAULT '{}',
+    images TEXT NOT NULL DEFAULT '[]',
+    fetched_at INTEGER,
+    source_id TEXT,
+    source_url TEXT,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (creator_id, source)
+  );
+  INSERT INTO creator_performer_meta_new (creator_id, source, tpdb_id, slug, name, image_url, bio, rating, born, nationality, gender, birthplace, aliases, extras, images, fetched_at, source_id, source_url, updated_at)
+    SELECT creator_id, source, tpdb_id, slug, name, image_url, bio, rating, born, nationality, gender, birthplace, aliases, extras, images, fetched_at, source_id, source_url, updated_at FROM creator_performer_meta;
+  DROP TABLE creator_performer_meta;
+  ALTER TABLE creator_performer_meta_new RENAME TO creator_performer_meta;
+  CREATE UNIQUE INDEX creator_performer_meta_source_id ON creator_performer_meta (source, source_id) WHERE source_id IS NOT NULL;
+  `,
 ];

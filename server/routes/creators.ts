@@ -119,7 +119,23 @@ function performerJson(m: any): Record<string, unknown> {
 }
 
 export function performerOf(creatorId: number): Record<string, unknown> | null {
-  const m = db.prepare('SELECT * FROM creator_performer_meta WHERE creator_id = ?').get(creatorId) as any;
+  const m = db
+    .prepare("SELECT * FROM creator_performer_meta WHERE creator_id = ? ORDER BY CASE source WHEN 'tpdb' THEN 0 ELSE 1 END")
+    .get(creatorId) as any;
+  return m ? performerJson(m) : null;
+}
+
+/** Every performer link of a creator (one per source), TPDB first. */
+export function performersOf(creatorId: number): Record<string, unknown>[] {
+  const rows = db
+    .prepare("SELECT * FROM creator_performer_meta WHERE creator_id = ? ORDER BY CASE source WHEN 'tpdb' THEN 0 ELSE 1 END")
+    .all(creatorId) as any[];
+  return rows.map(performerJson);
+}
+
+/** One source's performer link of a creator, or null. */
+export function performerOfSource(creatorId: number, source: string): Record<string, unknown> | null {
+  const m = db.prepare('SELECT * FROM creator_performer_meta WHERE creator_id = ? AND source = ?').get(creatorId, source) as any;
   return m ? performerJson(m) : null;
 }
 
@@ -199,6 +215,7 @@ function creatorJson(req: Request, c: any) {
     // Performer metadata is 18+ data about an 18+ profile; a profile that is
     // not flagged adult never exposes a (possibly stale) link row.
     performer: c.adult ? performerOf(c.id) : null,
+    performers: c.adult ? performersOf(c.id) : [],
   };
 }
 
@@ -764,14 +781,14 @@ function thenudeStatus(e: ThenudeError): number {
  */
 async function storePerformerMeta(c: any, meta: StoredPerformer): Promise<void> {
   const fetchedAt = now();
-  const previous = db.prepare('SELECT images FROM creator_performer_meta WHERE creator_id = ?').get(c.id) as any;
+  const previous = db.prepare('SELECT images FROM creator_performer_meta WHERE creator_id = ? AND source = ?').get(c.id, meta.source) as any;
   const replaced = previous ? parseStringArray(previous.images) : [];
   const images = await cachePerformerImages(c.id, meta.image_urls, fetchedAt);
   db.transaction(() => {
     db.prepare(
       `INSERT INTO creator_performer_meta (creator_id, tpdb_id, slug, name, image_url, bio, rating, born, nationality, gender, birthplace, aliases, extras, images, fetched_at, updated_at, source, source_id, source_url)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(creator_id) DO UPDATE SET tpdb_id = excluded.tpdb_id, slug = excluded.slug, name = excluded.name,
+       ON CONFLICT(creator_id, source) DO UPDATE SET tpdb_id = excluded.tpdb_id, slug = excluded.slug, name = excluded.name,
          image_url = excluded.image_url, bio = excluded.bio, rating = excluded.rating, born = excluded.born,
          nationality = excluded.nationality, gender = excluded.gender, birthplace = excluded.birthplace,
          aliases = excluded.aliases, extras = excluded.extras, images = excluded.images,
@@ -942,6 +959,7 @@ const foldName = (v: unknown): string =>
 
 interface EnrichChange {
   creator_id: number;
+  source: string;
   name: string;
   actions: string[];
   born?: string;
@@ -951,18 +969,24 @@ interface EnrichChange {
 
 function enrichmentPlan(rows: ThenudeFavouriteRow[]): { summary: Record<string, number>; changes: EnrichChange[] } {
   const links = db.prepare('SELECT * FROM creator_performer_meta').all() as any[];
-  const byName = new Map<string, any>();
+  const byName = new Map<string, any[]>();
+  const addName = (key: string, m: any) => {
+    const list = byName.get(key) ?? [];
+    if (!list.includes(m)) list.push(m);
+    byName.set(key, list);
+  };
   for (const m of links) {
-    byName.set(foldName(m.name), m);
-    for (const a of parseStringArray(m.aliases)) byName.set(foldName(a), m);
+    addName(foldName(m.name), m);
+    for (const a of parseStringArray(m.aliases)) addName(foldName(a), m);
   }
-  const used = new Set<number>();
-  const changes = new Map<number, EnrichChange>();
+  const used = new Set<string>();
+  const changes = new Map<string, EnrichChange>();
   const changeFor = (m: any): EnrichChange => {
-    let ch = changes.get(m.creator_id);
+    const key = `${m.creator_id}:${m.source}`;
+    let ch = changes.get(key);
     if (!ch) {
-      ch = { creator_id: m.creator_id, name: m.name, actions: [] };
-      changes.set(m.creator_id, ch);
+      ch = { creator_id: m.creator_id, source: m.source, name: m.name, actions: [] };
+      changes.set(key, ch);
     }
     return ch;
   };
@@ -970,12 +994,18 @@ function enrichmentPlan(rows: ThenudeFavouriteRow[]): { summary: Record<string, 
   let conflicts = 0;
   let unmatched = 0;
   for (const row of rows) {
-    const m = byName.get(foldName(row.name));
-    if (!m || used.has(m.creator_id)) {
+    const candidates = byName.get(foldName(row.name)) ?? [];
+    // One list row enriches every still-unused link it matches -- a
+    // creator with both a TPDB and a TheNude link for the same
+    // performer gets both rows considered, each on its own values.
+    const targets = candidates.filter((x) => !used.has(`${x.creator_id}:${x.source}`));
+    if (!targets.length) {
       unmatched++;
       continue;
     }
-    used.add(m.creator_id);
+    matched++;
+    for (const m of targets) {
+      used.add(`${m.creator_id}:${m.source}`);
     matched++;
     let extras: Record<string, unknown> = {};
     try {
@@ -1025,7 +1055,8 @@ function enrichmentPlan(rows: ThenudeFavouriteRow[]): { summary: Record<string, 
         ch.actions.push(`birthplace conflict: stored ${m.birthplace}, list says ${row.birthplace} -- kept stored`);
       }
     }
-    if (!ch.actions.length) changes.delete(m.creator_id);
+    if (!ch.actions.length) changes.delete(`${m.creator_id}:${m.source}`);
+    }
   }
   const list = [...changes.values()];
   return {
@@ -1044,7 +1075,7 @@ function enrichmentPlan(rows: ThenudeFavouriteRow[]): { summary: Record<string, 
 function applyEnrichment(changes: EnrichChange[]): void {
   db.transaction(() => {
     for (const ch of changes) {
-      const m = db.prepare('SELECT * FROM creator_performer_meta WHERE creator_id = ?').get(ch.creator_id) as any;
+      const m = db.prepare('SELECT * FROM creator_performer_meta WHERE creator_id = ? AND source = ?').get(ch.creator_id, ch.source) as any;
       if (!m) continue;
       let extras: Record<string, unknown> = {};
       try {
@@ -1062,12 +1093,13 @@ function applyEnrichment(changes: EnrichChange[]): void {
       if (ch.birthplace) extras.birthplace = ch.birthplace;
       const extrasJson = JSON.stringify(extras);
       if (extrasJson.length <= EXTRAS_MAX_JSON) {
-        db.prepare('UPDATE creator_performer_meta SET born = COALESCE(?, born), birthplace = COALESCE(?, birthplace), extras = ?, updated_at = ? WHERE creator_id = ?').run(
+        db.prepare('UPDATE creator_performer_meta SET born = COALESCE(?, born), birthplace = COALESCE(?, birthplace), extras = ?, updated_at = ? WHERE creator_id = ? AND source = ?').run(
           ch.born ?? null,
           ch.birthplace ?? null,
           extrasJson,
           now(),
           ch.creator_id,
+          ch.source,
         );
       }
     }
@@ -1095,7 +1127,7 @@ creators.post(
   ah(async (req, res) => {
     const rows = await loadFavourites(req);
     const plan = enrichmentPlan(rows);
-    res.json({ summary: plan.summary, changes: plan.changes.map((c) => ({ creator_id: c.creator_id, name: c.name, actions: c.actions })) });
+    res.json({ summary: plan.summary, changes: plan.changes.map((c) => ({ creator_id: c.creator_id, source: c.source, name: c.name, actions: c.actions })) });
   }),
 );
 
@@ -1107,7 +1139,7 @@ creators.post(
     const rows = await loadFavourites(req);
     const plan = enrichmentPlan(rows);
     applyEnrichment(plan.changes);
-    res.json({ ok: true, summary: plan.summary, changes: plan.changes.map((c) => ({ creator_id: c.creator_id, name: c.name, actions: c.actions })) });
+    res.json({ ok: true, summary: plan.summary, changes: plan.changes.map((c) => ({ creator_id: c.creator_id, source: c.source, name: c.name, actions: c.actions })) });
   }),
 );
 
@@ -1125,7 +1157,7 @@ creators.post(
 const coverPostKey = (coverId: string): string => `thenude-cover:${coverId}`;
 
 function thenudeLinkOf(creatorId: number): { source_url: string } {
-  const link = db.prepare('SELECT source, source_url FROM creator_performer_meta WHERE creator_id = ?').get(creatorId) as
+  const link = db.prepare("SELECT source, source_url FROM creator_performer_meta WHERE creator_id = ? AND source = 'thenude'").get(creatorId) as
     | { source: string; source_url: string | null }
     | undefined;
   if (!link || link.source !== 'thenude' || !link.source_url) throw new HttpError(404, 'This profile is not linked to a TheNude performer');
@@ -1295,10 +1327,17 @@ creators.post(
   requirePerm('profiles'),
   ah(async (req, res) => {
     const c = loadCreatorById(req, intParam(req.params.id));
-    const link = db.prepare('SELECT source, source_id, source_url, tpdb_id FROM creator_performer_meta WHERE creator_id = ?').get(c.id) as
-      | { source: string; source_id: string | null; source_url: string | null; tpdb_id: string }
-      | undefined;
-    if (!link) throw new HttpError(404, 'No performer is linked to this profile');
+    const wanted = str(req.body?.source, 20).trim();
+    if (wanted && wanted !== 'tpdb' && wanted !== 'thenude') throw new HttpError(400, 'Unknown performer source');
+    const rows = db.prepare('SELECT source, source_id, source_url, tpdb_id FROM creator_performer_meta WHERE creator_id = ?').all(c.id) as {
+      source: string;
+      source_id: string | null;
+      source_url: string | null;
+      tpdb_id: string;
+    }[];
+    if (!rows.length) throw new HttpError(404, 'No performer is linked to this profile');
+    const link = wanted ? rows.find((r) => r.source === wanted) : rows.length === 1 ? rows[0] : (rows.find((r) => r.source === 'tpdb') ?? rows[0]);
+    if (!link) throw new HttpError(404, `No ${wanted} performer is linked to this profile`);
     if (link.source === 'thenude') {
       // TheNude refresh re-fetches the stored profile URL and re-parses it.
       if (!link.source_url) throw new HttpError(404, 'The stored TheNude link has no source URL to refresh from');
@@ -1332,7 +1371,19 @@ creators.post(
 
 creators.delete('/creators/:id/performer', refuseScoped, requirePerm('profiles'), (req, res) => {
   const c = loadCreatorById(req, intParam(req.params.id));
-  // Only the link row goes; fields the attach filled stay as local data.
-  db.prepare('DELETE FROM creator_performer_meta WHERE creator_id = ?').run(c.id);
-  res.json({ ok: true });
+  // Only the named link row goes; fields the attach filled stay as local
+  // data, and the other source's link is untouched. Without a source, a
+  // profile carrying both links is ambiguous and refused.
+  const source = str(req.query.source, 20).trim() || str((req as any).body?.source, 20).trim();
+  if (source && source !== 'tpdb' && source !== 'thenude') throw new HttpError(400, 'Unknown performer source');
+  if (source) {
+    const r = db.prepare('DELETE FROM creator_performer_meta WHERE creator_id = ? AND source = ?').run(c.id, source);
+    if (!r.changes) throw new HttpError(404, `No ${source} performer is linked to this profile`);
+  } else {
+    const rows = db.prepare('SELECT source FROM creator_performer_meta WHERE creator_id = ?').all(c.id) as { source: string }[];
+    if (!rows.length) throw new HttpError(404, 'No performer is linked to this profile');
+    if (rows.length > 1) throw new HttpError(400, 'This profile has two performer links; specify which source to unlink');
+    db.prepare('DELETE FROM creator_performer_meta WHERE creator_id = ?').run(c.id);
+  }
+  res.json({ ok: true, performers: performersOf(c.id) });
 });
