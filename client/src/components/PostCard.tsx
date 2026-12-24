@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { del, post as apiPost, type Post } from '../api';
+import { authorName, del, post as apiPost, type Post } from '../api';
 import { Icon } from '../icons';
 import { Avatar, Caption, errorText, timeAgo, useToast } from '../ui';
 import { Carousel, aspectFor } from './Carousel';
@@ -44,11 +44,11 @@ export function PostCard({ post, onOpen }: { post: Post; onOpen?: () => void }) 
         </Link>
         <div className="grow">
           <Link to={authorLink(post)} className="name">
-            {post.author.handle}
+            {authorName(post.author)}
           </Link>
           {post.adult && <span className="pill adult" style={{ marginLeft: 6 }}>18+</span>}
           <div className="muted" style={{ fontSize: 12 }}>
-            {post.author.name !== post.author.handle ? post.author.name : ''}
+            {authorName(post.author) !== post.author.handle ? `@${post.author.handle}` : ''}
           </div>
         </div>
         <Link to={`/p/${post.id}`} className="icon-btn" aria-label="Open post">
@@ -76,7 +76,7 @@ export function PostCard({ post, onOpen }: { post: Post; onOpen?: () => void }) 
         {post.caption && (
           <div>
             <Link to={authorLink(post)} style={{ fontWeight: 600, marginRight: 6 }}>
-              {post.author.handle}
+              {authorName(post.author)}
             </Link>
             {long && !expanded ? (
               <>

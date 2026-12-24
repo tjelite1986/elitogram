@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { Link } from 'react-router-dom';
-import type { Post } from '../api';
+import { authorName, type Post } from '../api';
 import { Icon } from '../icons';
 import { Avatar, ClampedCaption, shouldIgnoreKey, useMuted, usePager } from '../ui';
 import { Carousel } from './Carousel';
@@ -116,7 +116,7 @@ function ViewerPost({ post, active, dialog }: { post: Post; active: boolean; dia
       <div className={`viewer-bar${expanded ? ' open' : ''}`}>
         <div className="viewer-text">
           <Link to={authorLink(post)} replace className="viewer-author">
-            <Avatar src={post.author.avatar} size={28} /> {post.author.handle}
+            <Avatar src={post.author.avatar} size={28} /> {authorName(post.author)}
             {post.adult && <span className="pill adult">18+</span>}
           </Link>
           {post.caption && <ClampedCaption text={post.caption} open={expanded} onToggle={() => setExpanded(!expanded)} />}

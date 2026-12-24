@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import type { Post, Tile } from '../api';
+import { authorName, type Post, type Tile } from '../api';
 import { Icon } from '../icons';
 import { Avatar, ClampedCaption, useInfinite, useMuted, usePager, usePageTitle } from '../ui';
 import { authorLink, useLike } from '../components/PostCard';
@@ -57,7 +57,7 @@ function ReelItem({ reel, active }: { reel: Reel; active: boolean }) {
       )}
       <div className={`reel-info${expanded ? ' open' : ''}`}>
         <Link to={authorLink(reel.post)} className="row" style={{ fontWeight: 600, marginBottom: 6 }}>
-          <Avatar src={reel.post.author.avatar} size={30} /> {reel.post.author.handle}
+          <Avatar src={reel.post.author.avatar} size={30} /> {authorName(reel.post.author)}
         </Link>
         {reel.post.caption && <ClampedCaption text={reel.post.caption} open={expanded} onToggle={() => setExpanded(!expanded)} />}
       </div>
