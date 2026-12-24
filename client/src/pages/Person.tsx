@@ -757,6 +757,116 @@ function ThenudeCovers({ c }: { c: Creator }) {
   );
 }
 
+interface PerformerWork {
+  work_id: string;
+  type: string;
+  title: string;
+  date: string | null;
+  site_name: string | null;
+  url: string | null;
+  poster_url: string | null;
+  duration: number | null;
+  rating: number | null;
+  performers: string[];
+  tags: string[];
+}
+
+/** The performer's ThePornDB filmography: fetched on demand into local
+ * rows, then paged from the server. Posters come through the image proxy
+ * (the app never hotlinks); a card links to the scene's own page. */
+function WorksBlock({ c }: { c: Creator }) {
+  const [works, setWorks] = useState<PerformerWork[]>([]);
+  const [total, setTotal] = useState(0);
+  const [fetchedAt, setFetchedAt] = useState<number | null>(null);
+  const [page, setPage] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const toast = useToast();
+  const PER_PAGE = 60;
+
+  const load = useCallback(
+    async (nextPage: number) => {
+      try {
+        const r = await get<{ works: PerformerWork[]; total: number; fetched_at: number | null }>(
+          `/api/creators/${c.id}/performer/tpdb/works?page=${nextPage + 1}&per_page=${PER_PAGE}`,
+        );
+        setWorks((prev) => (nextPage === 0 ? r.works : [...prev, ...r.works]));
+        setTotal(r.total);
+        setFetchedAt(r.fetched_at);
+        setPage(nextPage);
+      } catch (err) {
+        setError(errorText(err));
+      }
+    },
+    [c.id],
+  );
+
+  useEffect(() => {
+    void load(0);
+  }, [load]);
+
+  const fetchWorks = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      const r = await post<{ fetched: number; total: number }>(`/api/creators/${c.id}/performer/tpdb/works/fetch`, {});
+      toast({ text: `Fetched ${r.fetched} scenes & movies from ThePornDB` });
+      await load(0);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div style={{ marginTop: 16 }}>
+      <h4 style={{ margin: '0 0 8px' }}>Scenes & movies</h4>
+      {error && <p className="error">{error}</p>}
+      {total === 0 ? (
+        <button className="btn secondary small" disabled={busy} onClick={() => void fetchWorks()}>
+          {busy ? 'Fetching…' : 'Fetch scenes & movies from ThePornDB'}
+        </button>
+      ) : (
+        <>
+          <div className="muted" style={{ fontSize: 12, marginBottom: 8 }}>
+            {total} scenes & movies on ThePornDB{fetchedAt ? ` · fetched ${new Date(fetchedAt).toISOString().slice(0, 10)}` : ''}
+            <button className="btn secondary small" style={{ marginLeft: 8 }} disabled={busy} onClick={() => void fetchWorks()}>
+              {busy ? 'Fetching…' : 'Refresh list'}
+            </button>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(110px, 1fr))', gap: 10 }}>
+            {works.map((w) => (
+              <a key={w.work_id} href={w.url ?? undefined} target="_blank" rel="noreferrer noopener" style={{ textDecoration: 'none', color: 'inherit' }}>
+                <div style={{ aspectRatio: '2/3', background: 'var(--surface-muted, #222)', borderRadius: 8, overflow: 'hidden' }}>
+                  {w.poster_url && (
+                    <img
+                      src={previewImg(w.poster_url)}
+                      alt=""
+                      loading="lazy"
+                      style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                      onError={(e) => (e.currentTarget.style.display = 'none')}
+                    />
+                  )}
+                </div>
+                <div style={{ fontSize: 12, marginTop: 4, lineHeight: 1.3 }}>{w.title}</div>
+                <div className="muted" style={{ fontSize: 11 }}>
+                  {[w.date ? w.date.slice(0, 4) : null, w.site_name, w.type === 'movie' ? 'Movie' : null].filter(Boolean).join(' · ')}
+                </div>
+              </a>
+            ))}
+          </div>
+          {works.length < total && (
+            <button className="btn secondary small" style={{ marginTop: 10 }} onClick={() => void load(page + 1)}>
+              Show more ({works.length} of {total})
+            </button>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 function PerformerSection({ c, p, onUnlink, onChangeMatch, onReload }: { c: Creator; p: PerformerMeta; onUnlink: () => void; onChangeMatch: () => void; onReload: () => void }) {
   const sourceName = sourceNameOf(p.source);
   const { can } = useSession();
@@ -853,6 +963,7 @@ function PerformerSection({ c, p, onUnlink, onChangeMatch, onReload }: { c: Crea
           )}
         </>
       )}
+      {p.source === 'tpdb' && <WorksBlock c={c} />}
       {can('profiles') && (
         <div style={{ marginTop: 16, borderTop: '1px solid var(--border, #333)', paddingTop: 10 }}>
           <div className="muted" style={{ fontSize: 12 }}>

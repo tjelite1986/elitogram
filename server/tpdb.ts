@@ -308,6 +308,58 @@ export function normalisePerformer(row: any): PerformerMeta | null {
   };
 }
 
+export interface PerformerWork {
+  work_id: string;
+  type: 'scene' | 'movie';
+  title: string;
+  date: string | null;
+  site_name: string | null;
+  url: string | null;
+  poster_url: string | null;
+  duration: number | null;
+  rating: number | null;
+  performers: string[];
+  tags: string[];
+}
+
+const nameListOf = (v: any, cap: number): string[] => {
+  if (!Array.isArray(v)) return [];
+  const out: string[] = [];
+  for (const item of v) {
+    const n = clean(typeof item === 'string' ? item : item && (item.name ?? item.title), 120);
+    if (n && !out.includes(n)) out.push(n);
+    if (out.length >= cap) break;
+  }
+  return out;
+};
+
+/** One scene/movie row from /performers/<id>/scenes -> a stored work, or null. */
+export function normaliseWork(row: any): PerformerWork | null {
+  if (!row || typeof row !== 'object') return null;
+  const work_id = row.id === undefined || row.id === null ? null : String(row.id).slice(0, 100);
+  const title = clean(row.title, 300);
+  if (!work_id || !title) return null;
+  const dateRaw = typeof row.date === 'string' ? row.date.slice(0, 10) : '';
+  const poster =
+    httpsUrl(row.poster) ||
+    httpsUrl(row.posters && typeof row.posters === 'object' ? row.posters.full : null) ||
+    httpsUrl(row.poster_image) ||
+    httpsUrl(Array.isArray(row.posters) && row.posters[0] ? row.posters[0].url || row.posters[0] : null);
+  return {
+    work_id,
+    type: row.type === 'movie' ? 'movie' : 'scene',
+    title,
+    date: /^\d{4}-\d{2}-\d{2}$/.test(dateRaw) ? dateRaw : null,
+    site_name: clean(row.site && typeof row.site === 'object' ? row.site.name : row.site, 120),
+    url: httpsUrl(row.url),
+    poster_url: poster,
+    duration: typeof row.duration === 'number' && row.duration > 0 ? Math.round(row.duration) : null,
+    rating: typeof row.rating === 'number' && row.rating > 0 ? row.rating : null,
+    performers: nameListOf(row.performers, 12),
+    tags: nameListOf(row.tags, 20),
+  };
+}
+
 /** The public ThePornDB page for a linked performer. */
 export const tpdbPerformerUrl = (m: { tpdb_id: string; slug: string | null }): string =>
   `https://theporndb.net/performers/${encodeURIComponent(m.slug || m.tpdb_id)}`;
@@ -336,6 +388,7 @@ const MATCH_RANK = { full: 0, close: 1, partial: 2, none: 3 } as const;
 export interface TpdbProvider {
   searchPerformers(query: string): Promise<PerformerMeta[]>;
   getPerformer(id: string): Promise<PerformerMeta | null>;
+  getPerformerWorks(id: string): Promise<{ works: PerformerWork[]; total: number }>;
 }
 
 export function createTpdbProvider({
@@ -388,6 +441,30 @@ export function createTpdbProvider({
         .sort((a, b) => a.rank - b.rank)
         .slice(0, MAX_CANDIDATES)
         .map((x) => x.c);
+    },
+    async getPerformerWorks(id: string): Promise<{ works: PerformerWork[]; total: number }> {
+      const pid = clean(id === undefined || id === null ? null : String(id), 100);
+      if (!pid) throw new TpdbError('bad-response', 'No TPDB performer id to fetch');
+      // /scenes and /movies answer the same filmography for a performer;
+      // the per-item type says which kind each credit is. Pages are
+      // walked in order and the walk is capped, so a huge filmography
+      // costs a bounded number of calls.
+      const works: PerformerWork[] = [];
+      let total = 0;
+      for (let page = 1; page <= 40; page++) {
+        const body = await getRaw(`/performers/${encodeURIComponent(pid)}/scenes`, { per_page: String(PER_PAGE), page: String(page) });
+        const rows = Array.isArray(body) ? body : body && body.data;
+        if (!Array.isArray(rows)) throw new TpdbError('bad-response', 'TPDB sent an unexpected answer shape');
+        for (const row of rows) {
+          const w = normaliseWork(row);
+          if (w && !works.some((x) => x.work_id === w.work_id)) works.push(w);
+        }
+        const meta = body && typeof body === 'object' ? body.meta : null;
+        total = meta && typeof meta.total === 'number' ? meta.total : works.length;
+        const lastPage = meta && typeof meta.last_page === 'number' ? meta.last_page : page;
+        if (page >= lastPage || rows.length === 0) break;
+      }
+      return { works, total };
     },
     async getPerformer(id: string): Promise<PerformerMeta | null> {
       const pid = clean(id === undefined || id === null ? null : String(id), 100);

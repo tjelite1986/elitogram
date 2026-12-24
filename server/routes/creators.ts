@@ -1573,6 +1573,93 @@ creators.post(
   }),
 );
 
+// --- Performer filmography (ThePornDB scenes & movies) ---------------------------
+// Stored per creator at fetch time; listing reads only the local rows, so
+// a profile view never calls the API. Posters are remote TPDB CDN URLs
+// and reach the browser through the candidate image proxy, like every
+// other remote performer picture in this app.
+
+interface WorkRow {
+  work_id: string;
+  type: string;
+  title: string;
+  date: string | null;
+  site_name: string | null;
+  url: string | null;
+  poster_url: string | null;
+  duration: number | null;
+  rating: number | null;
+  performers: string;
+  tags: string;
+  fetched_at: number;
+}
+
+const workJson = (r: WorkRow) => ({
+  work_id: r.work_id,
+  type: r.type,
+  title: r.title,
+  date: r.date,
+  site_name: r.site_name,
+  url: r.url,
+  poster_url: r.poster_url,
+  duration: r.duration,
+  rating: r.rating,
+  performers: parseStringArray(r.performers),
+  tags: parseStringArray(r.tags),
+});
+
+function tpdbLinkRow(creatorId: number): { tpdb_id: string } | undefined {
+  return db.prepare("SELECT tpdb_id FROM creator_performer_meta WHERE creator_id = ? AND source = 'tpdb'").get(creatorId) as any;
+}
+
+creators.post(
+  '/creators/:id/performer/tpdb/works/fetch',
+  refuseScoped,
+  requirePerm('profiles'),
+  ah(async (req, res) => {
+    const c = loadCreatorById(req, intParam(req.params.id));
+    if (!c.adult) throw new HttpError(400, 'Performer metadata is only available on an 18+ profile');
+    const link = tpdbLinkRow(c.id);
+    if (!link) throw new HttpError(404, 'No ThePornDB performer is linked to this profile');
+    let result: { works: import('../tpdb.js').PerformerWork[]; total: number };
+    try {
+      result = await tpdb.getPerformerWorks(link.tpdb_id);
+    } catch (e) {
+      if (e instanceof TpdbError) throw new HttpError(tpdbStatus(e), e.message);
+      throw e;
+    }
+    const fetchedAt = now();
+    db.transaction(() => {
+      db.prepare("DELETE FROM creator_performer_works WHERE creator_id = ? AND source = 'tpdb'").run(c.id);
+      const ins = db.prepare(
+        `INSERT INTO creator_performer_works (creator_id, source, work_id, type, title, date, site_name, url, poster_url, duration, rating, performers, tags, fetched_at)
+         VALUES (?, 'tpdb', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      for (const w of result.works) {
+        ins.run(c.id, w.work_id, w.type, w.title, w.date, w.site_name, w.url, w.poster_url, w.duration, w.rating, JSON.stringify(w.performers), JSON.stringify(w.tags), fetchedAt);
+      }
+    })();
+    res.json({ ok: true, fetched: result.works.length, total: result.total, fetched_at: fetchedAt });
+  }),
+);
+
+creators.get(
+  '/creators/:id/performer/tpdb/works',
+  refuseScoped,
+  requirePerm('profiles'),
+  ah(async (req, res) => {
+    const c = loadCreatorById(req, intParam(req.params.id));
+    const page = Math.max(1, intParam(req.query.page ? String(req.query.page) : '1'));
+    const perPage = Math.min(120, Math.max(1, Number(req.query.per_page) || 60));
+    const total = (db.prepare("SELECT COUNT(*) AS n FROM creator_performer_works WHERE creator_id = ? AND source = 'tpdb'").get(c.id) as any).n as number;
+    const rows = db
+      .prepare("SELECT * FROM creator_performer_works WHERE creator_id = ? AND source = 'tpdb' ORDER BY (date IS NULL), date DESC, title LIMIT ? OFFSET ?")
+      .all(c.id, perPage, (page - 1) * perPage) as WorkRow[];
+    const fetchedAt = rows.length ? rows[0].fetched_at : ((db.prepare("SELECT MAX(fetched_at) AS f FROM creator_performer_works WHERE creator_id = ? AND source = 'tpdb'").get(c.id) as any).f as number | null);
+    res.json({ works: rows.map(workJson), total, page, per_page: perPage, fetched_at: fetchedAt });
+  }),
+);
+
 creators.post(
   '/creators/:id/performer/refresh',
   refuseScoped,
@@ -1652,5 +1739,6 @@ creators.delete('/creators/:id/performer', refuseScoped, requirePerm('profiles')
     if (rows.length > 1) throw new HttpError(400, 'This profile has more than one performer link; specify which source to unlink');
     db.prepare('DELETE FROM creator_performer_meta WHERE creator_id = ?').run(c.id);
   }
+  db.prepare('DELETE FROM creator_performer_works WHERE creator_id = ? AND source NOT IN (SELECT source FROM creator_performer_meta WHERE creator_id = ?)').run(c.id, c.id);
   res.json({ ok: true, performers: performersOf(c.id) });
 });
