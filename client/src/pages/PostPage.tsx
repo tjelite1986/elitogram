@@ -105,6 +105,23 @@ function PostView({ id }: { id: number }) {
     }
   };
 
+  const unstack = async () => {
+    const postId = post.id;
+    const ok = await confirm({
+      title: 'Unstack post?',
+      body: `This splits the post into ${post.media.length} separate posts, one per item. The first item stays on this post, and every new post gets the same caption and classification.`,
+      confirmLabel: 'Unstack',
+    });
+    if (!ok) return;
+    try {
+      const r = await apiPost<{ created: number }>(`/api/posts/${postId}/unstack`);
+      toast({ text: `Unstacked into ${r.created + 1} posts` });
+      await load();
+    } catch (err) {
+      toast({ text: errorText(err), error: true });
+    }
+  };
+
   const restore = async (postId: number) => {
     try {
       await apiPost(`/api/posts/${postId}/restore`);
@@ -227,6 +244,11 @@ function PostView({ id }: { id: number }) {
                 <button className="icon-btn" title="Edit media" aria-label="Edit media" onClick={() => nav(`/p/${post.id}/edit`)}>
                   <Icon name="multi" />
                 </button>
+                {post.media.length > 1 && (
+                  <button className="icon-btn" title="Unstack" aria-label="Unstack post" onClick={unstack}>
+                    <Icon name="unstack" />
+                  </button>
+                )}
                 <button className="icon-btn" title="Delete" aria-label="Delete post" onClick={remove}>
                   <Icon name="trash" />
                 </button>
