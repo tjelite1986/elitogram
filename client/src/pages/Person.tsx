@@ -54,6 +54,8 @@ interface Creator {
   last_sync_result?: string | null;
   can_manage: boolean;
   performer?: PerformerMeta | null;
+  /** One link per source (TPDB first); `performer` mirrors the first. */
+  performers?: PerformerMeta[];
 }
 
 export function Person() {
@@ -65,6 +67,7 @@ export function Person() {
   const [syncing, setSyncing] = useState('');
   const [selecting, setSelecting] = useState(false);
   const [performerOpen, setPerformerOpen] = useState(false);
+  const [performerSource, setPerformerSource] = useState<'tpdb' | 'thenude'>('tpdb');
   const [selected, setSelected] = useState<number[]>([]);
   const grid = useInfinite<Tile>(`/api/creators/${encodeURIComponent(handle)}/posts`);
   const nav = useNavigate();
@@ -151,23 +154,25 @@ export function Person() {
     }
   };
 
-  const unlinkPerformer = async () => {
-    if (!c.performer) return;
+  const unlinkPerformer = async (p: PerformerMeta) => {
     const ok = await confirm({
-      title: `Remove the performer link?`,
-      body: `${c.performer.name} (${c.performer.source === 'thenude' ? 'TheNude' : 'ThePornDB'}) will no longer be linked to @${c.handle}. The profile's own name, bio and picture stay as they are.`,
+      title: `Remove the ${p.source === 'thenude' ? 'TheNude' : 'ThePornDB'} link?`,
+      body: `${p.name} (${p.source === 'thenude' ? 'TheNude' : 'ThePornDB'}) will no longer be linked to @${c.handle}. Any other performer link stays, and the profile's own name, bio and picture stay as they are.`,
       confirmLabel: 'Remove link',
       danger: true,
     });
     if (!ok) return;
     try {
-      await del(`/api/creators/${c.id}/performer`);
+      await del(`/api/creators/${c.id}/performer?source=${p.source}`);
       toast({ text: 'Performer link removed' });
       void load();
     } catch (err) {
       toast({ text: errorText(err), error: true });
     }
   };
+
+  const performers: PerformerMeta[] = c.performers?.length ? c.performers : c.performer ? [c.performer] : [];
+  const missingSource: 'tpdb' | 'thenude' = performers.some((x) => x.source === 'tpdb') ? 'thenude' : 'tpdb';
 
   const toggleSelect = (id: number) => setSelected((list) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]));
 
@@ -239,7 +244,19 @@ export function Person() {
             {c.tiktok_handle && <span>TikTok: @{c.tiktok_handle}{c.tiktok_autopoll ? ' (auto)' : ''}</span>}
           </div>
         )}
-        {c.performer && <PerformerSection c={c} onUnlink={unlinkPerformer} onChangeMatch={() => setPerformerOpen(true)} onReload={() => void load()} />}
+        {performers.map((p) => (
+          <PerformerSection
+            key={p.source}
+            c={c}
+            p={p}
+            onUnlink={() => void unlinkPerformer(p)}
+            onChangeMatch={() => {
+              setPerformerSource(p.source);
+              setPerformerOpen(true);
+            }}
+            onReload={() => void load()}
+          />
+        ))}
         {can('sources') && (c.ig_handle || c.tiktok_handle) && (
           <div className="row wrap" style={{ marginTop: 8 }}>
             {c.ig_handle && (
@@ -273,9 +290,15 @@ export function Person() {
             </button>
           )}
           {selecting && selected.length > 0 && <span className="hint">The first selected post becomes the stack.</span>}
-          {c.adult && !c.performer && (
-            <button className="btn secondary small" onClick={() => setPerformerOpen(true)}>
-              Add performer metadata
+          {c.adult && performers.length < 2 && (
+            <button
+              className="btn secondary small"
+              onClick={() => {
+                setPerformerSource(missingSource);
+                setPerformerOpen(true);
+              }}
+            >
+              {performers.length === 0 ? 'Add performer metadata' : `Add ${missingSource === 'thenude' ? 'TheNude' : 'ThePornDB'} metadata`}
             </button>
           )}
         </div>
@@ -284,6 +307,7 @@ export function Person() {
       {performerOpen && (
         <PerformerDialog
           c={c}
+          initialSource={performerSource}
           onClose={() => setPerformerOpen(false)}
           onDone={() => {
             setPerformerOpen(false);
@@ -548,8 +572,141 @@ const INFO_ROWS: [string, string][] = [
  * expandable bio, the Info & sites rows TPDB reported, and -- for profile
  * editors -- the link footer (refresh / change match / unlink).
  */
-function PerformerSection({ c, onUnlink, onChangeMatch, onReload }: { c: Creator; onUnlink: () => void; onChangeMatch: () => void; onReload: () => void }) {
-  const p = c.performer!;
+interface ThenudeCoverItem {
+  cover_id: string | null;
+  cover_url: string | null;
+  title: string;
+  studio: string | null;
+  date_text: string | null;
+  date: string | null;
+  set_count: number | null;
+  alias: string | null;
+  photographer: string | null;
+  thumb_url: string | null;
+  downloadable: boolean;
+  downloaded: boolean;
+  post_id: number | null;
+}
+
+/**
+ * The covers list of a TheNude-linked performer, for profile editors:
+ * one page of 24 at a time from TheNude, thumbnails proxied through the
+ * server (never hotlinked), and a per-cover Download that stores the
+ * cover picture plus its gallery pictures as one post on this profile.
+ */
+function ThenudeCovers({ c }: { c: Creator }) {
+  const toast = useToast();
+  const nav = useNavigate();
+  const [started, setStarted] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [covers, setCovers] = useState<ThenudeCoverItem[] | null>(null);
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const load = async (p: number) => {
+    setLoading(true);
+    try {
+      const r = await get<{ covers: ThenudeCoverItem[]; page: number; total_pages: number }>(`/api/creators/${c.id}/performer/thenude/covers?page=${p}`);
+      setCovers(r.covers);
+      setPage(r.page);
+      setTotalPages(r.total_pages);
+      setStarted(true);
+    } catch (err) {
+      toast({ text: errorText(err), error: true });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const download = async (item: ThenudeCoverItem) => {
+    if (!item.cover_id || !item.cover_url) return;
+    setBusyId(item.cover_id);
+    try {
+      const r = await post<{ already: boolean; post_id: number; fetched: number; total: number }>(`/api/creators/${c.id}/performer/thenude/covers/download`, {
+        coverUrl: item.cover_url,
+        title: item.title,
+        studio: item.studio ?? '',
+        dateText: item.date_text ?? '',
+        date: item.date ?? '',
+      });
+      setCovers((list) => (list ? list.map((x) => (x.cover_id === item.cover_id ? { ...x, downloaded: true, post_id: r.post_id } : x)) : list));
+      toast({ text: r.already ? 'That cover is already downloaded' : `Downloaded ${r.fetched} of ${r.total} pictures as one post` });
+    } catch (err) {
+      toast({ text: errorText(err), error: true });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <div style={{ marginTop: 16, borderTop: '1px solid var(--border, #333)', paddingTop: 10 }}>
+      <h4 style={{ margin: '4px 0 8px' }}>Covers on TheNude</h4>
+      {!started && (
+        <button className="btn secondary small" disabled={loading} onClick={() => void load(1)}>
+          {loading ? 'Loading covers…' : 'Show covers'}
+        </button>
+      )}
+      {started && covers && (
+        <>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 10 }}>
+            {covers.map((item, i) => (
+              <div key={item.cover_id ?? `x-${i}`} style={{ fontSize: 12 }}>
+                {item.thumb_url ? (
+                  <img
+                    src={`/api/creators/${c.id}/performer/thenude/covers/thumb?u=${encodeURIComponent(item.thumb_url)}`}
+                    alt={item.title}
+                    loading="lazy"
+                    style={{ width: '100%', aspectRatio: '3 / 4', objectFit: 'cover', borderRadius: 6, display: 'block' }}
+                  />
+                ) : (
+                  <div className="muted" style={{ aspectRatio: '3 / 4', display: 'flex', alignItems: 'center', justifyContent: 'center', border: '1px solid var(--border, #333)', borderRadius: 6 }}>
+                    No cover picture
+                  </div>
+                )}
+                <div style={{ marginTop: 4 }}>{item.title}</div>
+                <div className="muted">
+                  {[item.studio, item.date_text].filter(Boolean).join(' · ')}
+                  {item.set_count != null ? ` · ${item.set_count} images in the full set` : ''}
+                </div>
+                <div style={{ marginTop: 4 }}>
+                  {!item.downloadable ? (
+                    <span className="muted">External set — not downloadable from TheNude</span>
+                  ) : item.downloaded && item.post_id ? (
+                    <button className="btn secondary small" onClick={() => nav(`/p/${item.post_id}`)}>
+                      Downloaded — view post
+                    </button>
+                  ) : (
+                    <button className="btn secondary small" disabled={busyId === item.cover_id} onClick={() => void download(item)}>
+                      {busyId === item.cover_id ? 'Downloading…' : 'Download album'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="row" style={{ marginTop: 10, gap: 8, alignItems: 'center' }}>
+            <button className="btn secondary small" disabled={loading || page <= 1} onClick={() => void load(page - 1)}>
+              Previous
+            </button>
+            <span className="muted" style={{ fontSize: 12 }}>
+              Page {page} of {totalPages}
+            </span>
+            <button className="btn secondary small" disabled={loading || page >= totalPages} onClick={() => void load(page + 1)}>
+              Next
+            </button>
+            {loading && <span className="muted" style={{ fontSize: 12 }}>Loading…</span>}
+          </div>
+          <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
+            An album is the cover picture plus the gallery pictures TheNude shows (at most 15) — not the studio's full set.
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function PerformerSection({ c, p, onUnlink, onChangeMatch, onReload }: { c: Creator; p: PerformerMeta; onUnlink: () => void; onChangeMatch: () => void; onReload: () => void }) {
   const sourceName = p.source === 'thenude' ? 'TheNude' : 'ThePornDB';
   const { can } = useSession();
   const toast = useToast();
@@ -567,7 +724,7 @@ function PerformerSection({ c, onUnlink, onChangeMatch, onReload }: { c: Creator
   const refresh = async () => {
     setRefreshing(true);
     try {
-      await post(`/api/creators/${c.id}/performer/refresh`);
+      await post(`/api/creators/${c.id}/performer/refresh`, { source: p.source });
       toast({ text: `Performer detail refreshed from ${sourceName}` });
       onReload();
     } catch (err) {
@@ -608,6 +765,7 @@ function PerformerSection({ c, onUnlink, onChangeMatch, onReload }: { c: Creator
           View on {sourceName}
         </a>
       </div>
+      {p.source === 'thenude' && can('profiles') && <ThenudeCovers c={c} />}
       {hasInfo && (
         <>
           <h4 style={{ margin: '16px 0 8px' }}>Info & sites</h4>
@@ -704,8 +862,8 @@ interface FavChange {
  * birthplaces on performer links that already exist (preview first;
  * nothing is written until Apply, and conflicts are never overwritten).
  */
-function PerformerDialog({ c, onClose, onDone }: { c: Creator; onClose: () => void; onDone: () => void }) {
-  const [source, setSource] = useState<'tpdb' | 'thenude'>(c.performer?.source === 'thenude' ? 'thenude' : 'tpdb');
+function PerformerDialog({ c, initialSource, onClose, onDone }: { c: Creator; initialSource: 'tpdb' | 'thenude'; onClose: () => void; onDone: () => void }) {
+  const [source, setSource] = useState<'tpdb' | 'thenude'>(initialSource);
   const [q, setQ] = useState(c.display_name && c.display_name !== c.handle ? c.display_name : c.handle);
   const [results, setResults] = useState<PerformerMeta[] | null>(null);
   const [picked, setPicked] = useState<PerformerMeta | null>(null);

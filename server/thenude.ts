@@ -502,3 +502,366 @@ export function createThenudeProvider({
 }
 
 export const thenude = createThenudeProvider();
+// --- Covers ---------------------------------------------------------------------
+// A performer's covers list (the #covers section of the profile page)
+// collects the magazine/site covers she appears on. Each downloadable
+// cover links to a cover page on thenude.com carrying the full cover
+// picture plus exactly 15 numbered gallery previews -- a sample of the
+// studio set, never the whole set (the item's "N images" is the studio
+// set size). Some items (EROUTIQUE) have no cover page at all, only an
+// external "View the set" link and a placeholder thumbnail; those are
+// listed as unavailable and are never downloaded.
+
+export interface ThenudeCoverItem {
+  /** Numeric cover id from the cover-page URL; null for unavailable items. */
+  cover_id: string | null;
+  /** Canonical cover-page URL on www.thenude.com; null when unavailable. */
+  cover_url: string | null;
+  title: string;
+  studio: string | null;
+  /** The date as stated ("4 July 2026") and as ISO when it parses. */
+  date_text: string | null;
+  date: string | null;
+  /** The studio set size as stated ("87 images"), NOT what TheNude hosts. */
+  set_count: number | null;
+  alias: string | null;
+  photographer: string | null;
+  /** List thumbnail URL (a /thumbs/ file), null when the item has none. */
+  thumb_url: string | null;
+  /** Full cover picture URL: the thumbnail URL without /thumbs/. */
+  cover_image_url: string | null;
+  downloadable: boolean;
+}
+
+export interface ThenudeCoverRef {
+  id: string;
+  studio: string;
+  url: string;
+}
+
+const COVER_PATH_RE = /^\/cover\/([a-z0-9][a-z0-9-]*)\/(\d+)\/([a-z0-9][a-z0-9-]*)\/?$/;
+
+/** Strict cover-page URL validation, same style as the profile URLs. */
+export function parseThenudeCoverUrl(raw: unknown): ThenudeCoverRef | null {
+  if (typeof raw !== 'string' || raw.length > 2048) return null;
+  let u: URL;
+  try {
+    u = new URL(raw.trim());
+  } catch {
+    return null;
+  }
+  if (u.protocol !== 'https:' || u.username || u.password) return null;
+  if (!THENUDE_HOSTS.has(u.hostname.toLowerCase())) return null;
+  const m = COVER_PATH_RE.exec(u.pathname);
+  if (!m) return null;
+  return { id: m[2], studio: m[1], url: `https://www.thenude.com/cover/${m[1]}/${m[2]}/${m[3]}` };
+}
+
+/** A /thumbs/ file URL -> the full-size file beside it. */
+export function fullSizeUrl(thumbUrl: string): string {
+  return thumbUrl.replace('/thumbs/', '/');
+}
+
+function dateOfText(text: string | null): { date_text: string | null; date: string | null } {
+  if (!text) return { date_text: null, date: null };
+  const m = /(\d{1,2})\s+(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{4})/i.exec(text);
+  if (!m) return { date_text: null, date: null };
+  const month = MONTHS[m[2].toLowerCase()];
+  const day = Number(m[1]);
+  if (!month || day < 1 || day > 31) return { date_text: m[0], date: null };
+  return { date_text: m[0], date: `${m[3]}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}` };
+}
+
+const stripTags = (html: string): string => decodeEntities(html.replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
+
+/**
+ * One page of the covers list -> its items. Downloadable items come from
+ * their /cover/<studio>/<id>/<slug> links (thumbnail, title link and the
+ * Gallery button all point there); placeholder items (hc_warning_thumb,
+ * no cover link) are returned with downloadable=false.
+ */
+export function parseThenudeCoversHtml(html: string, pageUrl: URL): { items: ThenudeCoverItem[]; total_pages: number } {
+  const items: ThenudeCoverItem[] = [];
+  if (typeof html !== 'string' || !html) return { items, total_pages: 1 };
+
+  let total = 1;
+  for (const m of html.matchAll(/page_nr=(\d+)/g)) total = Math.max(total, Number(m[1]));
+
+  // Group every cover anchor by cover id, keeping page order.
+  const groups = new Map<string, { ref: ThenudeCoverRef; firstIdx: number; titles: string[] }>();
+  const anchorRe = /<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  for (const m of html.matchAll(anchorRe)) {
+    let abs: URL;
+    try {
+      abs = new URL(m[1], pageUrl);
+    } catch {
+      continue;
+    }
+    const cm = COVER_PATH_RE.exec(abs.pathname);
+    if (!cm) continue;
+    const id = cm[2];
+    const text = stripTags(m[2]);
+    let g = groups.get(id);
+    if (!g) {
+      g = { ref: { id, studio: cm[1], url: `https://www.thenude.com/cover/${cm[1]}/${cm[2]}/${cm[3]}` }, firstIdx: m.index ?? 0, titles: [] };
+      groups.set(id, g);
+    }
+    if (text) g.titles.push(text);
+  }
+  const ordered = [...groups.values()].sort((a, b) => a.firstIdx - b.firstIdx);
+
+  ordered.forEach((g, i) => {
+    const end = i + 1 < ordered.length ? ordered[i + 1].firstIdx : Math.min(html.length, g.firstIdx + 6000);
+    const windowHtml = html.slice(g.firstIdx, end);
+    const text = stripTags(windowHtml);
+    const title = g.titles.filter((t) => t.length > 10).sort((a, b) => b.length - a.length)[0] || g.titles[0] || 'Cover';
+    const imgMatch = /<img[^>]+(?:src|data-src)=["']([^"']+)["']/i.exec(windowHtml);
+    let thumbUrl: string | null = null;
+    if (imgMatch) {
+      try {
+        thumbUrl = new URL(imgMatch[1], pageUrl).toString();
+      } catch {
+        thumbUrl = null;
+      }
+    }
+    const placeholder = !!thumbUrl && thumbUrl.includes('hc_warning_thumb');
+    const { date_text, date } = dateOfText(text);
+    const countMatch = /(\d[\d,]*)\s+images/i.exec(text);
+    const studioMatch = /\bfrom\s+(.+?)(?:\s+by\s+|\s*$)/i.exec(title);
+    const byMatch = /\bby\s+(.+?)\.?\s*$/i.exec(title);
+    const aliasMatch = /\bas\s+([A-Z][A-Za-z0-9 .'&-]{1,50}?)(?:\s+in\b|\s*$)/.exec(text);
+    items.push({
+      cover_id: g.ref.id,
+      cover_url: g.ref.url,
+      title: clean(title, 300) || 'Cover',
+      studio: clean(studioMatch ? studioMatch[1] : g.ref.studio.toUpperCase(), 120),
+      date_text,
+      date,
+      set_count: countMatch ? Number(countMatch[1].replace(/,/g, '')) : null,
+      alias: aliasMatch ? clean(aliasMatch[1], 120) : null,
+      photographer: byMatch ? clean(byMatch[1], 120) : null,
+      thumb_url: placeholder ? null : thumbUrl,
+      cover_image_url: !placeholder && thumbUrl ? fullSizeUrl(thumbUrl) : null,
+      downloadable: !placeholder,
+    });
+  });
+
+  // Placeholder items: a warning thumbnail with no cover link anywhere.
+  for (const m of html.matchAll(/hc_warning_thumb\.png/g)) {
+    const idx = m.index ?? 0;
+    const before = html.slice(Math.max(0, idx - 1500), idx);
+    const anchors = [...before.matchAll(/<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)];
+    const last = anchors[anchors.length - 1];
+    let titleText = last ? stripTags(last[2]) : '';
+    if (titleText.length <= 10) {
+      const ahead = [...html.slice(idx, idx + 1200).matchAll(/<a[^>]+href=["'][^"']+["'][^>]*>([\s\S]*?)<\/a>/gi)];
+      const withText = ahead.map((a) => stripTags(a[1])).find((t) => t.length > 10);
+      if (withText) titleText = withText;
+    }
+    const after = stripTags(html.slice(idx, idx + 800));
+    const studioMatch = /\b(EROUTIQUE|[A-Z][A-Z0-9-]{2,30})\b/.exec(after);
+    items.push({
+      cover_id: null,
+      cover_url: null,
+      title: clean(titleText.length > 10 ? titleText : 'Cover (external set)', 300) || 'Cover (external set)',
+      studio: studioMatch ? studioMatch[1] : null,
+      date_text: dateOfText(after).date_text,
+      date: dateOfText(after).date,
+      set_count: null,
+      alias: null,
+      photographer: null,
+      thumb_url: null,
+      cover_image_url: null,
+      downloadable: false,
+    });
+  }
+
+  return { items, total_pages: total };
+}
+
+export interface ThenudeCoverAlbum {
+  cover_id: string;
+  cover_url: string;
+  /** Full cover picture URL; the first file of the album. */
+  cover_image_url: string;
+  /** Full-size gallery pictures, in their numbered order (at most 15). */
+  gallery_image_urls: string[];
+}
+
+/** One cover page -> the cover picture and its numbered gallery pictures. */
+export function parseThenudeCoverPageHtml(html: string, coverUrl: string): ThenudeCoverAlbum | null {
+  const ref = parseThenudeCoverUrl(coverUrl);
+  if (!ref || typeof html !== 'string' || !html) return null;
+  let page: URL;
+  try {
+    page = new URL(coverUrl);
+  } catch {
+    return null;
+  }
+  const abs = (raw: string): string | null => {
+    try {
+      const u = new URL(raw, page);
+      if (u.username || u.password) return null;
+      return u.toString();
+    } catch {
+      return null;
+    }
+  };
+
+  let coverImage: string | null = null;
+  const og = /<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i.exec(html) || /<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i.exec(html);
+  if (og) {
+    const u = abs(og[1]);
+    if (u && /\/admin\/covers\//.test(u) && !u.includes('/thumbs/')) coverImage = u;
+  }
+  if (!coverImage) {
+    for (const m of html.matchAll(/<img[^>]+(?:src|data-src)=["']([^"']+)["']/gi)) {
+      const u = abs(m[1]);
+      if (u && /\/admin\/covers\//.test(u) && !u.includes('/thumbs/') && !u.includes('hc_warning_thumb')) {
+        coverImage = u;
+        break;
+      }
+    }
+  }
+  if (!coverImage) {
+    for (const m of html.matchAll(/<img[^>]+(?:src|data-src)=["']([^"']+)["']/gi)) {
+      const u = abs(m[1]);
+      if (u && /\/admin\/covers\//.test(u) && u.includes('/thumbs/')) {
+        coverImage = fullSizeUrl(u);
+        break;
+      }
+    }
+  }
+  if (!coverImage) return null;
+
+  const byNum = new Map<number, string>();
+  for (const m of html.matchAll(/(https?:\/\/[^\s"'<>]*?\/admin\/galleries\/(\d+)\/thumbs\/(\d+)\.jpg(?:\?[^\s"'<>]*)?)/gi)) {
+    if (m[2] !== ref.id) continue;
+    const n = Number(m[3]);
+    if (!byNum.has(n)) byNum.set(n, fullSizeUrl(m[1]));
+  }
+  if (!byNum.size) {
+    for (const m of html.matchAll(/(?:src|href)=["']([^"']*\/admin\/galleries\/(\d+)\/thumbs\/(\d+)\.jpg[^"']*)/gi)) {
+      if (m[2] !== ref.id) continue;
+      const n = Number(m[3]);
+      const u = abs(m[1]);
+      if (u && !byNum.has(n)) byNum.set(n, fullSizeUrl(u));
+    }
+  }
+  const gallery = [...byNum.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([, u]) => u)
+    .slice(0, 15);
+
+  return { cover_id: ref.id, cover_url: ref.url, cover_image_url: coverImage, gallery_image_urls: gallery };
+}
+
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+
+export interface ThenudeCoversProvider {
+  getCovers(sourceUrl: string, page: number): Promise<{ items: ThenudeCoverItem[]; page: number; total_pages: number }>;
+  getCoverAlbum(coverUrl: string): Promise<ThenudeCoverAlbum>;
+  getImage(rawUrl: string): Promise<Buffer>;
+}
+
+export function createThenudeCoversProvider({
+  fetchImpl = fetch,
+  baseUrl = config.thenudeBase,
+  timeoutMs = TIMEOUT_MS,
+}: { fetchImpl?: typeof fetch; baseUrl?: string; timeoutMs?: number } = {}): ThenudeCoversProvider {
+  const base = new URL(baseUrl);
+
+  async function fetchHtml(start: URL): Promise<string> {
+    let url = start;
+    let res: Response | undefined;
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+      try {
+        res = await fetchImpl(url.toString(), {
+          redirect: 'manual',
+          signal: AbortSignal.timeout(timeoutMs),
+          headers: { 'User-Agent': 'Elitogram performer metadata', Accept: 'text/html' },
+        });
+      } catch (e: any) {
+        const timedOut = e && (e.name === 'TimeoutError' || e.name === 'AbortError');
+        throw new ThenudeError('network', timedOut ? 'TheNude did not answer in time' : 'TheNude could not be reached');
+      }
+      if (res.status === 429) throw new ThenudeError('rate-limited', 'TheNude rate limit reached; wait a while before trying again');
+      if (res.status === 401 || res.status === 403) throw new ThenudeError('blocked', 'TheNude refused the request');
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get('location');
+        if (!loc || hop === MAX_REDIRECTS) throw new ThenudeError('http', `TheNude answered HTTP ${res.status}`);
+        const next = new URL(loc, url);
+        if (next.host !== url.host || next.username || next.password) {
+          throw new ThenudeError('bad-response', 'TheNude redirected off its own site; refusing to follow');
+        }
+        url = next;
+        continue;
+      }
+      break;
+    }
+    if (!res) throw new ThenudeError('network', 'TheNude could not be reached');
+    if (!res.ok) throw new ThenudeError('http', `TheNude answered HTTP ${res.status}`);
+    const declared = Number(res.headers.get('content-length') || 0);
+    if (declared > MAX_PAGE_BYTES) throw new ThenudeError('bad-response', 'The TheNude page is unexpectedly large');
+    const html = await res.text();
+    if (html.length > MAX_PAGE_BYTES) throw new ThenudeError('bad-response', 'The TheNude page is unexpectedly large');
+    return html;
+  }
+
+  /** Images may only come from TheNude's own hosts (or a loopback stub). */
+  function imageUrl(raw: string): URL | null {
+    let u: URL;
+    try {
+      u = new URL(raw);
+    } catch {
+      return null;
+    }
+    if (u.username || u.password) return null;
+    const host = u.hostname.toLowerCase();
+    if (u.protocol === 'https:' && (host === 'static.thenude.com' || THENUDE_HOSTS.has(host) || host === base.hostname.toLowerCase())) return u;
+    if ((u.protocol === 'http:' || u.protocol === 'https:') && ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(host)) return u;
+    return null;
+  }
+
+  return {
+    async getCovers(sourceUrl: string, page: number): Promise<{ items: ThenudeCoverItem[]; page: number; total_pages: number }> {
+      const ref = parseThenudeUrl(sourceUrl);
+      if (!ref) throw new ThenudeError('bad-url', 'The stored link is not a TheNude profile URL');
+      const p = Math.max(1, Math.floor(page) || 1);
+      const listUrl = new URL(ref.url);
+      if (p > 1) {
+        listUrl.search = `?page_nr=${p}&filter_per_page=24&filter_affiliate_code_id=&filter_sort=newest`;
+      }
+      const html = await fetchHtml(new URL(`${listUrl.pathname}${listUrl.search}`, base));
+      const parsed = parseThenudeCoversHtml(html, new URL(ref.url));
+      return { items: parsed.items, page: p, total_pages: parsed.total_pages };
+    },
+    async getCoverAlbum(coverUrl: string): Promise<ThenudeCoverAlbum> {
+      const ref = parseThenudeCoverUrl(coverUrl);
+      if (!ref) throw new ThenudeError('bad-url', 'That is not a TheNude cover URL');
+      const page = new URL(ref.url);
+      const html = await fetchHtml(new URL(page.pathname, base));
+      const album = parseThenudeCoverPageHtml(html, ref.url);
+      if (!album) throw new ThenudeError('bad-response', 'No cover picture could be read from that cover page');
+      return album;
+    },
+    async getImage(rawUrl: string): Promise<Buffer> {
+      const u = imageUrl(rawUrl);
+      if (!u) throw new ThenudeError('bad-url', 'That image is not on a TheNude host');
+      let res: Response;
+      try {
+        res = await fetchImpl(u.toString(), { signal: AbortSignal.timeout(timeoutMs), headers: { 'User-Agent': 'Elitogram performer metadata' } });
+      } catch {
+        throw new ThenudeError('network', 'A cover image could not be downloaded');
+      }
+      if (res.status === 429) throw new ThenudeError('rate-limited', 'TheNude rate limit reached; wait a while before trying again');
+      if (!res.ok) throw new ThenudeError('http', `A cover image answered HTTP ${res.status}`);
+      if (!/^image\//.test(res.headers.get('content-type') ?? '')) throw new ThenudeError('bad-response', 'A cover file is not an image');
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (!buf.length || buf.length > MAX_IMAGE_BYTES) throw new ThenudeError('bad-response', 'A cover image is empty or too large');
+      return buf;
+    },
+  };
+}
+
+export const thenudeCovers = createThenudeCoversProvider();
