@@ -57,9 +57,18 @@ export function parseThenudeUrl(raw: unknown): ThenudeRef | null {
   }
   if (u.protocol !== 'https:' || u.username || u.password) return null;
   if (!THENUDE_HOSTS.has(u.hostname.toLowerCase())) return null;
-  const m = /^\/([A-Za-z0-9][A-Za-z0-9.'-]*)_(\d+)\.htm$/.exec(u.pathname);
+  // TheNude's canonical profile URLs carry the performer's full name with
+  // literal spaces ("Veronica da Souza_50.htm"), which arrive %20-encoded in
+  // the pathname; single-word names (Eufrat_3278.htm) are the simple case.
+  let path = u.pathname;
+  try {
+    path = decodeURIComponent(u.pathname);
+  } catch {
+    return null;
+  }
+  const m = /^\/([A-Za-z0-9][A-Za-z0-9.' -]*)_(\d+)\.htm$/.exec(path);
   if (!m) return null;
-  return { id: m[2], url: `https://www.thenude.com/${m[1]}_${m[2]}.htm` };
+  return { id: m[2], url: `https://www.thenude.com/${encodeURIComponent(m[1])}_${m[2]}.htm` };
 }
 
 // --- HTML helpers -------------------------------------------------------------
@@ -572,7 +581,12 @@ function dateOfText(text: string | null): { date_text: string | null; date: stri
   return { date_text: m[0], date: `${m[3]}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}` };
 }
 
-const stripTags = (html: string): string => decodeEntities(html.replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
+// TheNude's raw covers HTML leaves some <img> tags unterminated (no closing
+// '>' before the surrounding </a>), so after removing complete tags an
+// unterminated trailing tag has to be dropped too, or the raw tag text
+// survives as if it were page text.
+const stripTags = (html: string): string =>
+  decodeEntities(html.replace(/<[^>]*>/g, ' ').replace(/<[a-zA-Z!/][^>]*$/, ' ')).replace(/\s+/g, ' ').trim();
 
 /**
  * One page of the covers list -> its items. Downloadable items come from
@@ -587,25 +601,41 @@ export function parseThenudeCoversHtml(html: string, pageUrl: URL): { items: The
   let total = 1;
   for (const m of html.matchAll(/page_nr=(\d+)/g)) total = Math.max(total, Number(m[1]));
 
-  // Group every cover anchor by cover id, keeping page order.
+  // Group every cover anchor by cover id, keeping page order. On the live
+  // pages the thumbnail anchor's only content is an (unterminated) <img>; the
+  // real title sits in the anchor's title attribute and in the img's alt
+  // attribute ("Eufrat & Hene in Giocare gallery from ERROTICA-ARCHIVES by
+  // Erro"), so all three are title candidates, ahead of the anchor text.
   const groups = new Map<string, { ref: ThenudeCoverRef; firstIdx: number; titles: string[] }>();
-  const anchorRe = /<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  const anchorRe = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
   for (const m of html.matchAll(anchorRe)) {
+    const href = /href=["']([^"']+)["']/i.exec(m[1]);
+    if (!href) continue;
     let abs: URL;
     try {
-      abs = new URL(m[1], pageUrl);
+      abs = new URL(href[1], pageUrl);
     } catch {
       continue;
     }
     const cm = COVER_PATH_RE.exec(abs.pathname);
     if (!cm) continue;
     const id = cm[2];
-    const text = stripTags(m[2]);
     let g = groups.get(id);
     if (!g) {
       g = { ref: { id, studio: cm[1], url: `https://www.thenude.com/cover/${cm[1]}/${cm[2]}/${cm[3]}` }, firstIdx: m.index ?? 0, titles: [] };
       groups.set(id, g);
     }
+    const titleAttr = /title=["']([^"']*)["']/i.exec(m[1]);
+    if (titleAttr) {
+      const t = stripTags(titleAttr[1]);
+      if (t) g.titles.push(t);
+    }
+    const altAttr = /alt=["']([^"']*)["']/i.exec(m[2]);
+    if (altAttr) {
+      const t = stripTags(altAttr[1]);
+      if (t) g.titles.push(t);
+    }
+    const text = stripTags(m[2]);
     if (text) g.titles.push(text);
   }
   const ordered = [...groups.values()].sort((a, b) => a.firstIdx - b.firstIdx);

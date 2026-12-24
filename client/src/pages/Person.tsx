@@ -623,7 +623,7 @@ function ThenudeCovers({ c }: { c: Creator }) {
     if (!item.cover_id || !item.cover_url) return;
     setBusyId(item.cover_id);
     try {
-      const r = await post<{ already: boolean; repaired?: boolean; post_id: number; fetched: number; total: number }>(`/api/creators/${c.id}/performer/thenude/covers/download`, {
+      const r = await post<{ already: boolean; repaired?: boolean; caption_fixed?: boolean; post_id: number; fetched: number; total: number }>(`/api/creators/${c.id}/performer/thenude/covers/download`, {
         coverUrl: item.cover_url,
         title: item.title,
         studio: item.studio ?? '',
@@ -631,7 +631,7 @@ function ThenudeCovers({ c }: { c: Creator }) {
         date: item.date ?? '',
       });
       setCovers((list) => (list ? list.map((x) => (x.cover_id === item.cover_id ? { ...x, downloaded: true, post_id: r.post_id } : x)) : list));
-      toast({ text: r.already ? 'That cover is already downloaded' : r.repaired ? `Completed the existing post: ${r.fetched} of ${r.total} pictures` : `Downloaded ${r.fetched} of ${r.total} pictures as one post` });
+      toast({ text: r.already ? (r.caption_fixed ? 'Fixed the caption of the existing post' : 'That cover is already downloaded') : r.repaired ? `Completed the existing post: ${r.fetched} of ${r.total} pictures` : `Downloaded ${r.fetched} of ${r.total} pictures as one post` });
     } catch (err) {
       toast({ text: errorText(err), error: true });
     } finally {

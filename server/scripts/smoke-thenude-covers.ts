@@ -52,6 +52,7 @@ function imageFor(key: string): Promise<Buffer> {
 const COVER_A_PATH = '/cover/atkarchives/1361121/eufrat-mai-in--by-bmbwanton-photography';
 const COVER_B_PATH = '/cover/femjoy/2222/eufrat-in--by-marco-p';
 const COVER_C_PATH = '/cover/metart/3333/eufrat-in--by-nobody';
+const COVER_E_PATH = '/cover/errotica-archives/274213/eufrat-and-hene-in-giocare';
 
 // The Eufrat profile page: the labelled profile fields (attach) plus the
 // covers list, page 1: two downloadable covers + one EROUTIQUE item.
@@ -83,6 +84,22 @@ const profileHtml = () => `<html><head><title>Eufrat nude aka Eufrat A at theNud
 <a href="${COVER_B_PATH}">Gallery</a>
 <div>FEMJOY</div>
 </div>
+<figure class="figure gall-img gall-img-minimal">
+<div class="gall-image-wrapper ">
+<a title="Eufrat &amp; Hene in Giocare gallery from ERROTICA-ARCHIVES by Erro" href="${COVER_E_PATH}"  >
+<img
+class="thumbnail img-responsive "
+
+src="${base()}/admin/covers/errotica-archives/14-11/thumbs/11-29.Eufrat-and-Hene-in-Giocare.jpg "
+srcset="${base()}/admin/covers/errotica-archives/14-11/thumbs/11-29.Eufrat-and-Hene-in-Giocare.jpg 130w"
+alt="Eufrat &amp; Hene in Giocare gallery from ERROTICA-ARCHIVES by Erro"
+</a>
+</div>
+<figcaption class="figure-caption">
+<div>Giocare - <a itemprop="url" href="https://www.thenude.com/covers/errotica-archives/">ERROTICA-ARCHIVES</a></div>
+<div class="view-count">11.7k views, 61 images</div>
+</figcaption>
+</figure>
 <div class="cover">
 <a href="https://eroutique.example/set/99"><img src="${base()}/admin/covers/hc_warning_thumb.png"></a>
 <a href="https://eroutique.example/set/99">Eufrat in gallery from EROUTIQUE</a>
@@ -130,6 +147,14 @@ const coverPageAHtml = () => `<html><head><title>Eufrat Mai for ATKARCHIVES at t
 ${galleryLinks('1361121', 15)}
 </body></html>`;
 
+const coverPageEHtml = () => `<html><head><title>Eufrat &amp; Hene for ERROTICA-ARCHIVES at theNude.com</title>
+<meta property="og:image" content="${base()}/admin/covers/errotica-archives/14-11/11-29.Eufrat-and-Hene-in-Giocare.jpg"></head>
+<body>
+<img src="${base()}/admin/covers/errotica-archives/14-11/11-29.Eufrat-and-Hene-in-Giocare.jpg">
+<div>61 images</div>
+${galleryLinks('274213', 15)}
+</body></html>`;
+
 const coverPageBHtml = () => `<html><head><title>Eufrat for FEMJOY at theNude.com</title>
 <meta property="og:image" content="${base()}/admin/covers/femjoy/25-05/cover-b.jpg"></head>
 <body>
@@ -158,6 +183,10 @@ const stub = http.createServer(async (req, res) => {
     res.writeHead(200, { 'content-type': 'text/html' });
     return res.end(coverPageAHtml());
   }
+  if (p === COVER_E_PATH) {
+    res.writeHead(200, { 'content-type': 'text/html' });
+    return res.end(coverPageEHtml());
+  }
   if (p === COVER_B_PATH) {
     res.writeHead(200, { 'content-type': 'text/html' });
     return res.end(coverPageBHtml());
@@ -170,7 +199,7 @@ const stub = http.createServer(async (req, res) => {
     res.writeHead(404);
     return res.end('gone');
   }
-  const gallery = /^\/admin\/galleries\/(1361121|2222|3333)\/(\d+)\.jpg$/.exec(p);
+  const gallery = /^\/admin\/galleries\/(1361121|2222|3333|274213)\/(\d+)\.jpg$/.exec(p);
   if (gallery) {
     const n = Number(gallery[2]);
     if (gallery[1] === '2222' && n > 13) {
@@ -212,7 +241,7 @@ expect('a profile URL is not a cover URL', parseThenudeCoverUrl('https://www.the
 expect('the full-size URL drops /thumbs/', fullSizeUrl('https://static.thenude.com/admin/covers/x/thumbs/a.jpg') === 'https://static.thenude.com/admin/covers/x/a.jpg');
 
 const list = parseThenudeCoversHtml(profileHtml(), new URL('https://www.thenude.com/Eufrat_3278.htm'));
-expect('the covers fixture parses 3 items', list.items.length === 3);
+expect('the covers fixture parses 4 items', list.items.length === 4);
 expect('the pagination reports 2 pages', list.total_pages === 2);
 const itemA = list.items.find((i) => i.cover_id === '1361121');
 expect('cover A title/studio are parsed', !!itemA && itemA.title.includes('ATKARCHIVES') && itemA.studio === 'ATKARCHIVES');
@@ -221,6 +250,10 @@ expect('cover A set count is the studio set size', itemA?.set_count === 87);
 expect('cover A alias and photographer are parsed', itemA?.alias === 'Eufrat Mai' && itemA?.photographer === 'BMB/Wanton Photography');
 expect('cover A full picture URL drops /thumbs/', !!itemA && !!itemA.cover_image_url && !itemA.cover_image_url.includes('/thumbs/') && itemA.cover_image_url.endsWith('07-04-4.Eufrat-Mai.jpg'));
 expect('cover A is downloadable', itemA?.downloadable === true);
+const itemLive = list.items.find((i) => i.cover_id === '274213');
+expect('the live-shaped item takes its title from the anchor title attribute', itemLive?.title === 'Eufrat & Hene in Giocare gallery from ERROTICA-ARCHIVES by Erro');
+expect('the live-shaped title is not raw img markup', !!itemLive && !itemLive.title.includes('<img'));
+expect('the live-shaped item parses studio and photographer', itemLive?.studio === 'ERROTICA-ARCHIVES' && itemLive?.photographer === 'Erro');
 const itemE = list.items.find((i) => i.cover_id === null);
 expect('the EROUTIQUE item is listed but not downloadable', !!itemE && itemE.downloadable === false && itemE.cover_url === null);
 
@@ -296,7 +329,7 @@ expect('covers for an unlinked profile are refused 404', noLink.status === 404);
 const plain = await call('GET', `/api/creators/${plainC}/performer/thenude/covers`, { adult: 1 });
 expect('covers for a non-adult profile are refused 400', plain.status === 400);
 const page1 = await call('GET', `/api/creators/${eufratC}/performer/thenude/covers?page=1`, { adult: 1 });
-expect('the covers list answers 200 with 3 items and 2 pages', page1.status === 200 && page1.j?.covers?.length === 3 && page1.j?.total_pages === 2);
+expect('the covers list answers 200 with 4 items and 2 pages', page1.status === 200 && page1.j?.covers?.length === 4 && page1.j?.total_pages === 2);
 const listA = page1.j?.covers?.find((i: any) => i.cover_id === '1361121');
 expect('cover A starts not downloaded', !!listA && listA.downloaded === false && listA.post_id === null);
 const listE = page1.j?.covers?.find((i: any) => i.cover_id === null);
@@ -344,6 +377,23 @@ expect('the list now marks cover A downloaded with its post', !!listA2 && listA2
   const dlR2 = await call('POST', `/api/creators/${eufratC}/performer/thenude/covers/download`, { adult: 1, body: dlBody(listA) });
   expect('a completed post answers already downloaded again', dlR2.status === 200 && dlR2.j?.already === true);
   expect('the repair created no second post', (db.prepare('SELECT COUNT(*) AS n FROM posts WHERE source_key = ?').get('thenude-cover:1361121') as any).n === 1);
+}
+
+// --- The live-shaped cover: caption is the real title, and a corrupted ------
+// --- caption on an existing post is repaired by downloading again -----------
+const listLive = list.items.find((i) => i.cover_id === '274213');
+const dlLive = await call('POST', `/api/creators/${eufratC}/performer/thenude/covers/download`, { adult: 1, body: dlBody(listLive) });
+expect('downloading the live-shaped cover answers 200', dlLive.status === 200 && dlLive.j?.already === false);
+const postE = postByKey('thenude-cover:274213');
+expect('the live-shaped post caption is the real title, not markup', !!postE && postE.caption.startsWith('Eufrat & Hene in Giocare gallery from ERROTICA-ARCHIVES by Erro'));
+{
+  db.prepare('UPDATE posts SET caption = ? WHERE id = ?').run('<img class="thumbnail img-responsive " src="https://static.thenude.com/admin/covers/x.jpg "', postE.id);
+  const dlFix = await call('POST', `/api/creators/${eufratC}/performer/thenude/covers/download`, { adult: 1, body: dlBody(listLive) });
+  expect('downloading again repairs a markup caption', dlFix.status === 200 && dlFix.j?.caption_fixed === true);
+  const fixed = postByKey('thenude-cover:274213');
+  expect('the repaired caption is the real title again', !!fixed && fixed.caption.startsWith('Eufrat & Hene in Giocare'));
+  const dlFix2 = await call('POST', `/api/creators/${eufratC}/performer/thenude/covers/download`, { adult: 1, body: dlBody(listLive) });
+  expect('a correct caption is left alone', dlFix2.status === 200 && dlFix2.j?.caption_fixed === false);
 }
 
 // --- Download album B: partial gallery failure -----------------------------------------
