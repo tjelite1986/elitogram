@@ -22,6 +22,7 @@ const paths: Record<string, string> = {
   muted: 'M11 5 6 9H2v6h4l5 4zM23 9l-6 6M17 9l6 6',
   sound: 'M11 5 6 9H2v6h4l5 4zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14',
   multi: 'M8 3h13v13M3 8h13v13H3z',
+  unstack: 'M3 3h9v9H3zM12 12h9v9h-9z',
   play: 'M6 4l14 8-14 8z',
   grid: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   reels: 'M4 4h16v16H4zM10 9v6l5-3z',

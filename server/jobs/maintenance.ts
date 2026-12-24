@@ -7,7 +7,7 @@ import { config } from '../config.js';
 import { db, now } from '../db/index.js';
 import { APP_DIRS, mediaAbs, mediaIdentity, mediaRel, uniqueTarget } from '../media/files.js';
 import { dHash } from '../media/probe.js';
-import { BACKFILL_CURSOR_KEY, indexPost, metadataBackfillApply, type BackfillPassReport } from '../library.js';
+import { BACKFILL_CURSOR_KEY, indexPost, metadataBackfillApply, unstackPost, type BackfillPassReport } from '../library.js';
 import { cookieFor } from '../sync/cookies.js';
 import { runProc } from '../sync/runner.js';
 import { downloaderVersions } from '../sync/sources.js';
@@ -341,4 +341,45 @@ export async function runMetadataBackfill(ctx: JobContext): Promise<string> {
     return `pass ${pass}: ${stats.scanned} posts read; ${stats.newCreators} creators made, ${stats.newRelations} mention links added, ${stats.removedRelations} removed; ${stats.postsWithStaleTags} posts retagged (${stats.newHashtags} new hashtags); skipped: ${skipped}`;
   };
   return run.passes.map(line).join(' | ') || 'nothing to do';
+}
+
+// --- Unstack sweep --------------------------------------------------------------
+
+const UNSTACK_SWEEP_LIMIT = 25;
+const UNSTACK_SWEEP_MIN_MEDIA = 10;
+
+/**
+ * Splits the old folder-import stacks a few at a time: posts that arrived
+ * without a source key (the folder importer used to group a whole folder of
+ * image_N files into one post) and still hold more than 10 items are
+ * unstacked into one post per item, oldest first. Keyed posts are real
+ * carousels and are never touched here — unstacking one of those is a manual
+ * choice in the post menu. At most 25 posts per run so the Pi stays
+ * responsive; the next run continues with what is left.
+ */
+export async function runUnstackSweep(ctx: JobContext): Promise<string> {
+  const ids = db
+    .prepare(
+      `SELECT p.id FROM posts p WHERE p.source_key IS NULL AND p.deleted = 0
+       AND (SELECT COUNT(*) FROM media m WHERE m.post_id = p.id) > ?
+       ORDER BY p.created_at ASC, p.id ASC LIMIT ?`,
+    )
+    .pluck()
+    .all(UNSTACK_SWEEP_MIN_MEDIA, UNSTACK_SWEEP_LIMIT) as number[];
+  let posts = 0;
+  let created = 0;
+  for (const id of ids) {
+    if (ctx.stopped()) break;
+    try {
+      const r = await unstackPost(id);
+      posts++;
+      created += r.createdIds.length;
+    } catch (err) {
+      // A post that changed since the selection (deleted, or already down to
+      // one item) is skipped, never retried in a loop within this run.
+      ctx.log(`Post ${id} not unstacked: ${(err as Error).message}`);
+    }
+  }
+  if (posts) ctx.log(`Unstacked ${posts} posts into ${created} new posts`);
+  return `unstacked ${posts} posts into ${created} new posts`;
 }

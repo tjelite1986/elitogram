@@ -586,6 +586,84 @@ export async function returnMediaHome(mediaIds: number[]): Promise<void> {
   }
 }
 
+// --- Unstacking ---------------------------------------------------------------
+
+/** An unstack that cannot happen, with the HTTP status the route answers. */
+export class UnstackRefused extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export interface UnstackResult {
+  postId: number;
+  createdIds: number[];
+}
+
+/**
+ * Splits a multi-item post into one post per item: the original keeps the
+ * item at position 0, and every other item (in position order) moves to a
+ * newly created post of the same author holding just that item at position 0.
+ * No file moves — the posts share the author's folder, only rows change
+ * owner. Caption, source URL, 18+ flag, audience and delivery metadata are
+ * copied exactly: a split never loosens or tightens a classification. The
+ * new posts carry no source key (the original keeps it), so a keyed carousel
+ * split by hand is not topped up again by a redelivery; the importer treats
+ * the moved bytes as already in the library either way. Hashtags are re-read
+ * from the copied caption and mentions are linked the way a newly created
+ * post with that caption would link them.
+ */
+export async function unstackPost(postId: number): Promise<UnstackResult> {
+  let createdIds: number[] = [];
+  await withMoveLock(async () => {
+    // Read inside the lock: the post may have changed while this waited.
+    const p = db
+      .prepare(
+        'SELECT id, creator_id, user_id, uploader_id, caption, created_at, source_url, adult, audience, meta, deleted FROM posts WHERE id = ?',
+      )
+      .get(postId) as
+      | {
+          id: number;
+          creator_id: number | null;
+          user_id: number | null;
+          uploader_id: number | null;
+          caption: string;
+          created_at: number;
+          source_url: string | null;
+          adult: number;
+          audience: string;
+          meta: string | null;
+          deleted: number;
+        }
+      | undefined;
+    if (!p || p.deleted) throw new UnstackRefused(404, 'Post not found');
+    const media = db.prepare('SELECT id FROM media WHERE post_id = ? ORDER BY position, id').all(postId) as { id: number }[];
+    if (media.length <= 1) throw new UnstackRefused(400, 'A post with a single item cannot be unstacked');
+    createdIds = db.transaction(() => {
+      const ids: number[] = [];
+      const t = now();
+      const ins = db.prepare(
+        `INSERT INTO posts (creator_id, user_id, uploader_id, caption, created_at, imported_at, source_url, source_key, adult, audience, meta)
+         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
+      );
+      const move = db.prepare('UPDATE media SET post_id = ?, position = 0 WHERE id = ? AND post_id = ?');
+      for (const m of media.slice(1)) {
+        const id = Number(ins.run(p.creator_id, p.user_id, p.uploader_id, p.caption, p.created_at, t, p.source_url, p.adult, p.audience, p.meta).lastInsertRowid);
+        move.run(id, m.id, postId);
+        setPostHashtags(id, p.caption);
+        linkMentionsSafely(id);
+        ids.push(id);
+      }
+      return ids;
+    })();
+  });
+  indexPost(postId);
+  for (const id of createdIds) indexPost(id);
+  return { postId, createdIds };
+}
+
 /**
  * The binding of a creator for Grabbit's gateway: `<id>.<ident_seq>`. The
  * sequence rises with every change to what the creator is judged on (handle,
