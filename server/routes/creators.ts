@@ -9,12 +9,13 @@ import { APP_DIRS, isReservedName, mediaAbs, mediaRel, placeFile, sniffBuffer, s
 import { addMediaToPost, createCreator, createPost, creatorIdentityRev, findCreatorByName, indexPost, MediaRejected, moveMediaToAuthor, reindexCreator, returnMediaHome, withMoveLock } from '../library.js';
 import { notify } from '../notify.js';
 import fsp from 'node:fs/promises';
+import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { tpdb, tpdbPerformerUrl, TpdbError, type PerformerMeta } from '../tpdb.js';
 import { thenude, thenudeCovers, parseThenudeUrl, parseThenudeCoverUrl, parseThenudeFavouritesUrl, ThenudeError, type ThenudeMeta, type ThenudeFavouriteRow } from '../thenude.js';
 import { tpdbStatus } from './tpdb.js';
 import { squareAvatar } from '../jobs/maintenance.js';
-import { cachePerformerImages, removePerformerImageFiles } from '../media/performerImages.js';
+import { cachePerformerImages, removePerformerImageFiles, performerImageFile } from '../media/performerImages.js';
 import { startWorkImageCaching, removeWorkImageFiles } from '../media/workImages.js';
 import { getWebPerformer, isWebSource, parseWebUrl, WEB_SOURCES, WebSourceError, type WebMeta } from '../websources.js';
 
@@ -1683,6 +1684,61 @@ creators.get(
       .all(...(like ? [c.id, type, like, perPage, (page - 1) * perPage] : [c.id, type, perPage, (page - 1) * perPage])) as WorkRow[];
     const fetchedAt = (db.prepare("SELECT MAX(fetched_at) AS f FROM creator_performer_works WHERE creator_id = ? AND source = 'tpdb'").get(c.id) as any).f as number | null;
     res.json({ works: rows.map(workJson), total, scenes: countOf('scene'), movies: countOf('movie'), page, per_page: perPage, fetched_at: fetchedAt });
+  }),
+);
+
+creators.post(
+  '/creators/:id/performer/avatar',
+  refuseScoped,
+  requirePerm('profiles'),
+  ah(async (req, res) => {
+    const c = loadCreatorById(req, intParam(req.params.id));
+    const source = str(req.body?.source, 20).trim();
+    if (source !== 'tpdb' && source !== 'thenude' && !isWebSource(source)) throw new HttpError(400, 'Unknown performer source');
+    const image = str(req.body?.image, 2100).trim();
+    const row = db.prepare('SELECT images, image_url FROM creator_performer_meta WHERE creator_id = ? AND source = ?').get(c.id, source) as
+      | { images: string; image_url: string | null }
+      | undefined;
+    if (!row) throw new HttpError(404, 'No performer from that source is linked to this profile');
+    // The picture must be one the source actually reported for this
+    // profile: a locally cached gallery path, or the source's own
+    // profile picture URL. Anything else is refused -- this endpoint
+    // never fetches an arbitrary URL into the avatar slot.
+    const localFile = performerImageFile(image);
+    let srcAbs: string | null = null;
+    let tmp: string | null = null;
+    if (localFile && parseStringArray(row.images).includes(image)) {
+      srcAbs = mediaAbs(path.join(APP_DIRS.performers, localFile));
+    } else if (row.image_url && image === row.image_url) {
+      tmp = mediaAbs(`${APP_DIRS.tmp}/performer-avatar-${c.id}-${Date.now()}`);
+      try {
+        const r = await fetch(image, { signal: AbortSignal.timeout(30_000), headers: { 'User-Agent': 'Elitogram performer metadata' } });
+        const buf = Buffer.from(await r.arrayBuffer());
+        if (!r.ok || !/^image\//.test(r.headers.get('content-type') ?? '') || !buf.length || buf.length > 10 * 1024 * 1024) {
+          throw new HttpError(502, 'That picture could not be downloaded');
+        }
+        const sniffed = sniffBuffer(buf);
+        if (!sniffed || sniffed.kind !== 'image') throw new HttpError(502, 'That URL did not answer with a picture');
+        await fsp.mkdir(mediaAbs(APP_DIRS.tmp), { recursive: true });
+        await fsp.writeFile(tmp, buf);
+        srcAbs = tmp;
+      } catch (e) {
+        if (e instanceof HttpError) throw e;
+        throw new HttpError(502, 'That picture could not be downloaded');
+      }
+    }
+    if (!srcAbs) throw new HttpError(400, 'That picture is not part of the linked performer gallery');
+    try {
+      const rel = await squareAvatar(srcAbs, `c${c.id}`);
+      // A manual pick replaces the current picture on purpose -- unlike
+      // the attach-time fill, which only ever fills an empty slot.
+      db.prepare("UPDATE creators SET avatar_path = ?, avatar_source = 'profile' WHERE id = ?").run(rel, c.id);
+    } finally {
+      if (tmp) await fsp.rm(tmp, { force: true }).catch(() => undefined);
+    }
+    reindexCreator(c.id);
+    const fresh = db.prepare('SELECT * FROM creators WHERE id = ?').get(c.id) as any;
+    res.json({ ok: true, creator: creatorJson(req, fresh) });
   }),
 );
 

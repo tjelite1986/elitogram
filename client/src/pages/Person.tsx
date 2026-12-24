@@ -121,6 +121,7 @@ export function Person() {
   const load = useCallback(async () => {
     try {
       setC(await get<Creator>(`/api/creators/${encodeURIComponent(handle)}`));
+      setBust(Date.now());
       setError('');
     } catch (err) {
       // A mention can name a user rather than a creator.
@@ -522,10 +523,26 @@ function Stars({ rating }: { rating: number }) {
   );
 }
 
-/** The cached gallery as a snap-scroll strip with a position counter. */
-function PerformerGallery({ images, name }: { images: string[]; name: string }) {
+/** The cached gallery as a snap-scroll strip with a position counter.
+ * With onPick, the currently shown picture can be made the profile's
+ * own picture. */
+function PerformerGallery({ images, name, onPick, fallbackImage }: { images: string[]; name: string; onPick?: (image: string) => void; fallbackImage?: string }) {
   const track = useRef<HTMLDivElement>(null);
   const [index, setIndex] = useState(0);
+  if (!images.length && fallbackImage) {
+    return (
+      <div style={{ marginTop: 12, textAlign: 'center' }}>
+        <img src={previewImg(fallbackImage)} alt="" style={{ height: 280, maxWidth: '88%', objectFit: 'cover', borderRadius: 10 }} onError={(e) => (e.currentTarget.style.display = 'none')} />
+        {onPick && (
+          <div style={{ marginTop: 6 }}>
+            <button className="btn secondary small" onClick={() => onPick(fallbackImage)}>
+              Set as profile picture
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
   if (!images.length) {
     // No picture could be cached: the initials placeholder, as profiles do.
     const initials = (name.replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(/\s+/).map((w) => w[0]).join('').slice(0, 2) || '?').toUpperCase();
@@ -574,6 +591,13 @@ function PerformerGallery({ images, name }: { images: string[]; name: string }) 
       {images.length > 1 && (
         <div className="muted" style={{ fontSize: 12, marginTop: 4, textAlign: 'center' }}>
           {index + 1} of {images.length}
+        </div>
+      )}
+      {onPick && (
+        <div style={{ textAlign: 'center', marginTop: 6 }}>
+          <button className="btn secondary small" onClick={() => onPick(images[index])}>
+            Set as profile picture
+          </button>
         </div>
       )}
     </div>
@@ -954,6 +978,16 @@ function PerformerSection({ c, p, onUnlink, onChangeMatch, onReload }: { c: Crea
     p.counts.movies != null ? `${p.counts.movies.toLocaleString('en-US')} movies on ${sourceName}` : null,
   ].filter(Boolean);
 
+  const pickAvatar = async (image: string) => {
+    try {
+      await post(`/api/creators/${c.id}/performer/avatar`, { source: p.source, image });
+      toast({ text: 'Profile picture updated' });
+      onReload();
+    } catch (err) {
+      toast({ text: errorText(err), error: true });
+    }
+  };
+
   const refresh = async () => {
     setRefreshing(true);
     try {
@@ -969,7 +1003,7 @@ function PerformerSection({ c, p, onUnlink, onChangeMatch, onReload }: { c: Crea
 
   return (
     <div>
-      <PerformerGallery images={p.images} name={p.name} />
+      <PerformerGallery images={p.images} name={p.name} fallbackImage={p.image_url ?? undefined} onPick={can('profiles') ? (image) => void pickAvatar(image) : undefined} />
       <h3 style={{ margin: '12px 0 2px' }}>
         {p.name} <span className="pill adult">{sourceName}</span>
       </h3>
