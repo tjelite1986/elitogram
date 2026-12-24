@@ -113,6 +113,7 @@ const expect = (name: string, ok: boolean) => {
 // --- URL validation -------------------------------------------------------------
 expect('an IAFD id URL validates', parseWebUrl('iafd', 'https://www.iafd.com/person.rme/id=79e44749-6f3a-4e3b-a889-5b363d54dc30')?.id === '79e44749-6f3a-4e3b-a889-5b363d54dc30');
 expect('an IAFD perfid URL validates', parseWebUrl('iafd', 'https://www.iafd.com/person.rme/perfid=veronika_cz')?.id === 'veronika_cz');
+expect('an IAFD perfid URL with a /gender=f suffix (the form ThePornDB stores) validates', parseWebUrl('iafd', 'https://www.iafd.com/person.rme/perfid=Veronika_Cz_03/gender=f')?.id === 'veronika_cz_03');
 expect('an IAFD search URL is refused', parseWebUrl('iafd', 'https://www.iafd.com/results.asp?searchtype=comprehensive&searchstring=veronica') === null);
 expect('a Boobpedia URL validates', parseWebUrl('boobpedia', 'https://www.boobpedia.com/boobs/Veronica_da_Souza')?.id === 'Veronica_da_Souza');
 expect('a Boobpedia category URL is refused', parseWebUrl('boobpedia', 'https://www.boobpedia.com/boobs/Category:Czech') === null);
