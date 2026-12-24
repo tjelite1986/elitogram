@@ -99,6 +99,66 @@ posts.get('/explore', (req, res) => {
   res.json({ items: gridTiles(rows), next: nextCursor(rows, GRID) });
 });
 
+/**
+ * Explore as full posts, for the scrollable feed view the grid opens into.
+ * Same rows, order and visibility as /explore (visible(), facets, the FTS
+ * query for q) — only the payload differs: hydratePosts instead of tiles.
+ * Three modes: `cursor` pages forward like /explore, `before` returns the
+ * page immediately above a cursor position, and `anchor` returns a window
+ * around one post so the feed can open on it with posts on both sides.
+ */
+const EXPLORE_FEED_PAGE = 12;
+const ANCHOR_BEFORE = 6;
+const ANCHOR_AFTER = 17;
+
+posts.get('/explore-feed', (req, res) => {
+  const q = str(req.query.q, 200).trim();
+  const facets = facetSql(req.query);
+  const fts = q ? ftsQuery(q) : null;
+  if (q && !fts) {
+    res.json({ items: [], next: null, prev: null });
+    return;
+  }
+  const base = q ? `p.id IN (SELECT rowid FROM search_fts WHERE search_fts MATCH ?) AND ${visible(req)} AND ${facets}` : `${visible(req)} AND ${facets}`;
+  const baseArgs: unknown[] = q ? [fts] : [];
+  const select = (extra: string, args: unknown[], order: string, limit: number) =>
+    db.prepare(`SELECT ${POST_COLS} ${POST_FROM} WHERE ${base} AND ${extra} ORDER BY ${order} LIMIT ${limit}`).all(...baseArgs, ...args) as any[];
+  /** The page above a position: strictly newer in the created_at/id order. */
+  const above = (c: { t: number; id: number }) => ({ sql: '(p.created_at > ? OR (p.created_at = ? AND p.id > ?))', args: [c.t, c.t, c.id] });
+  const send = (rows: any[], next: string | null, prev: string | null) => {
+    res.json({ items: hydratePosts(rows, req.user!.id, req), next, prev });
+  };
+  const cursorOf = (r: any) => `${r.created_at}_${r.id}`;
+
+  if (req.query.anchor !== undefined) {
+    const anchorId = Number(req.query.anchor);
+    const anchor = Number.isInteger(anchorId) && anchorId > 0 ? select('p.id = ?', [anchorId], 'p.created_at DESC, p.id DESC', 1)[0] : undefined;
+    if (!anchor) throw new HttpError(404, 'Post not found');
+    const pos = { t: anchor.created_at as number, id: anchor.id as number };
+    const up = above(pos);
+    const beforeRows = select(up.sql, up.args, 'p.created_at ASC, p.id ASC', ANCHOR_BEFORE).reverse();
+    const down = cursorSql(pos);
+    const afterRows = select(down.sql, down.args, 'p.created_at DESC, p.id DESC', ANCHOR_AFTER);
+    send(
+      [...beforeRows, anchor, ...afterRows],
+      afterRows.length === ANCHOR_AFTER ? cursorOf(afterRows[afterRows.length - 1]) : null,
+      beforeRows.length === ANCHOR_BEFORE ? cursorOf(beforeRows[0]) : null,
+    );
+    return;
+  }
+  if (req.query.before !== undefined) {
+    const cur = parseCursor(req.query.before);
+    if (!cur) throw new HttpError(400, 'Bad cursor');
+    const up = above(cur);
+    const rows = select(up.sql, up.args, 'p.created_at ASC, p.id ASC', EXPLORE_FEED_PAGE).reverse();
+    send(rows, null, rows.length === EXPLORE_FEED_PAGE ? cursorOf(rows[0]) : null);
+    return;
+  }
+  const cur = cursorSql(parseCursor(req.query.cursor));
+  const rows = select(cur.sql, cur.args, 'p.created_at DESC, p.id DESC', EXPLORE_FEED_PAGE);
+  send(rows, nextCursor(rows, EXPLORE_FEED_PAGE), null);
+});
+
 posts.get('/search', (req, res) => {
   const q = str(req.query.q, 200).trim().replace(/^[@#]/, '');
   if (!q) {
