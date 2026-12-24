@@ -471,6 +471,16 @@ export const migrations: string[] = [
   `
   ALTER TABLE creator_performer_works ADD COLUMN image_url TEXT;
   `,
+  // Performer filmography (additive): the locally cached picture paths
+  // for a work, filled in by the background caching run after a fetch.
+  // While a path is null the remote URL is served through the image
+  // proxy; once set, the media route serves the file while the row
+  // still lists it.
+  `
+  ALTER TABLE creator_performer_works ADD COLUMN poster_path TEXT;
+  ALTER TABLE creator_performer_works ADD COLUMN image_path TEXT;
+  `,
 ];
+
 
 

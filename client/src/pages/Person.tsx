@@ -828,6 +828,9 @@ function WorksBlock({ c }: { c: Creator }) {
   };
 
   const minutes = (sec: number | null) => (sec ? `${Math.round(sec / 60)} min` : null);
+  // A locally cached picture is served by the app itself; anything else
+  // still arrives through the candidate image proxy.
+  const workImg = (u: string): string => (u.startsWith('/') ? u : previewImg(u));
   const known = counts.scenes + counts.movies;
 
   return (
@@ -869,7 +872,7 @@ function WorksBlock({ c }: { c: Creator }) {
                   <div style={{ position: 'relative', aspectRatio: '16/9', background: 'var(--surface-muted, #222)', borderRadius: 8, overflow: 'hidden' }}>
                     {(w.image_url || w.poster_url) && (
                       <img
-                        src={previewImg(w.image_url ?? w.poster_url ?? '')}
+                        src={workImg(w.image_url ?? w.poster_url ?? '')}
                         alt=""
                         loading="lazy"
                         style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
@@ -900,7 +903,7 @@ function WorksBlock({ c }: { c: Creator }) {
                   <div style={{ aspectRatio: '2/3', background: 'var(--surface-muted, #222)', borderRadius: 8, overflow: 'hidden' }}>
                     {w.poster_url && (
                       <img
-                        src={previewImg(w.poster_url)}
+                        src={workImg(w.poster_url)}
                         alt=""
                         loading="lazy"
                         style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}

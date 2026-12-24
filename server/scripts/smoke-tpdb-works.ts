@@ -45,13 +45,13 @@ const PAGES: Record<number, any[]> = {
 };
 const stub = http.createServer((req, res) => {
   const url = new URL(req.url || '/', 'http://stub');
-  if (req.headers.authorization !== `Bearer ${FAKE_KEY}`) {
-    res.statusCode = 401;
-    return res.end('{}');
-  }
   if (url.pathname.startsWith('/poster/')) {
     res.setHeader('content-type', 'image/jpeg');
     return res.end(JPEG);
+  }
+  if (req.headers.authorization !== `Bearer ${FAKE_KEY}`) {
+    res.statusCode = 401;
+    return res.end('{}');
   }
   res.setHeader('content-type', 'application/json');
   if (url.pathname === '/performers/uuid-jane') {
@@ -166,6 +166,25 @@ expect('a re-fetch replaces instead of duplicating', refetch.status === 200 && w
 const unlink = await call('DELETE', `/api/creators/${janeC}/performer?source=tpdb`, { adult: 1 });
 expect('unlinking ThePornDB drops the works rows', unlink.status === 200 && worksOf(janeC).length === 0);
 expect('the list starts empty again after unlink', (await call('GET', `/api/creators/${janeC}/performer/tpdb/works`, { adult: 1 })).j?.scenes === 0);
+
+// --- Local picture caching ---------------------------------------------------------
+const { cacheWorksImages } = await import('../media/workImages.js');
+const stamp = 424242;
+db.prepare(
+  `INSERT INTO creator_performer_works (creator_id, source, work_id, type, title, date, site_name, url, poster_url, image_url, duration, rating, performers, tags, fetched_at)
+   VALUES (?, 'tpdb', 'cache-1', 'scene', 'Cache Test Scene', '2024-05-05', 'Studio Example', NULL, ?, ?, NULL, NULL, '[]', '[]', ?)`,
+).run(otherC, `http://127.0.0.1:${stubPort}/poster/cache-1.jpg`, `http://127.0.0.1:${stubPort}/poster/cache-1-wide.jpg`, stamp);
+const cachedCount = await cacheWorksImages(otherC, stamp);
+const cacheRow = db.prepare("SELECT poster_path, image_path FROM creator_performer_works WHERE creator_id = ? AND work_id = 'cache-1'").get(otherC) as any;
+expect('the background caching run stores both pictures', cachedCount === 2 && !!cacheRow?.poster_path && !!cacheRow?.image_path && cacheRow.poster_path !== cacheRow.image_path);
+expect('the cached files exist under the media root', !!cacheRow && !!cacheRow?.poster_path && fs.existsSync(path.join(T, 'media', '_performers', cacheRow.poster_path.split('/').pop())));
+const served = await fetch(`http://127.0.0.1:${port}${cacheRow.poster_path}`, { headers: { cookie: adultCookie(1) } });
+expect('a cached work picture is served while its row lists it', served.status === 200);
+const listedWorks = await call('GET', `/api/creators/${otherC}/performer/tpdb/works?q=cache`, { adult: 1 });
+expect('the list prefers the local path over the remote URL', listedWorks.j?.works?.[0]?.poster_url === cacheRow.poster_path);
+db.prepare("DELETE FROM creator_performer_works WHERE creator_id = ? AND work_id = 'cache-1'").run(otherC);
+const retired = await fetch(`http://127.0.0.1:${port}${cacheRow.poster_path}`, { headers: { cookie: adultCookie(1) } });
+expect('the picture retires once no row lists it', retired.status === 404);
 
 console.log(`\n${passed} PASS, ${failed} FAIL`);
 process.exit(failed ? 1 : 0);
