@@ -36,6 +36,8 @@ export function Person() {
   const [editing, setEditing] = useState(false);
   const [bust, setBust] = useState(0);
   const [syncing, setSyncing] = useState('');
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<number[]>([]);
   const grid = useInfinite<Tile>(`/api/creators/${encodeURIComponent(handle)}/posts`);
   const nav = useNavigate();
   const toast = useToast();
@@ -121,6 +123,29 @@ export function Person() {
     }
   };
 
+  const toggleSelect = (id: number) => setSelected((list) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]));
+
+  const stack = async () => {
+    if (selected.length < 2) return;
+    const [into, ...from] = selected;
+    const ok = await confirm({
+      title: 'Stack these posts?',
+      body: `${from.length} post(s) will be merged into the first selected post: their media is appended to it in order and the emptied posts are hidden (soft delete).`,
+      confirmLabel: 'Stack selected',
+    });
+    if (!ok) return;
+    try {
+      const r = await post('/api/posts-merge', { into, from });
+      toast({ text: `Stacked ${r.merged} post(s) into one (${r.media} media)` });
+      setSelected([]);
+      setSelecting(false);
+      reload();
+      void load();
+    } catch (err) {
+      toast({ text: errorText(err), error: true });
+    }
+  };
+
   return (
     <div className="page">
       {c.has_banner && <img className="banner" src={`${c.banner}?v=${bust}`} alt="" />}
@@ -184,7 +209,26 @@ export function Person() {
           </div>
         )}
       </div>
-      <Grid {...grid} empty="No posts yet." />
+      {can('profiles') && (
+        <div className="row wrap" style={{ margin: '8px 0' }}>
+          <button
+            className="btn secondary small"
+            onClick={() => {
+              setSelecting(!selecting);
+              setSelected([]);
+            }}
+          >
+            {selecting ? 'Cancel selection' : 'Select posts'}
+          </button>
+          {selecting && (
+            <button className="btn small" disabled={selected.length < 2} onClick={stack}>
+              Stack selected{selected.length > 0 ? ` (${selected.length})` : ''}
+            </button>
+          )}
+          {selecting && selected.length > 0 && <span className="hint">The first selected post becomes the stack.</span>}
+        </div>
+      )}
+      <Grid {...grid} empty="No posts yet." selecting={selecting} selected={new Set(selected)} onToggle={toggleSelect} />
       {editing && (
         <EditCreator
           c={c}
