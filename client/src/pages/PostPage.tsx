@@ -201,7 +201,7 @@ function PostView({ id }: { id: number }) {
                   <Avatar src={post.author.avatar} size={32} />
                   <div className="grow">
                     <Link to={authorLink(post)} style={{ fontWeight: 600, marginRight: 6 }}>
-                      {post.author.handle}
+                      {authorName(post.author)}
                     </Link>
                     <Caption text={post.caption} />
                     <div className="time">{timeAgo(post.created_at)}</div>
@@ -312,7 +312,7 @@ function Lightbox({ post, index, setIndex, onClose, like }: { post: Post; index:
     <div className="lightbox" ref={self} data-modal="true" role="dialog" aria-label="Media viewer">
       <div className="lightbox-top">
         <Avatar src={post.author.avatar} size={28} />
-        <b className="grow">{post.author.handle}</b>
+        <b className="grow">{authorName(post.author)}</b>
         <span style={{ opacity: 0.7 }}>
           {index + 1} / {post.media.length}
         </span>

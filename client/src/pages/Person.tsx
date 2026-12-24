@@ -41,6 +41,10 @@ const SOURCE_NAMES: Record<string, string> = {
 };
 const sourceNameOf = (source: string): string => SOURCE_NAMES[source] ?? source;
 
+/** Candidate pictures are remote URLs on the sources' hosts; the app never
+ * hotlinks (CSP), so the server proxies them (see /api/performers/img). */
+const previewImg = (url: string): string => `/api/performers/img?u=${encodeURIComponent(url)}`;
+
 /** Paste-a-profile-link sources for the performer dialog, with the URL
  * shape each one expects. ThePornDB is searched instead of pasted. */
 const LINK_SOURCES: { key: string; label: string; placeholder: string }[] = [
@@ -1042,7 +1046,7 @@ function PerformerDialog({ c, initialSource, onClose, onDone }: { c: Creator; in
                       style={{ display: 'flex', alignItems: 'center', gap: 12, textAlign: 'left', width: '100%' }}
                       onClick={() => setPicked(r)}
                     >
-                      {r.image_url && <img src={r.image_url} alt="" style={{ width: 44, height: 44, objectFit: 'cover', borderRadius: 8 }} />}
+                      {r.image_url && <img src={previewImg(r.image_url)} alt="" style={{ width: 44, height: 44, objectFit: 'cover', borderRadius: 8 }} onError={(e) => (e.currentTarget.style.display = 'none')} />}
                       <span className="grow">
                         <b>{r.name}</b>
                         {r.rating != null && <span className="muted"> ★ {r.rating.toFixed(1)}</span>}
@@ -1102,7 +1106,7 @@ function PerformerDialog({ c, initialSource, onClose, onDone }: { c: Creator; in
                   style={{ display: 'flex', alignItems: 'center', gap: 12, textAlign: 'left', width: '100%', marginTop: 12 }}
                   onClick={() => setTnPicked(tnCandidate)}
                 >
-                  {tnCandidate.image_url && <img src={tnCandidate.image_url} alt="" style={{ width: 44, height: 44, objectFit: 'cover', borderRadius: 8 }} />}
+                  {tnCandidate.image_url && <img src={previewImg(tnCandidate.image_url)} alt="" style={{ width: 44, height: 44, objectFit: 'cover', borderRadius: 8 }} onError={(e) => (e.currentTarget.style.display = 'none')} />}
                   <span className="grow">
                     <b>{tnCandidate.name}</b>
                     <br />
@@ -1170,7 +1174,7 @@ function PerformerDialog({ c, initialSource, onClose, onDone }: { c: Creator; in
       ) : picked ? (
         <>
           <div className="row" style={{ alignItems: 'flex-start', gap: 12 }}>
-            {picked.image_url && <img src={picked.image_url} alt="" style={{ width: 64, height: 64, objectFit: 'cover', borderRadius: 10 }} />}
+            {picked.image_url && <img src={previewImg(picked.image_url)} alt="" style={{ width: 64, height: 64, objectFit: 'cover', borderRadius: 10 }} onError={(e) => (e.currentTarget.style.display = 'none')} />}
             <div className="grow">
               <div>
                 <b>{picked.name}</b>
@@ -1203,7 +1207,7 @@ function PerformerDialog({ c, initialSource, onClose, onDone }: { c: Creator; in
       ) : (
         <>
           <div className="row" style={{ alignItems: 'flex-start', gap: 12 }}>
-            {tnPicked!.image_url && <img src={tnPicked!.image_url} alt="" style={{ width: 64, height: 64, objectFit: 'cover', borderRadius: 10 }} />}
+            {tnPicked!.image_url && <img src={previewImg(tnPicked!.image_url)} alt="" style={{ width: 64, height: 64, objectFit: 'cover', borderRadius: 10 }} onError={(e) => (e.currentTarget.style.display = 'none')} />}
             <div className="grow">
               <div>
                 <b>{tnPicked!.name}</b>
