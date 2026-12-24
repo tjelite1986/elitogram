@@ -13,6 +13,7 @@ export function Grid({
   selecting,
   selected,
   onToggle,
+  linkTo,
 }: {
   items: Tile[];
   more: () => void;
@@ -24,6 +25,8 @@ export function Grid({
   selecting?: boolean;
   selected?: Set<number>;
   onToggle?: (id: number) => void;
+  /** Where a tile navigates; defaults to the standalone post page. */
+  linkTo?: (t: Tile) => string;
 }) {
   return (
     <>
@@ -49,7 +52,7 @@ export function Grid({
             );
           }
           return (
-            <Link key={`${t.id}-${t.media_id}`} to={`/p/${t.id}`} className="tile">
+            <Link key={`${t.id}-${t.media_id}`} to={linkTo ? linkTo(t) : `/p/${t.id}`} className="tile">
               {inner}
             </Link>
           );
