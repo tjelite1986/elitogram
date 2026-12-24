@@ -2,8 +2,7 @@
  * Smoke test for the Explore feed package: GET /api/explore-feed serves the
  * Explore grid's posts as full posts (forward pages, pages above a cursor,
  * and a window around an anchor post) with exactly the grid's order and
- * visibility, and the pure Explore grid snapshot module round-trips through
- * injected storage. Runs on a throwaway DATA_DIR and MEDIA_ROOT, never on a
+ * visibility, and the pure Explore grid snapshot module round-trips through injected storage and plans scroll restoration. Runs on a throwaway DATA_DIR and MEDIA_ROOT, never on a
  * real library:
  *   T=$(mktemp -d) && mkdir -p $T/data $T/media && \
  *   T=$T DATA_DIR=$T/data MEDIA_ROOT=$T/media npx tsx server/scripts/smoke-explore-feed.ts
@@ -38,13 +37,16 @@ interface ExploreSnapshot<T> {
   done: boolean;
   scrollY: number;
 }
+type RestoreAction = 'scroll' | 'wait' | 'settled' | 'exhausted';
 interface SnapshotModule {
   saveExploreSnapshot: <T>(storage: SnapshotStorage, q: string, snap: ExploreSnapshot<T>) => void;
   loadExploreSnapshot: <T>(storage: SnapshotStorage, q: string) => ExploreSnapshot<T> | null;
   clearExploreSnapshot: (storage: SnapshotStorage) => void;
+  restorePlan: (targetY: number, currentY: number, maxY: number, attempt: number) => { action: RestoreAction; y: number };
+  RESTORE_MAX_ATTEMPTS: number;
 }
 const snapshotSpec = '../../client/src/exploreSnapshot' + '.js';
-const { saveExploreSnapshot, loadExploreSnapshot, clearExploreSnapshot } = (await import(snapshotSpec)) as SnapshotModule;
+const { saveExploreSnapshot, loadExploreSnapshot, clearExploreSnapshot, restorePlan, RESTORE_MAX_ATTEMPTS } = (await import(snapshotSpec)) as SnapshotModule;
 
 let failed = 0;
 let passed = 0;
@@ -191,6 +193,28 @@ try {
   threw = true;
 }
 expect('a blocked store never throws out of save/clear, and loads as null', !threw && loadExploreSnapshot(throwing, '') === null);
+// The page keys the snapshot by the decoded search text on both sides of
+// the feed navigation, so a text with characters that need URL-encoding
+// still matches itself — and only itself.
+saveExploreSnapshot(storage, 'a b&c', { items: [{ id: 7 }], next: null, done: false, scrollY: 12 });
+expect('snapshot key is the decoded search text, identically on save and load', loadExploreSnapshot(storage, 'a b&c')?.scrollY === 12 && loadExploreSnapshot(storage, 'a%20b%26c') === null);
+
+// --- (6) Scroll-restore planning -------------------------------------------------------
+// Regression coverage for the Back-lands-on-top bug: the grid used to
+// re-save its snapshot from an unmount cleanup, reading window.scrollY
+// after the grid DOM had been replaced by the (short) incoming page, so
+// the stored offset was the browser's clamped near-top value. The page now
+// persists the live-tracked offset continuously and never at unmount; on
+// return it re-asserts the offset under restorePlan's direction.
+expect('restore: already at the target settles at once', restorePlan(2000, 2000, 5000, 0).action === 'settled');
+expect('restore: at the top of a tall enough page scrolls to the target', eq(restorePlan(2000, 0, 5000, 0), { action: 'scroll', y: 2000 }));
+expect('restore: a short document scrolls only to its current maximum', eq(restorePlan(2000, 300, 900, 0), { action: 'scroll', y: 900 }));
+expect('restore: parked at the maximum of a still-short document waits for growth', restorePlan(2000, 900, 900, 1).action === 'wait');
+expect('restore: a document that grows to reach the target scrolls again', eq(restorePlan(2000, 900, 2100, 2), { action: 'scroll', y: 2000 }));
+expect('restore: reaching the target after growth settles', restorePlan(2000, 2000, 2100, 3).action === 'settled');
+expect('restore: attempts run out instead of looping forever', restorePlan(2000, 900, 900, RESTORE_MAX_ATTEMPTS).action === 'exhausted');
+expect('restore: a zero or negative target is already settled at the top', restorePlan(0, 0, 0, 0).action === 'settled' && restorePlan(-50, 0, 100, 0).action === 'settled');
+expect('restore: within tolerance of the target counts as settled', restorePlan(2000, 1999, 5000, 0).action === 'settled');
 
 console.log(`\n${passed} PASS, ${failed} FAIL`);
 process.exit(failed ? 1 : 0);
