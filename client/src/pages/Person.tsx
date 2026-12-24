@@ -876,7 +876,15 @@ function WorksBlock({ c }: { c: Creator }) {
                         alt=""
                         loading="lazy"
                         style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
-                        onError={(e) => (e.currentTarget.style.display = 'none')}
+                        onError={(e) => {
+                          // A backdrop that will not load (a studio CDN
+                          // refusing the fetch) falls back to the poster
+                          // before the card gives up on a picture.
+                          const img = e.currentTarget;
+                          const poster = w.poster_url ? workImg(w.poster_url) : '';
+                          if (poster && img.src !== new URL(poster, window.location.href).href) img.src = poster;
+                          else img.style.display = 'none';
+                        }}
                       />
                     )}
                     <span style={{ position: 'absolute', left: 6, bottom: 6, fontSize: 11, background: 'rgba(0,0,0,.65)', padding: '2px 6px', borderRadius: 6 }}>
