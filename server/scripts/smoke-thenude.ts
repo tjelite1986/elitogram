@@ -93,6 +93,14 @@ const fourthHtml = () => `<html><head><title>Fourth Model nude at theNude.com</t
 // A shared favourites list fixture: one upgrade case (Eufrat), one
 // conflicting row (Other Model), one fill case (Third Model), one
 // partial row and one row that matches nothing.
+const fifthHtml = () => `<html><head><title>Fifth Model nude at theNude.com</title></head>
+<body>
+<div>Home » 'F' Models » Fifth Model</div>
+<h1>Fifth Model</h1>
+<p>Born: June 1993</p>
+<p>Birthplace: Italy</p>
+</body></html>`;
+
 const favouritesHtml = () => `<html><head><title>Shared favourites</title></head>
 <body>
 <h1>someone - My favourite models</h1>
@@ -106,6 +114,19 @@ const favouritesHtml = () => `<html><head><title>Shared favourites</title></head
 </table>
 </body></html>`;
 
+const JANE = () => ({
+  id: 'uuid-jane',
+  slug: 'jane-example',
+  name: 'Jane Example',
+  image: `http://127.0.0.1:${stubPort}/img/e1.jpg`,
+  rating: 92,
+  aliases: ['J. Example'],
+  posters: [{ url: `http://127.0.0.1:${stubPort}/img/e1.jpg`, order: 1 }],
+  extras: { gender: 'FEMALE', birthday: '1990-01-01', nationality: 'Swedish', birthplace: 'Stockholm, Sweden', bio: '<p>A synthetic bio.</p>' },
+});
+const JANET = () => ({ id: 'uuid-janet', name: 'Janet Example', rating: 4.2, extras: {} });
+const EUFRAT_TPDB = () => ({ id: 'uuid-eufrat', name: 'Eufrat', rating: 80, aliases: ['Eufrat A'], extras: { gender: 'FEMALE' } });
+
 const stub = http.createServer((req, res) => {
   const url = new URL(req.url || '/', 'http://stub');
   if (url.pathname === '/img/e1.jpg' || url.pathname === '/img/e2.jpg') {
@@ -116,11 +137,17 @@ const stub = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/html' });
     return res.end('<html>not an image</html>');
   }
+  if (url.pathname === '/performers/uuid-jane' || url.pathname === '/performers/uuid-janet' || url.pathname === '/performers/uuid-eufrat') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    const row = url.pathname.endsWith('uuid-jane') ? JANE() : url.pathname.endsWith('uuid-janet') ? JANET() : EUFRAT_TPDB();
+    return res.end(JSON.stringify({ data: row }));
+  }
   res.writeHead(200, { 'content-type': 'text/html' });
   if (url.pathname === '/Eufrat_3278.htm') return res.end(eufratHtml());
   if (url.pathname === '/Other_9999.htm') return res.end(otherHtml());
   if (url.pathname === '/Third_5555.htm') return res.end(thirdHtml());
   if (url.pathname === '/Fourth_7777.htm') return res.end(fourthHtml());
+  if (url.pathname === '/Fifth_8888.htm') return res.end(fifthHtml());
   if (url.pathname === '/index.php') return res.end(favouritesHtml());
   res.writeHead(404);
   return res.end('not found');
@@ -128,6 +155,8 @@ const stub = http.createServer((req, res) => {
 await new Promise<void>((resolve) => stub.listen(0, '127.0.0.1', resolve));
 stubPort = (stub.address() as any).port;
 process.env.THENUDE_BASE = `http://127.0.0.1:${stubPort}`;
+process.env.TPDB_API_BASE = `http://127.0.0.1:${stubPort}`;
+process.env.TPDB_API_KEY = 'smoke-fake-key';
 
 const { db } = await import('../db/index.js');
 const { creators } = await import('../routes/creators.js');
@@ -271,7 +300,7 @@ expect('refreshing a TheNude link answers 200 and keeps the source', refreshed.s
 const badFav = await call('POST', '/api/performers/thenude/favourites/preview', { adult: 1, body: { url: 'https://evil.example.com/index.php?page=favourites&action=shared&member_id=28514' } });
 expect('a favourites preview for another host is refused 400', badFav.status === 400);
 const favPreview = await call('POST', '/api/performers/thenude/favourites/preview', { adult: 1, body: { url: FAV_URL } });
-expect('the favourites preview answers 200', favPreview.status === 200);
+expect("the favourites preview answers 200", favPreview.status === 200);
 expect(
   'the preview summary counts rows/matched/filled/upgraded/conflicts/unmatched',
   favPreview.j?.summary?.rows === 5 && favPreview.j?.summary?.matched === 3 && favPreview.j?.summary?.filled === 1 && favPreview.j?.summary?.upgraded === 1 && favPreview.j?.summary?.conflicts === 2 && favPreview.j?.summary?.unmatched === 2,
@@ -296,6 +325,68 @@ const back = await call('POST', `/api/creators/${eufratC}/performer/thenude`, { 
 expect('changing the match back answers 200', back.status === 200 && metaRow(eufratC)?.source_id === '3278');
 const unlink = await call('DELETE', `/api/creators/${eufratC}/performer`, { adult: 1 });
 expect('unlinking answers 200 and removes the row', unlink.status === 200 && !metaRow(eufratC));
+
+// --- Dual links: one performer link PER SOURCE on the same creator -----------------
+const metaRowS = (id: number, source: string) => db.prepare('SELECT * FROM creator_performer_meta WHERE creator_id = ? AND source = ?').get(id, source) as any;
+const dualA = seed('dual.a', 1, '', '');
+const dualB = seed('dual.b', 1, '', '');
+const dualC = seed('dual.c', 1, '', '');
+
+// Order 1: TPDB first, then TheNude -- the second attach must not touch the first.
+const dTpdb = await call('POST', `/api/creators/${dualA}/performer`, { adult: 1, body: { tpdbId: 'uuid-jane' } });
+expect('dual: attaching TPDB answers 200', dTpdb.status === 200 && !!metaRowS(dualA, 'tpdb'));
+const dTn = await call('POST', `/api/creators/${dualA}/performer/thenude`, { adult: 1, body: { url: EUFRAT_URL } });
+expect('dual: attaching TheNude beside TPDB answers 200', dTn.status === 200);
+expect('dual: both links persist', !!metaRowS(dualA, 'tpdb') && !!metaRowS(dualA, 'thenude'));
+expect('dual: the TPDB row was not overwritten by the TheNude attach', metaRowS(dualA, 'tpdb')?.name === 'Jane Example' && metaRowS(dualA, 'tpdb')?.born === '1990-01-01');
+expect('dual: the creator JSON lists both links, TPDB first', Array.isArray(dTn.j?.creator?.performers) && dTn.j.creator.performers.length === 2 && dTn.j.creator.performers[0].source === 'tpdb' && dTn.j.creator.performers[1].source === 'thenude');
+const dCovers = await call('GET', `/api/creators/${dualA}/performer/thenude/covers`, { adult: 1 });
+expect('dual: covers still key off the TheNude link when TPDB also exists', dCovers.status === 200);
+
+// Per-source 409: the same performer of a source stays exclusive.
+const dDupT = await call('POST', `/api/creators/${dualB}/performer`, { adult: 1, body: { tpdbId: 'uuid-jane' } });
+expect('dual: the same TPDB performer on another creator is still 409', dDupT.status === 409);
+const dDupN = await call('POST', `/api/creators/${dualB}/performer/thenude`, { adult: 1, body: { url: EUFRAT_URL } });
+expect('dual: the same TheNude performer on another creator is still 409', dDupN.status === 409);
+
+// Order 2: TheNude first, then TPDB.
+const dTn2 = await call('POST', `/api/creators/${dualB}/performer/thenude`, { adult: 1, body: { url: 'https://www.thenude.com/Fifth_8888.htm' } });
+expect('dual: attaching TheNude first answers 200', dTn2.status === 200);
+const dTpdb2 = await call('POST', `/api/creators/${dualB}/performer`, { adult: 1, body: { tpdbId: 'uuid-janet' } });
+expect('dual: attaching TPDB beside TheNude answers 200', dTpdb2.status === 200);
+expect('dual: reverse order keeps both links', !!metaRowS(dualB, 'tpdb') && !!metaRowS(dualB, 'thenude') && metaRowS(dualB, 'thenude')?.name === 'Fifth Model');
+
+// Change-match on one source leaves the other source's row alone.
+const dChange = await call('POST', `/api/creators/${dualA}/performer/thenude`, { adult: 1, body: { url: FOURTH_URL } });
+expect('dual: changing the TheNude match answers 200', dChange.status === 200 && metaRowS(dualA, 'thenude')?.source_id === '7777');
+expect('dual: the TPDB row survived the TheNude change-match', metaRowS(dualA, 'tpdb')?.tpdb_id === 'uuid-jane');
+const dBack = await call('POST', `/api/creators/${dualA}/performer/thenude`, { adult: 1, body: { url: EUFRAT_URL } });
+expect('dual: changing the TheNude match back answers 200', dBack.status === 200 && metaRowS(dualA, 'thenude')?.source_id === '3278');
+
+// Refresh is per source.
+const dRefN = await call('POST', `/api/creators/${dualA}/performer/refresh`, { adult: 1, body: { source: 'thenude' } });
+expect('dual: refreshing TheNude answers 200 and keeps both links', dRefN.status === 200 && !!metaRowS(dualA, 'tpdb') && !!metaRowS(dualA, 'thenude'));
+const dRefT = await call('POST', `/api/creators/${dualA}/performer/refresh`, { adult: 1, body: { source: 'tpdb' } });
+expect('dual: refreshing TPDB answers 200 and keeps both links', dRefT.status === 200 && !!metaRowS(dualA, 'tpdb') && !!metaRowS(dualA, 'thenude'));
+
+// Unlink: ambiguous without a source, surgical with one.
+const dAmb = await call('DELETE', `/api/creators/${dualA}/performer`, { adult: 1 });
+expect('dual: unlinking without a source is refused 400 when both links exist', dAmb.status === 400 && !!metaRowS(dualA, 'tpdb') && !!metaRowS(dualA, 'thenude'));
+const dUnN = await call('DELETE', `/api/creators/${dualA}/performer?source=thenude`, { adult: 1 });
+expect('dual: unlinking TheNude leaves TPDB fully intact', dUnN.status === 200 && !metaRowS(dualA, 'thenude') && metaRowS(dualA, 'tpdb')?.name === 'Jane Example');
+const dUnT = await call('DELETE', `/api/creators/${dualA}/performer?source=tpdb`, { adult: 1 });
+expect('dual: unlinking TPDB afterwards removes the last link', dUnT.status === 200 && !metaRowS(dualA, 'tpdb'));
+
+// Enrichment considers both sources' rows of the same performer.
+const dCT = await call('POST', `/api/creators/${dualC}/performer`, { adult: 1, body: { tpdbId: 'uuid-eufrat' } });
+const dCN = await call('POST', `/api/creators/${dualC}/performer/thenude`, { adult: 1, body: { url: EUFRAT_URL } });
+expect('dual: the enrichment stage starts with both links and no exact dates', dCT.status === 200 && dCN.status === 200 && !metaRowS(dualC, 'tpdb')?.born && !metaRowS(dualC, 'thenude')?.born);
+const dFav = await call('POST', '/api/performers/thenude/favourites/apply', { adult: 1, body: { url: FAV_URL } });
+const dualChanges = (dFav.j?.changes ?? []).filter((x: any) => x.creator_id === dualC);
+expect('dual: the favourites enrichment planned a change for each source row', dFav.status === 200 && dualChanges.length === 2);
+expect('dual: the TPDB row was filled from the list', metaRowS(dualC, 'tpdb')?.born === '1985-07-04');
+expect('dual: the TheNude row was upgraded from the list', metaRowS(dualC, 'thenude')?.born === '1985-07-04');
+
 
 console.log(`\n${passed} PASS, ${failed} FAIL`);
 srv.close();
