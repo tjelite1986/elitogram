@@ -667,15 +667,20 @@ function ThenudeCovers({ c }: { c: Creator }) {
                 <div style={{ marginTop: 4 }}>{item.title}</div>
                 <div className="muted">
                   {[item.studio, item.date_text].filter(Boolean).join(' · ')}
-                  {item.set_count != null ? ` · ${item.set_count} images in the full set` : ''}
+                  {item.set_count != null ? ` · ${item.set_count} images in the studio's full set` : ''}
                 </div>
                 <div style={{ marginTop: 4 }}>
                   {!item.downloadable ? (
                     <span className="muted">External set — not downloadable from TheNude</span>
                   ) : item.downloaded && item.post_id ? (
-                    <button className="btn secondary small" onClick={() => nav(`/p/${item.post_id}`)}>
-                      Downloaded — view post
-                    </button>
+                    <span style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-start' }}>
+                      <button className="btn secondary small" onClick={() => nav(`/p/${item.post_id}`)}>
+                        Downloaded — view post
+                      </button>
+                      <button className="btn secondary small" disabled={busyId === item.cover_id} onClick={() => void download(item)}>
+                        {busyId === item.cover_id ? 'Downloading…' : 'Download again'}
+                      </button>
+                    </span>
                   ) : (
                     <button className="btn secondary small" disabled={busyId === item.cover_id} onClick={() => void download(item)}>
                       {busyId === item.cover_id ? 'Downloading…' : 'Download album'}
@@ -698,7 +703,7 @@ function ThenudeCovers({ c }: { c: Creator }) {
             {loading && <span className="muted" style={{ fontSize: 12 }}>Loading…</span>}
           </div>
           <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
-            An album is the cover picture plus the gallery pictures TheNude shows (at most 15) — not the studio's full set.
+            An album is the cover picture plus the gallery pictures TheNude itself shows for the set (at most 15) — not the studio's full set. Many covers have no gallery on TheNude at all; those albums are the cover picture only (1 of 1). Download again on a downloaded cover completes its pictures and fixes its caption.
           </div>
         </>
       )}
