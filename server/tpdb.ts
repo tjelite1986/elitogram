@@ -365,9 +365,13 @@ export function normaliseWork(row: any, kind: 'scene' | 'movie'): PerformerWork 
     rating: typeof row.rating === 'number' && row.rating > 0 ? row.rating : null,
     performers: nameListOf(row.performers, 12),
     tags: nameListOf(row.tags, 20),
+    // The backdrop on TPDB's own CDN wins: the studio CDN link in
+    // `image` refuses server-side fetches (403) for many sites, which
+    // left those scene cards pictureless, while cdn.theporndb.net
+    // answers. The studio link stays as the fallback.
     image_url:
-      httpsUrl(row.image) ||
       httpsUrl(row.background && typeof row.background === 'object' ? row.background.full : row.background) ||
+      httpsUrl(row.image) ||
       poster,
   };
 }

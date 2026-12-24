@@ -32,6 +32,8 @@ const scene = (id: string, title: string, date: string, type = 'scene') => ({
   title,
   date,
   url: 'https://studio.example.test/watch/' + id,
+  image: `https://studio-cdn.example.test/${id}-wide.jpg`,
+  background: { full: `https://cdn.theporndb.net/${id}-bg.jpg` },
   poster: `https://poster.example.test/${id}.jpg`,
   duration: 1534,
   rating: 4.5,
@@ -149,6 +151,7 @@ expect('the fake key never appears in a response', !fetched.text.includes(FAKE_K
 const rows = worksOf(janeC);
 expect('scenes and movies are stored as separate kinds', rows.length === 5 && rows.filter((r) => r.type === 'scene').length === 3 && rows.filter((r) => r.type === 'movie').length === 2);
 expect('the Scene-typed row in the movies feed was dropped', !rows.some((r) => r.work_id === 'x-1'));
+expect('the stored backdrop is the TPDB-CDN background, not the studio CDN link', rows.find((r) => r.work_id === 'w-1')?.image_url === 'https://cdn.theporndb.net/w-1-bg.jpg');
 const aScene = rows.find((r) => r.work_id === 'w-2');
 expect('work fields are normalised', !!aScene && aScene.site_name === 'Studio Example' && aScene.poster_url?.includes('w-2.jpg') && JSON.parse(aScene.performers).includes('Jane Example') && JSON.parse(aScene.tags).includes('Anal'));
 
