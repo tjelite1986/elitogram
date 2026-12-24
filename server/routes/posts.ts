@@ -5,7 +5,7 @@ import { ah, HttpError, intParam, str } from '../http.js';
 import { creatorScopeSql, effectiveAudience, isScoped, parseClassify, refuseScoped, scopeOf, scopeSql } from '../audience.js';
 import { POST_COLS, POST_FROM, visible, parseCursor, cursorSql, nextCursor, hydratePosts, gridTiles, mentionOriginVisibleSql } from '../views.js';
 import { parseUpload } from '../media/upload.js';
-import { addMediaToPost, createPost, creatorIdentityRev, currentPostAudience, findCreatorByHandle, findCreatorByName, indexPost, moveMediaToAuthor, linkMentionsSafely, parseMentions, returnMediaHome, setPostHashtags, setPostMentions, withMoveLock, type Author } from '../library.js';
+import { addMediaToPost, createPost, creatorIdentityRev, currentPostAudience, findCreatorByHandle, findCreatorByName, indexPost, moveMediaToAuthor, linkMentionsSafely, parseMentions, returnMediaHome, setPostHashtags, setPostMentions, unstackPost, UnstackRefused, withMoveLock, type Author } from '../library.js';
 import { notify, notifyFollowers } from '../notify.js';
 import { profileReachable } from './creators.js';
 
@@ -569,6 +569,31 @@ posts.post('/posts/:id/restore', (req, res) => {
   indexPost(id);
   res.json({ ok: true, id });
 });
+
+/**
+ * Unstacks a post by hand, the counterpart to stacking with posts-merge:
+ * every item after the first becomes a post of its own, with the caption and
+ * classification copied exactly. Any post with more than one item can be
+ * unstacked, keyed carousels included — the original keeps its source key,
+ * the split-off posts carry none. Governed by the same right as editing or
+ * deleting the post; the split itself is checked again inside the move lock.
+ */
+posts.post(
+  '/posts/:id/unstack',
+  ah(async (req, res) => {
+    const id = intParam(req.params.id);
+    const row = loadVisiblePost(req, id);
+    if (!row) throw new HttpError(404, 'Post not found');
+    if (!canEditPost(req.user!, row)) throw new HttpError(403, 'Forbidden');
+    try {
+      const r = await unstackPost(id);
+      res.json({ ok: true, id, created: r.createdIds.length, posts: r.createdIds });
+    } catch (err) {
+      if (err instanceof UnstackRefused) throw new HttpError(err.status, err.message);
+      throw err;
+    }
+  }),
+);
 
 /**
  * Stacks posts by hand: merges the `from` posts into the `into` post, the
