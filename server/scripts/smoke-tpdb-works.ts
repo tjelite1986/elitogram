@@ -215,6 +215,16 @@ const remotePick = await call('POST', `/api/creators/${pickC}/performer/avatar`,
 expect('picking the source profile picture by its URL works', remotePick.status === 200);;
 const noLinkPick = await call('POST', `/api/creators/${otherC}/performer/avatar`, { adult: 1, body: { source: 'tpdb', image: gallery[0] } });
 expect('picking on a profile without that source is refused 404', noLinkPick.status === 404);
+const avatarResp = await fetch(`http://127.0.0.1:${port}/m/ca/${pickC}`, { headers: { cookie: adultCookie(1) } });
+expect('the avatar route demands revalidation (no-cache)', (avatarResp.headers.get('cache-control') || '').includes('no-cache'));
+const etag1 = avatarResp.headers.get('etag');
+const reval = await fetch(`http://127.0.0.1:${port}/m/ca/${pickC}`, { headers: { cookie: adultCookie(1), 'if-none-match': etag1 || '' } });
+expect('an unchanged avatar revalidates to 304', reval.status === 304);
+if (gallery.length > 1) {
+  await call('POST', `/api/creators/${pickC}/performer/avatar`, { adult: 1, body: { source: 'tpdb', image: gallery[1] } });
+  const avatarResp2 = await fetch(`http://127.0.0.1:${port}/m/ca/${pickC}`, { headers: { cookie: adultCookie(1), 'if-none-match': etag1 || '' } });
+  expect('a changed avatar is served fresh, not a 304', avatarResp2.status === 200 && avatarResp2.headers.get('etag') !== etag1);
+}
 const member = await call('POST', `/api/creators/${pickC}/performer/avatar`, { adult: 2, role: 'member', body: { source: 'tpdb', image: gallery[0] } });
 expect('a member without the profiles permission is refused', member.status === 403 || member.status === 404);
 

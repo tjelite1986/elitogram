@@ -123,7 +123,14 @@ function sendImageOr(req: Request, res: Response, rel: string | null, fallback: 
     return fallback();
   }
   if (!fs.existsSync(abs)) return fallback();
-  sendFile(req, res, abs, mimeFor(abs, 'image/jpeg'), 'private, max-age=3600');
+  // Avatars and banners live at a stable URL while their content
+  // changes (a new profile picture is picked or uploaded), so a
+  // time-based cache shows the old picture on every surface that uses
+  // the bare URL -- the People grid kept the previous avatar for up to
+  // an hour (field report 2026-12-24). no-cache revalidates on every
+  // use; sendFile's ETag answers 304 while the file is unchanged, so
+  // the revalidation is cheap and a changed picture shows at once.
+  sendFile(req, res, abs, mimeFor(abs, 'image/jpeg'), 'private, no-cache');
 }
 
 /**
