@@ -2,7 +2,12 @@
  * Smoke test for the TheNude covers package: the covers-list parser
  * (fixtures modelled on the real Eufrat covers list: two downloadable
  * covers and one EROUTIQUE placeholder item), cover-page parsing (main
- * cover picture + 15 numbered gallery pictures), the proxied thumbnail,
+ * cover picture + 15 numbered gallery pictures -- the gallery fixture
+ * mirrors the REAL raw cover-page HTML: an <a class="gallery-image-link">
+ * href to the full-size file wrapping an <img class="gallery-thumb">
+ * tn_<n>.jpg thumbnail; an earlier fixture invented a /thumbs/<n>.jpg
+ * gallery path the live site never sends, which hid the bug where every
+ * live album downloaded with only its cover picture), the proxied thumbnail,
  * and downloading an album as ONE keyed post on the creator -- with
  * dedupe on a second download, an honest partial count when some
  * gallery pictures fail, and nothing created when the cover picture
@@ -100,7 +105,22 @@ const coversPage2Html = () => `<html><head><title>Eufrat Covers page 2</title></
 </body></html>`;
 
 const galleryLinks = (coverId: string, count: number) =>
-  Array.from({ length: count }, (_, i) => `<a href="${base()}/admin/galleries/${coverId}/${i + 1}.jpg?ver=111"><img src="${base()}/admin/galleries/${coverId}/thumbs/${i + 1}.jpg?ver=111"></a>`).join('\n');
+  Array.from(
+    { length: count },
+    (_, i) =>
+      `<a class='gallery-image-link' href='${base()}/admin/galleries/${coverId}/${i + 1}.jpg?ver=111' title="Gallery picture - #${i + 1}">\n<img class="gallery-thumb" src='${base()}/admin/galleries/${coverId}/tn_${i + 1}.jpg?ver=111' width='130' height="195" alt="Gallery picture - #${i + 1}" />\n</a>`,
+  ).join('\n');
+
+// A cover page whose gallery strip carries ONLY the tn_<n>.jpg thumbnails
+// (no gallery-image-link hrefs): the parser must still derive the
+// full-size files from the tn_ names.
+const coverPageDHtml = () => `<html><head><title>Eufrat for AZIANI at theNude.com</title>
+<meta property="og:image" content="${base()}/admin/covers/aziani/23-09/cover-d.jpg"></head>
+<body>
+<img src="${base()}/admin/covers/aziani/23-09/cover-d.jpg">
+<div>6 images</div>
+${Array.from({ length: 6 }, (_, i) => `<img class="gallery-thumb" src='${base()}/admin/galleries/4444/tn_${i + 1}.jpg?ver=111'>`).join('\n')}
+</body></html>`;
 
 const coverPageAHtml = () => `<html><head><title>Eufrat Mai for ATKARCHIVES at theNude.com</title>
 <meta property="og:image" content="${base()}/admin/covers/atkarchives/26-07/07-04-4.Eufrat-Mai.jpg"></head>
@@ -213,6 +233,12 @@ expect(
   !!album && album.gallery_image_urls[0].endsWith('/admin/galleries/1361121/1.jpg?ver=111') && album.gallery_image_urls[14].endsWith('/admin/galleries/1361121/15.jpg?ver=111') && album.gallery_image_urls.every((u) => !u.includes('/thumbs/')),
 );
 
+// Regression for the live bug: the real raw cover page (gallery-image-link
+// hrefs + tn_<n>.jpg thumbs, no /thumbs/ anywhere) must yield cover + 15.
+expect('the real-shaped cover page yields 16 picture URLs in order', !!album && [album.cover_image_url, ...album.gallery_image_urls].length === 16 && album.gallery_image_urls.every((u, i) => u.endsWith(`/admin/galleries/1361121/${i + 1}.jpg?ver=111`)));
+const albumD = parseThenudeCoverPageHtml(coverPageDHtml(), 'https://www.thenude.com/cover/aziani/4444/eufrat-in-x');
+expect('tn_-only thumbnails derive their full-size files', !!albumD && albumD.gallery_image_urls.length === 6 && albumD.gallery_image_urls[0].endsWith('/admin/galleries/4444/1.jpg?ver=111') && albumD.gallery_image_urls.every((u) => !u.includes('tn_')));
+
 // --- App under test ---------------------------------------------------------------
 const USERS: Record<string, any> = {
   admin: { id: 1, username: 'admin', display_name: 'Admin', role: 'admin', permissions: [], has_pin: false },
@@ -302,6 +328,23 @@ expect('still exactly one post exists for cover A', (db.prepare('SELECT COUNT(*)
 const page1b = await call('GET', `/api/creators/${eufratC}/performer/thenude/covers?page=1`, { adult: 1 });
 const listA2 = page1b.j?.covers?.find((i: any) => i.cover_id === '1361121');
 expect('the list now marks cover A downloaded with its post', !!listA2 && listA2.downloaded === true && listA2.post_id === postA?.id);
+
+// --- Repair: a cover-only post (the live bug's shape) is completed ------------
+{
+  // Simulate a post created while the parser missed the gallery: strip
+  // cover A's post back to its cover picture, then download again.
+  const post = postByKey('thenude-cover:1361121');
+  db.prepare('DELETE FROM media WHERE post_id = ? AND position > 0').run(post.id);
+  expect('the stripped post holds only the cover picture', mediaOf(post.id).length === 1);
+  const dlR = await call('POST', `/api/creators/${eufratC}/performer/thenude/covers/download`, { adult: 1, body: dlBody(listA) });
+  expect('downloading again repairs instead of answering already', dlR.status === 200 && dlR.j?.repaired === true && dlR.j?.already === false);
+  expect('the repair reports the completed count', dlR.j?.fetched === 16 && dlR.j?.total === 16 && dlR.j?.added === 15);
+  const mediaR = mediaOf(post.id);
+  expect('the repaired post holds 16 media in order', mediaR.length === 16 && mediaR.every((m, i) => m.position === i));
+  const dlR2 = await call('POST', `/api/creators/${eufratC}/performer/thenude/covers/download`, { adult: 1, body: dlBody(listA) });
+  expect('a completed post answers already downloaded again', dlR2.status === 200 && dlR2.j?.already === true);
+  expect('the repair created no second post', (db.prepare('SELECT COUNT(*) AS n FROM posts WHERE source_key = ?').get('thenude-cover:1361121') as any).n === 1);
+}
 
 // --- Download album B: partial gallery failure -----------------------------------------
 const listB = page1.j?.covers?.find((i: any) => i.cover_id === '2222');

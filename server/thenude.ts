@@ -734,19 +734,28 @@ export function parseThenudeCoverPageHtml(html: string, coverUrl: string): Thenu
   }
   if (!coverImage) return null;
 
+  // The live cover page does NOT put gallery pictures under a /thumbs/
+  // folder. Raw HTML carries each preview as an
+  // <a class="gallery-image-link" href=".../admin/galleries/<id>/<n>.jpg?ver=...">
+  // whose href IS the full-size file, wrapping an
+  // <img class="gallery-thumb" src=".../admin/galleries/<id>/tn_<n>.jpg?ver=...">.
+  // (The /thumbs/<n>.jpg shape came from a rendered-page description and
+  // never matched raw HTML, so every live album parsed with an empty
+  // gallery and downloaded as a 1-picture post.) Accept all three shapes,
+  // deriving the full-size URL from either thumbnail form, deduped by
+  // picture number.
   const byNum = new Map<number, string>();
-  for (const m of html.matchAll(/(https?:\/\/[^\s"'<>]*?\/admin\/galleries\/(\d+)\/thumbs\/(\d+)\.jpg(?:\?[^\s"'<>]*)?)/gi)) {
-    if (m[2] !== ref.id) continue;
-    const n = Number(m[3]);
-    if (!byNum.has(n)) byNum.set(n, fullSizeUrl(m[1]));
-  }
+  const consider = (raw: string): void => {
+    const u = abs(raw);
+    if (!u) return;
+    const m = /\/admin\/galleries\/(\d+)\/(?:thumbs\/)?(?:tn_)?(\d+)\.jpg/i.exec(u);
+    if (!m || m[1] !== ref.id) return;
+    const n = Number(m[2]);
+    if (!byNum.has(n)) byNum.set(n, u.replace('/thumbs/', '/').replace('/tn_', '/'));
+  };
+  for (const m of html.matchAll(/(?:src|href)=["']([^"']+)/gi)) consider(m[1]);
   if (!byNum.size) {
-    for (const m of html.matchAll(/(?:src|href)=["']([^"']*\/admin\/galleries\/(\d+)\/thumbs\/(\d+)\.jpg[^"']*)/gi)) {
-      if (m[2] !== ref.id) continue;
-      const n = Number(m[3]);
-      const u = abs(m[1]);
-      if (u && !byNum.has(n)) byNum.set(n, fullSizeUrl(u));
-    }
+    for (const m of html.matchAll(/https?:\/\/[^\s"'<>]+?\.jpg(?:\?[^\s"'<>]*)?/gi)) consider(m[0]);
   }
   const gallery = [...byNum.entries()]
     .sort((a, b) => a[0] - b[0])
