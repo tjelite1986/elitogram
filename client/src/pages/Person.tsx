@@ -55,6 +55,24 @@ const LINK_SOURCES: { key: string; label: string; placeholder: string }[] = [
   { key: 'europornstar', label: 'EuroPornstar', placeholder: 'https://www.europornstar.com/Veronica-Da-Souza/' },
 ];
 
+const SOURCE_HOSTS: Record<string, string> = {
+  'iafd.com': 'iafd',
+  'boobpedia.com': 'boobpedia',
+  'adultfilmdatabase.com': 'afdb',
+  'europornstar.com': 'europornstar',
+  'thenude.com': 'thenude',
+};
+
+/** Which paste-a-link source a stored site URL belongs to, if any. */
+function sourceKeyForSiteUrl(url: string): string | null {
+  try {
+    const host = new URL(url).hostname.toLowerCase().replace(/^www\./, '');
+    return SOURCE_HOSTS[host] ?? null;
+  } catch {
+    return null;
+  }
+}
+
 interface Creator {
   id: number;
   handle: string;
@@ -330,6 +348,7 @@ export function Person() {
       {performerOpen && (
         <PerformerDialog
           c={c}
+          linked={performers}
           initialSource={performerSource}
           onClose={() => setPerformerOpen(false)}
           onDone={() => {
@@ -893,7 +912,7 @@ interface FavChange {
  * birthplaces on performer links that already exist (preview first;
  * nothing is written until Apply, and conflicts are never overwritten).
  */
-function PerformerDialog({ c, initialSource, onClose, onDone }: { c: Creator; initialSource: string; onClose: () => void; onDone: () => void }) {
+function PerformerDialog({ c, linked, initialSource, onClose, onDone }: { c: Creator; linked: PerformerMeta[]; initialSource: string; onClose: () => void; onDone: () => void }) {
   const [tab, setTab] = useState<'tpdb' | 'link'>(initialSource === 'tpdb' ? 'tpdb' : 'link');
   const [linkSource, setLinkSource] = useState<string>(initialSource === 'tpdb' ? 'thenude' : initialSource);
   const [q, setQ] = useState(c.display_name && c.display_name !== c.handle ? c.display_name : c.handle);
@@ -942,22 +961,46 @@ function PerformerDialog({ c, initialSource, onClose, onDone }: { c: Creator; in
     }
   };
 
-  const previewThenude = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const runPreview = async (source: string, url: string) => {
     setBusy(true);
     setError('');
     setTnCandidate(null);
     try {
       const r =
-        linkSource === 'thenude'
-          ? await post<{ candidate: ThenudeCandidate }>(`/api/creators/${c.id}/performer/thenude/preview`, { url: tnUrl })
-          : await post<{ candidate: ThenudeCandidate }>(`/api/creators/${c.id}/performer/web/preview`, { source: linkSource, url: tnUrl });
+        source === 'thenude'
+          ? await post<{ candidate: ThenudeCandidate }>(`/api/creators/${c.id}/performer/thenude/preview`, { url })
+          : await post<{ candidate: ThenudeCandidate }>(`/api/creators/${c.id}/performer/web/preview`, { source, url });
       setTnCandidate(r.candidate);
     } catch (err) {
       setError(errorText(err));
     } finally {
       setBusy(false);
     }
+  };
+
+  const previewThenude = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runPreview(linkSource, tnUrl);
+  };
+
+  // Sources this profile is not linked to yet, whose URLs another linked
+  // source already reported in its sites list (ThePornDB lists most of
+  // them): one tap previews the match instead of copy-pasting the URL.
+  const linkedSources = new Set(linked.map((p) => p.source));
+  const suggestions: { key: string; label: string; url: string }[] = [];
+  for (const p of linked) {
+    for (const site of p.sites) {
+      const key = sourceKeyForSiteUrl(site.url);
+      if (!key || linkedSources.has(key) || suggestions.some((x) => x.key === key)) continue;
+      suggestions.push({ key, label: sourceNameOf(key), url: site.url });
+    }
+  }
+
+  const pickSuggestion = (sg: { key: string; url: string }) => {
+    setTab('link');
+    setLinkSource(sg.key);
+    setTnUrl(sg.url);
+    void runPreview(sg.key, sg.url);
   };
 
   const attachThenude = async () => {
@@ -1017,6 +1060,21 @@ function PerformerDialog({ c, initialSource, onClose, onDone }: { c: Creator; in
     <Modal title={`Performer metadata for @${c.handle}`} onClose={onClose} wide>
       {!picked && !tnPicked ? (
         <>
+          {suggestions.length > 0 && !tnPicked && !picked && (
+            <div style={{ marginBottom: 12 }}>
+              <span className="label">Already known from her other profiles</span>
+              <div className="row wrap" style={{ gap: 8 }}>
+                {suggestions.map((sg) => (
+                  <button key={sg.key} type="button" className="btn secondary small" disabled={busy} onClick={() => pickSuggestion(sg)}>
+                    Link {sg.label}
+                  </button>
+                ))}
+              </div>
+              <p className="muted" style={{ fontSize: 12, margin: '6px 0 0' }}>
+                These URLs came from the sites list of a source already linked here — one tap fetches a preview, nothing is stored until you confirm.
+              </p>
+            </div>
+          )}
           <div className="row wrap" style={{ gap: 8, marginBottom: 12 }}>
             <button type="button" className={tab === 'tpdb' ? 'btn small' : 'btn secondary small'} onClick={() => setTab('tpdb')}>
               ThePornDB search
