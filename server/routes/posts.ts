@@ -641,6 +641,7 @@ posts.post('/posts-work', refuseScoped, requirePerm('profiles'), (req, res) => {
   if (!adultUnlocked(req)) throw new HttpError(403, 'Scenes and movies are 18+ data: unlock 18+ to match them');
   const creatorId = Number(req.body?.creator);
   if (!Number.isInteger(creatorId) || creatorId <= 0 || !Array.isArray(req.body?.ids)) throw new HttpError(400, 'Pick the posts and the profile');
+  if (!db.prepare('SELECT 1 FROM creators WHERE id = ? AND adult = 1').get(creatorId)) throw new HttpError(400, 'Scenes and movies can only be matched on an 18+ profile');
   const wanted = [...new Set((req.body.ids as unknown[]).map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 1000);
   const seen = db.prepare(`SELECT p.id ${POST_FROM} WHERE p.id = ? AND p.creator_id = ? AND ${visible(req)}`).pluck();
   const ids = wanted.filter((id) => seen.get(id, creatorId) !== undefined);

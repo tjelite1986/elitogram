@@ -472,10 +472,16 @@ creators.get('/creators/:handle/posts', (req, res) => {
   // ?kind=scene|movie keeps the posts matched to a work of that kind, and
   // a matched post is listed there only, not among the photos and videos.
   const kind = typeof req.query.kind === 'string' && ['image', 'video', 'scene', 'movie'].includes(req.query.kind) ? req.query.kind : null;
+  // A match is 18+ data of an 18+ profile: without 18+ unlocked, or on a
+  // profile that is not 18+ (any longer), it is as if nothing were matched.
+  // It also counts only while the post is still this profile's.
+  const matches = !!c.adult && adultUnlocked(req);
+  const matched = 'EXISTS (SELECT 1 FROM post_works w WHERE w.post_id = p.id AND w.creator_id = p.creator_id';
   if (kind === 'image' || kind === 'video') {
-    only += ` AND EXISTS (SELECT 1 FROM media m WHERE m.post_id = p.id AND m.kind = '${kind}') AND NOT EXISTS (SELECT 1 FROM post_works w WHERE w.post_id = p.id)`;
+    only += ` AND EXISTS (SELECT 1 FROM media m WHERE m.post_id = p.id AND m.kind = '${kind}')`;
+    if (matches) only += ` AND NOT ${matched})`;
   } else if (kind) {
-    only += ` AND EXISTS (SELECT 1 FROM post_works w WHERE w.post_id = p.id AND w.kind = '${kind}')`;
+    only += matches ? ` AND ${matched} AND w.kind = '${kind}')` : ' AND 0';
   }
   const rows = db
     .prepare(`SELECT p.id, p.created_at ${POST_FROM} WHERE p.creator_id = ? AND ${visible(req)} ${only} AND ${cur.sql} ORDER BY p.created_at DESC, p.id DESC LIMIT ${limit}`)
