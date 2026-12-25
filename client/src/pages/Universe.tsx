@@ -53,6 +53,28 @@ const labels: Record<string, string> = {
 const cover = (url: string) =>
   url.startsWith('/') && !url.startsWith('//') ? url : '/api/performers/img?u=' + encodeURIComponent(url);
 
+// Merge display values only. Keep the original data on each source card.
+function factValue(field: string, raw: string) {
+  const value = raw.trim().replace(/\s+/g, ' ');
+  if (field === 'gender') {
+    if (/^(female|woman|kvinna)$/i.test(value)) return 'Kvinna';
+    if (/^(male|man)$/i.test(value)) return 'Man';
+  }
+  if (field === 'height') {
+    const metric = value.match(/^(\d+(?:[.,]\d+)?)\s*cm$/i);
+    if (metric) return Number(metric[1].replace(',', '.')) + ' cm';
+    const imperial = value.match(
+      /^(\d)\s*(?:feet|foot|ft|['′])\s*,?\s*(\d{1,2})\s*(?:inch(?:es)?|in|["″])(?:\s*\((\d+)\s*cm\))?$/i,
+    );
+    if (imperial && Number(imperial[2]) < 12) {
+      const cm = Math.round((Number(imperial[1]) * 12 + Number(imperial[2])) * 2.54);
+      if (!imperial[3] || Number(imperial[3]) === cm) return cm + ' cm';
+    }
+  }
+  if (field === 'birthplace') return value.replace(/\s*,\s*/g, ', ');
+  return value.replace(/^(\d+)\s*kg$/i, '$1 kg').replace(/^(\d{4}-\d{2}-\d{2}) \(age \d+\)$/, '$1');
+}
+
 export function Universe({ c, sources, tab, kind, bust, change, edit, follow }: Props) {
   const { can } = useSession();
   const linked = sources.find((p) => p.source === 'tpdb');
@@ -110,10 +132,7 @@ export function Universe({ c, sources, tab, kind, bust, change, edit, follow }: 
       setMessage('');
       setWorks([]);
       setPhotos([]);
-      const [a, d] = await Promise.all([
-        read(root + '/posts?kind=image'),
-        worksAllowed ? read(catalog) : null,
-      ]);
+      const [a, d] = await Promise.all([read(root + '/posts?kind=image'), worksAllowed ? read(catalog) : null]);
       if (ctrl.signal.aborted) return;
       setPhotos(a?.items?.filter((t: Tile) => t.kind === 'image').slice(0, 3) || []);
       setWorks(d?.catalog || []);
@@ -136,14 +155,24 @@ export function Universe({ c, sources, tab, kind, bust, change, edit, follow }: 
     for (const [key, raw] of Object.entries(values)) {
       if (!raw) continue;
       const k = key === 'birthday' ? 'born' : key;
-      const v = raw
-        .trim()
-        .replace(/^(\d+)\s*cm$/i, '$1 cm')
-        .replace(/^(\d+)\s*kg$/i, '$1 kg')
-        .replace(/^(\d{4}-\d{2}-\d{2}) \(age \d+\)$/, '$1');
       const group = fields.get(k) ?? new Map<string, string[]>();
+      const value = factValue(k, raw);
+      if (!value) continue;
+      const v =
+        k === 'birthplace' ? ([...group.keys()].find((x) => x.toLowerCase() === value.toLowerCase()) ?? value) : value;
       group.set(v, [...new Set([...(group.get(v) || []), p.source])]);
       fields.set(k, group);
+    }
+  }
+  // Country-only sources support the country, not a particular city.
+  const places = fields.get('birthplace');
+  const broader: string[] = [];
+  if (places) {
+    for (const [place, from] of places) {
+      if ([...places.keys()].some((other) => other.toLowerCase().endsWith(', ' + place.toLowerCase()))) {
+        broader.push(place + ' · ' + from.join(' · '));
+        places.delete(place);
+      }
     }
   }
   const personal = ['born', 'birthplace', 'nationality', 'height', 'gender', 'astrology', 'ethnicity', 'born_text'];
@@ -179,6 +208,7 @@ export function Universe({ c, sources, tab, kind, bust, change, edit, follow }: 
             <dd>
               {first}
               {all && <small>{from.join(' · ')}</small>}
+              {all && field === 'birthplace' && broader.map((note) => <small key={note}>Endast {note}</small>)}
               {all && entries.length > 1 && (
                 <details>
                   <summary>Jämför {entries.length} värden</summary>
