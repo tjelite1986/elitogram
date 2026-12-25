@@ -44,7 +44,8 @@ export interface ThenudeRef {
 
 /**
  * Strict profile-URL validation: https only, the thenude.com hosts only,
- * and a /<Name>_<numericId>.htm path only. Anything else is refused
+ * and a /<Name>_<numericId>.htm path only (the name may be empty:
+ * /_<numericId>.htm). Anything else is refused
  * before any fetch happens.
  */
 export function parseThenudeUrl(raw: unknown): ThenudeRef | null {
@@ -66,7 +67,9 @@ export function parseThenudeUrl(raw: unknown): ThenudeRef | null {
   } catch {
     return null;
   }
-  const m = /^\/([A-Za-z0-9][A-Za-z0-9.' -]*)_(\d+)\.htm$/.exec(path);
+  // The name part is decoration: TheNude serves the same profile for the id
+  // alone, and links some profiles that way (https://www.thenude.com/_8581.htm).
+  const m = /^\/((?:[A-Za-z0-9][A-Za-z0-9.' -]*)?)_(\d+)\.htm$/.exec(path);
   if (!m) return null;
   return { id: m[2], url: `https://www.thenude.com/${encodeURIComponent(m[1])}_${m[2]}.htm` };
 }

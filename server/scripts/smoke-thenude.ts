@@ -179,6 +179,9 @@ expect('http is refused', parseThenudeUrl('http://www.thenude.com/Eufrat_3278.ht
 const refMulti = parseThenudeUrl('https://www.thenude.com/Veronica%20da%20Souza_50.htm');
 expect('a multi-word name URL (%20) validates with id 50', !!refMulti && refMulti.id === '50' && refMulti.url === 'https://www.thenude.com/Veronica%20da%20Souza_50.htm');
 expect('a multi-word name URL (literal spaces) validates the same', parseThenudeUrl('https://www.thenude.com/Veronica da Souza_50.htm')?.id === '50');
+const refBare = parseThenudeUrl('https://www.thenude.com/_8581.htm');
+expect('a profile URL without the name part validates', refBare?.id === '8581' && refBare?.url === 'https://www.thenude.com/_8581.htm');
+expect('a name-less URL still needs a numeric id', parseThenudeUrl('https://www.thenude.com/_.htm') === null && parseThenudeUrl('https://www.thenude.com/_abc.htm') === null);
 expect('a path with extra segments is still refused', parseThenudeUrl('https://www.thenude.com/Veronica%20da%20Souza_50.htm/evil') === null);
 expect('another host is refused', parseThenudeUrl('https://evil.example.com/Eufrat_3278.htm') === null);
 expect('a non-profile path is refused', parseThenudeUrl('https://www.thenude.com/index.php?page=favourites') === null);
