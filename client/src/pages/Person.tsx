@@ -1116,7 +1116,7 @@ function PerformerSection({ c, p, onUnlink, onChangeMatch, onReload }: { c: Crea
           )}
         </>
       )}
-      {p.source === 'tpdb' && <WorksBlock c={c} />}
+      {p.source === 'tpdb' && <WorksBlock key={String(p.tpdb_id ?? '')} c={c} />}
       {can('profiles') && (
         <div style={{ marginTop: 16, borderTop: '1px solid var(--border, #333)', paddingTop: 10 }}>
           <div className="muted" style={{ fontSize: 12 }}>

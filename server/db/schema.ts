@@ -480,6 +480,12 @@ export const migrations: string[] = [
   ALTER TABLE creator_performer_works ADD COLUMN poster_path TEXT;
   ALTER TABLE creator_performer_works ADD COLUMN image_path TEXT;
   `,
+  // Stacks built by hand (posts-merge) are marked, so the automatic unstack
+  // sweep, which exists to split the old folder-import stacks, leaves them
+  // alone. Additive; existing rows are unmarked.
+  `
+  ALTER TABLE posts ADD COLUMN manual_stack INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 

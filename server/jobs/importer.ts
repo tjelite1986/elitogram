@@ -285,15 +285,26 @@ async function filesUnder(dir: string, base: string, out: string[]): Promise<voi
  * inside one) goes away when every media file that was in it has been handled
  * — imported, already known, or rejected and moved out — and no media file
  * remains in it: a file that is still too new, or one no creator matched,
- * keeps its folder. Removal is recursive, so a leftover file that is neither
- * media nor a recognised sidecar (the kind that used to keep an otherwise
- * empty folder alive forever) goes with it, and each such file is named in
- * the log. Folders left empty are pruned too. The import root itself and the
- * dot-folders (.processed, .rejected, .dedupe-held) are never removed, every
- * path is checked to stay under the import folder, and the caller never calls
- * this on a run that was stopped early.
+ * keeps its folder. A leftover file that is neither media nor a recognised
+ * sidecar (the kind that used to keep an otherwise empty folder alive
+ * forever) goes with the folder, and each such file is named in the log —
+ * but only a leftover this run actually accounted for: it was in the run's
+ * own scan, was old enough then, has not changed since, is not in `keep`
+ * (files the run read but could not handle), and is not a sidecar younger
+ * than a day that no media claimed. Anything else — a file that
+ * arrived or was rewritten while the run worked, a hidden or partial file, a
+ * file deeper than the scan goes, a link — keeps its folder for a later run.
+ * Nothing is removed recursively: the vetted leftovers are unlinked one by
+ * one and the folders are then removed only if empty, so a file landing in
+ * the middle of the cleanup survives it. Folders left empty are pruned too.
+ * The import root itself and the dot-folders (.processed, .rejected,
+ * .dedupe-held) are never removed, every path is checked to stay under the
+ * import folder, and the caller never calls this on a run that was stopped
+ * early.
  */
-async function cleanupImportDirs(ctx: JobContext, files: PendingFile[]): Promise<number> {
+const ORPHAN_SIDECAR_GRACE_MS = 24 * 60 * 60 * 1000;
+
+async function cleanupImportDirs(ctx: JobContext, files: PendingFile[], keep: ReadonlySet<string> = new Set()): Promise<number> {
   const root = path.resolve(config.importDir);
   const addAncestors = (set: Set<string>, abs: string) => {
     let d = path.dirname(abs);
@@ -304,7 +315,9 @@ async function cleanupImportDirs(ctx: JobContext, files: PendingFile[]): Promise
   };
   const mediaDirs = new Set<string>();
   const seenDirs = new Set<string>();
+  const scanned = new Map<string, PendingFile>();
   for (const f of files) {
+    scanned.set(path.resolve(f.abs), f);
     addAncestors(seenDirs, f.abs);
     if (MEDIA_EXT.test(f.rel)) addAncestors(mediaDirs, f.abs);
   }
@@ -331,13 +344,46 @@ async function cleanupImportDirs(ctx: JobContext, files: PendingFile[]): Promise
     if (await hasMediaUnder(resolved)) continue;
     const leftovers: string[] = [];
     await filesUnder(resolved, resolved, leftovers);
-    await fsp.rm(resolved, { recursive: true, force: true }).catch(() => undefined);
-    if (!fs.existsSync(resolved)) {
+    // Only leftovers this run accounted for may go with the folder.
+    let unhandled: string | null = null;
+    for (const l of leftovers) {
+      const abs = path.join(resolved, l);
+      const seen = scanned.get(abs);
+      const cur = await fsp.lstat(abs).catch(() => null);
+      if (!cur) continue; // gone on its own since the listing
+      // A sidecar nothing claimed may be ahead of media that is still on its
+      // way (the sidecar is written first), so it is given a day.
+      const waiting = /\.(json|txt)$/i.test(l) && Date.now() - cur.mtimeMs < ORPHAN_SIDECAR_GRACE_MS;
+      if (!seen || seen.young || waiting || keep.has(abs) || !cur.isFile() || cur.mtimeMs !== seen.mtime || cur.size !== seen.size) {
+        unhandled = l;
+        break;
+      }
+    }
+    if (unhandled !== null) {
+      ctx.log(`Kept import folder ${rel}: ${unhandled} was not handled by this run`);
+      continue;
+    }
+    for (const l of leftovers) await fsp.unlink(path.join(resolved, l)).catch(() => undefined);
+    if (await removeEmptyTree(resolved)) {
       removed++;
       ctx.log(`Removed imported folder ${rel}${leftovers.length ? ` (with leftover files: ${leftovers.join(', ')})` : ''}`);
     }
   }
   return removed;
+}
+
+/**
+ * Removes `dir` and the folders under it, but only while they are empty:
+ * rmdir refuses a folder that still holds anything, so a file that arrived
+ * after the caller's checks keeps its folder (and every folder above it).
+ */
+async function removeEmptyTree(dir: string): Promise<boolean> {
+  const entries = await fsp.readdir(dir, { withFileTypes: true }).catch(() => [] as fs.Dirent[]);
+  for (const e of entries) if (e.isDirectory()) await removeEmptyTree(path.join(dir, e.name));
+  return fsp.rmdir(dir).then(
+    () => true,
+    () => false,
+  );
 }
 
 export async function runImport(ctx: JobContext): Promise<string> {
@@ -508,19 +554,23 @@ export async function runImport(ctx: JobContext): Promise<string> {
   for (const s of sidecars) await setAside(s, DONE_DIR);
   // Leftover JSON files that describe a profile rather than a post.
   let profiles = 0;
+  // Profile files this run read but could not apply: the cleanup keeps them.
+  const unhandled = new Set<string>();
   for (const f of files.filter((x) => !x.young && /\.json$/i.test(x.rel) && !sidecars.has(x.abs))) {
     const j = await readJson(f.abs);
     if (j?.kind !== 'profile') continue;
     if (await applyProfile(f, j, ctx)) {
       profiles++;
       await setAside(f.abs, DONE_DIR);
+    } else {
+      unhandled.add(path.resolve(f.abs));
     }
   }
   for (const u of unmatched.slice(0, 50)) ctx.log(`Unmatched ${u}`);
   // Source-folder cleanup runs last, and never on a run stopped early: a
   // stopped run has not handled everything its folders held.
   let cleaned = 0;
-  if (!ctx.stopped()) cleaned = await cleanupImportDirs(ctx, files);
+  if (!ctx.stopped()) cleaned = await cleanupImportDirs(ctx, files, unhandled);
   const parts = [`${posts} posts / ${media} files imported`];
   if (newCreators) parts.push(`${newCreators} new creators`);
   if (known) parts.push(`${known} already in the library`);

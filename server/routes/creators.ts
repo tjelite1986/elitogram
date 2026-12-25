@@ -16,7 +16,7 @@ import { thenude, thenudeCovers, parseThenudeUrl, parseThenudeCoverUrl, parseThe
 import { tpdbStatus } from './tpdb.js';
 import { squareAvatar } from '../jobs/maintenance.js';
 import { cachePerformerImages, removePerformerImageFiles, performerImageFile } from '../media/performerImages.js';
-import { startWorkImageCaching, removeWorkImageFiles } from '../media/workImages.js';
+import { startWorkImageCaching, removeWorkImageFiles, uniqueImageStamp } from '../media/workImages.js';
 import { getWebPerformer, isWebSource, parseWebUrl, WEB_SOURCES, WebSourceError, type WebMeta } from '../websources.js';
 
 export const creators = Router();
@@ -813,12 +813,46 @@ function webStatus(e: WebSourceError): number {
  * locally first so the stored paths are the ones that actually arrived, and
  * the creator's own fields are only ever filled while empty.
  */
-async function storePerformerMeta(c: any, meta: StoredPerformer): Promise<void> {
+const storingPerformer = new Map<number, Promise<unknown>>();
+
+/**
+ * One store per creator at a time. Two that overlapped (a double refresh,
+ * a refresh during a change-match) would each replace the gallery the
+ * other had not stored yet, and the loser's downloaded files would stay on
+ * disk with no row listing them.
+ */
+function storePerformerMeta(c: any, meta: StoredPerformer): Promise<void> {
+  const before = storingPerformer.get(c.id) ?? Promise.resolve();
+  const mine = before.then(
+    () => storePerformerMetaNow(c, meta),
+    () => storePerformerMetaNow(c, meta),
+  );
+  storingPerformer.set(c.id, mine);
+  const done = () => {
+    if (storingPerformer.get(c.id) === mine) storingPerformer.delete(c.id);
+  };
+  mine.then(done, done);
+  return mine;
+}
+
+async function storePerformerMetaNow(c: any, meta: StoredPerformer): Promise<void> {
   const fetchedAt = now();
-  const previous = db.prepare('SELECT images FROM creator_performer_meta WHERE creator_id = ? AND source = ?').get(c.id, meta.source) as any;
-  const replaced = previous ? parseStringArray(previous.images) : [];
-  const images = await cachePerformerImages(c.id, meta.image_urls, fetchedAt);
-  db.transaction(() => {
+  // The stamp names the files; unique, so two sources stored in the same
+  // millisecond never write the same names.
+  const images = await cachePerformerImages(c.id, meta.image_urls, uniqueImageStamp());
+  let replaced: string[] = [];
+  let staleWorks: { poster_path: string | null; image_path: string | null }[] = [];
+  const store = db.transaction(() => {
+    // Read here, after the download: this is the row the insert replaces.
+    const previous = db.prepare('SELECT images, tpdb_id, source_id FROM creator_performer_meta WHERE creator_id = ? AND source = ?').get(c.id, meta.source) as any;
+    replaced = previous ? parseStringArray(previous.images) : [];
+    // A link that now points at a different performer (change-match) takes
+    // nothing of the old one along: its stored filmography goes with it.
+    const samePerformer = !previous || (meta.source === 'tpdb' ? previous.tpdb_id === meta.tpdb_id : (previous.source_id ?? null) === (meta.source_id ?? null));
+    if (!samePerformer) {
+      staleWorks = db.prepare('SELECT poster_path, image_path FROM creator_performer_works WHERE creator_id = ? AND source = ?').all(c.id, meta.source) as typeof staleWorks;
+      db.prepare('DELETE FROM creator_performer_works WHERE creator_id = ? AND source = ?').run(c.id, meta.source);
+    }
     db.prepare(
       `INSERT INTO creator_performer_meta (creator_id, tpdb_id, slug, name, image_url, bio, rating, born, nationality, gender, birthplace, aliases, extras, images, fetched_at, updated_at, source, source_id, source_url)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -853,7 +887,15 @@ async function storePerformerMeta(c: any, meta: StoredPerformer): Promise<void> 
     // local data and wins over TPDB, as with an imported profile sidecar.
     if (!c.display_name || c.display_name === c.handle) db.prepare('UPDATE creators SET display_name = ? WHERE id = ?').run(meta.name.slice(0, 120), c.id);
     if (!c.bio && meta.bio) db.prepare('UPDATE creators SET bio = ? WHERE id = ?').run(meta.bio.slice(0, 2000), c.id);
-  })();
+  });
+  try {
+    store();
+  } catch (err) {
+    // Nothing was stored, so nothing lists the pictures just downloaded.
+    await removePerformerImageFiles(images);
+    throw err;
+  }
+  void removeWorkImageFiles(staleWorks.flatMap((r) => [r.poster_path, r.image_path]));
   // A missing picture is filled from the performer image through the same
   // squareAvatar pipeline the importer uses. Best effort: a picture TPDB
   // or the network will not give never fails the link itself.
@@ -1635,10 +1677,15 @@ creators.post(
       throw e;
     }
     const fetchedAt = now();
-    const replacedPaths = db
-      .prepare("SELECT poster_path, image_path FROM creator_performer_works WHERE creator_id = ? AND source = 'tpdb'")
-      .all(c.id) as { poster_path: string | null; image_path: string | null }[];
+    let replacedPaths: { poster_path: string | null; image_path: string | null }[] = [];
     db.transaction(() => {
+      // The walk above took a while: the link may have been changed to a
+      // different performer or removed meanwhile, and these would then be
+      // somebody else's works.
+      if (tpdbLinkRow(c.id)?.tpdb_id !== link.tpdb_id) throw new HttpError(409, 'The linked performer changed while the filmography was being fetched; fetch it again');
+      replacedPaths = db
+        .prepare("SELECT poster_path, image_path FROM creator_performer_works WHERE creator_id = ? AND source = 'tpdb'")
+        .all(c.id) as typeof replacedPaths;
       db.prepare("DELETE FROM creator_performer_works WHERE creator_id = ? AND source = 'tpdb'").run(c.id);
       const ins = db.prepare(
         `INSERT INTO creator_performer_works (creator_id, source, work_id, type, title, date, site_name, url, poster_url, image_url, duration, rating, performers, tags, fetched_at)

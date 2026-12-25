@@ -2,6 +2,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { APP_DIRS, mediaAbs, sniffBuffer } from './files.js';
 import { MAX_PERFORMER_IMAGES } from '../tpdb.js';
+import { writeImageFile } from './workImages.js';
 
 /**
  * Local caching of ThePornDB performer pictures.
@@ -68,9 +69,7 @@ export async function cachePerformerImages(
       const sniffed = sniffBuffer(buf);
       if (!sniffed || sniffed.kind !== 'image') continue;
       const name = `p${creatorId}_${stamp}_${served.length}${sniffed.ext}`;
-      const abs = mediaAbs(path.join(APP_DIRS.performers, name));
-      await fsp.mkdir(path.dirname(abs), { recursive: true });
-      await fsp.writeFile(abs, buf);
+      await writeImageFile(mediaAbs(path.join(APP_DIRS.performers, name)), buf);
       served.push(`/m/pf/${name}`);
     } catch {
       /* one bad picture never fails the link; the gallery keeps the rest */

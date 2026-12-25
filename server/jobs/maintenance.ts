@@ -7,6 +7,7 @@ import { config } from '../config.js';
 import { db, now } from '../db/index.js';
 import { APP_DIRS, mediaAbs, mediaIdentity, mediaRel, uniqueTarget } from '../media/files.js';
 import { dHash } from '../media/probe.js';
+import { sweepOrphanImageFiles } from '../media/workImages.js';
 import { BACKFILL_CURSOR_KEY, indexPost, metadataBackfillApply, unstackPost, type BackfillPassReport } from '../library.js';
 import { cookieFor } from '../sync/cookies.js';
 import { runProc } from '../sync/runner.js';
@@ -239,13 +240,15 @@ export async function runBackup(ctx: JobContext): Promise<string> {
   return `Backup ${path.basename(dest)} (${(size / 1048576).toFixed(1)} MB), ${remove.length} old removed, ${all.length - remove.length} kept`;
 }
 
-export function runDbMaintenance(): Promise<string> {
+export async function runDbMaintenance(): Promise<string> {
+  // Cached performer and filmography pictures nothing lists any more.
+  const orphans = await sweepOrphanImageFiles().catch(() => 0);
   const sessions = db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(now()).changes;
   const notes = db.prepare('DELETE FROM notifications WHERE created_at < ? AND read_at IS NOT NULL').run(now() - 90 * 86_400_000).changes;
   db.prepare("INSERT INTO search_fts(search_fts) VALUES('optimize')").run();
   db.pragma('optimize');
   db.pragma('wal_checkpoint(TRUNCATE)');
-  return Promise.resolve(`${sessions} expired sessions and ${notes} old notifications removed; search index optimised; WAL checkpointed`);
+  return `${sessions} expired sessions and ${notes} old notifications removed; search index optimised; WAL checkpointed${orphans ? `; ${orphans} unlisted cached pictures removed` : ''}`;
 }
 
 // --- Avatars ------------------------------------------------------------------
@@ -354,13 +357,16 @@ const UNSTACK_SWEEP_MIN_MEDIA = 10;
  * image_N files into one post) and still hold more than 10 items are
  * unstacked into one post per item, oldest first. Keyed posts are real
  * carousels and are never touched here — unstacking one of those is a manual
- * choice in the post menu. At most 25 posts per run so the Pi stays
+ * choice in the post menu. Albums made by hand are never touched either: a
+ * stack built with posts-merge (manual_stack), a post somebody uploaded, and a
+ * user's own post. At most 25 posts per run so the Pi stays
  * responsive; the next run continues with what is left.
  */
 export async function runUnstackSweep(ctx: JobContext): Promise<string> {
   const ids = db
     .prepare(
       `SELECT p.id FROM posts p WHERE p.source_key IS NULL AND p.deleted = 0
+       AND p.manual_stack = 0 AND p.uploader_id IS NULL AND p.user_id IS NULL
        AND (SELECT COUNT(*) FROM media m WHERE m.post_id = p.id) > ?
        ORDER BY p.created_at ASC, p.id ASC LIMIT ?`,
     )

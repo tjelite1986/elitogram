@@ -663,8 +663,9 @@ posts.post(
  * carousels stay intact. The media rows move over in order, appended after
  * the target's current last item; the emptied posts are soft-deleted exactly
  * as the post-delete path deletes them. The audience only ever tightens: 18+
- * if any merged post is 18+, and a general target whose new items are not
- * themselves general is held for review instead of showing them as general.
+ * if any merged post is 18+, a general target whose new items are not
+ * themselves general is held for review instead of showing them as general,
+ * and a merged post that was held for review holds the whole stack.
  * Like creators-merge, this is a moderation action: it moves every media row
  * of the source posts, including ones a scoped caller cannot see.
  */
@@ -716,8 +717,13 @@ posts.post(
           // general: a merged post that is not itself general holds the
           // stack for review. 18+ is carried by the flag above either way.
           if (audience === 'general' && p.audience !== 'general') audience = 'review';
+          // A post held for review keeps its hold wherever its items go: a
+          // target that is not classified itself would otherwise show them
+          // through its creator's general classification.
+          if (p.audience === 'review') audience = 'review';
         }
-        db.prepare('UPDATE posts SET adult = ?, audience = ? WHERE id = ?').run(adult, audience, intoId);
+        // Marked as built by hand, so the automatic unstack sweep never splits it.
+        db.prepare('UPDATE posts SET adult = ?, audience = ?, manual_stack = 1 WHERE id = ?').run(adult, audience, intoId);
         // The emptied posts are deleted the same way the post-delete path
         // deletes a post: soft delete, then reindex (done below).
         const del = db.prepare('UPDATE posts SET deleted = 1, deleted_at = ? WHERE id = ?');
