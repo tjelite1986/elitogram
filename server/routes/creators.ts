@@ -1806,6 +1806,21 @@ creators.get(
   requirePerm('profiles'),
   ah(async (req, res) => {
     const c = loadCreatorById(req, intParam(req.params.id));
+    if (req.query.overview === '1') {
+      if (!c.adult || !adultUnlocked(req) || !tpdbLinkRow(c.id)) throw new HttpError(404, 'Profile not found');
+      const matches = db.prepare(`SELECT w.work_id, w.kind, MIN(p.id) AS post
+        ${POST_FROM} JOIN post_works w ON w.post_id = p.id AND w.creator_id = p.creator_id
+        WHERE p.creator_id = ? AND w.source = 'tpdb' AND ${visible(req)}
+        GROUP BY w.work_id, w.kind`).all(c.id) as {work_id:string; kind:string; post:number}[];
+      const local = new Map(matches.map(m => [m.kind + ':' + m.work_id, m.post]));
+      const works = db.prepare(`SELECT work_id,type,title,date,performers,poster_path,image_path,poster_url,image_url
+        FROM creator_performer_works WHERE creator_id = ? AND source = 'tpdb' ORDER BY date DESC, work_id`).all(c.id) as WorkRow[];
+      res.set('Cache-Control', 'private, no-store').json({catalog: works.map(w => ({
+        title:w.title, type:w.type, year:w.date?.slice(0,4), cast:parseStringArray(w.performers),
+        cover:w.poster_path || w.image_path || w.poster_url || w.image_url, post:local.get(w.type + ':' + w.work_id)
+      }))});
+      return;
+    }
     const page = Math.max(1, intParam(req.query.page ? String(req.query.page) : '1'));
     const perPage = Math.min(120, Math.max(1, Number(req.query.per_page) || 60));
     const type = req.query.type === 'movie' ? 'movie' : 'scene';

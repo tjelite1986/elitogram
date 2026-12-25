@@ -1,11 +1,11 @@
+import { Universe } from './Universe';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { del, get, patch, post, upload, type Tile } from '../api';
 import { Grid } from '../components/Grid';
-import { Icon } from '../icons';
-import { Avatar, Modal, Switch, errorText, useConfirm, useInfinite, usePageTitle, useSession, useToast } from '../ui';
+import { Modal, Switch, errorText, useConfirm, useInfinite, usePageTitle, useSession, useToast } from '../ui';
 
-interface PerformerMeta {
+export interface PerformerMeta {
   tpdb_id: string;
   source: string;
   source_id: string | null;
@@ -73,7 +73,7 @@ function sourceKeyForSiteUrl(url: string): string | null {
   }
 }
 
-interface Creator {
+export interface Creator {
   id: number;
   handle: string;
   display_name: string;
@@ -130,28 +130,19 @@ export function Person() {
   const [onlyStacks, setOnlyStacks] = useState(false);
   const [sourceTab, setSourceTab] = useState('all');
   const [params, setParams] = useSearchParams();
-  // The profile is split into three tabs. Profile and Scenes/Movies are
-  // metadata read from the linked sources; Media is the files in the
-  // library: Photos, Videos, and the Scenes and Movies one owns. The tab
-  // lives in the URL, so coming back from a post lands on the tab it was
-  // opened from.
   const linkedSources = c ? (c.performers?.length ? c.performers : c.performer ? [c.performer] : []) : null;
   const hasWorks = !!linkedSources?.some((p) => p.source === 'tpdb');
   const wantedTab = params.get('tab');
-  const tab: 'profile' | 'works' | 'media' | null = !linkedSources
-    ? null
-    : wantedTab === 'media' || wantedTab === 'profile' || (wantedTab === 'works' && hasWorks)
-      ? (wantedTab as 'profile' | 'works' | 'media')
-      : linkedSources.length > 0
-        ? 'profile'
-        : 'media';
+  const tab = !c ? null : wantedTab === 'media' || wantedTab === 'profile' || wantedTab === 'facts' || (wantedTab === 'works' && hasWorks) ? wantedTab : 'overview';
   const wantedKind = params.get('kind');
   const mediaKind: MediaKind = wantedKind === 'video' || wantedKind === 'scene' || wantedKind === 'movie' ? wantedKind : 'image';
   // Scenes and Movies list the posts matched to a work in the filmography.
   const ownedWork = mediaKind === 'scene' || mediaKind === 'movie';
   const [matching, setMatching] = useState(false);
-  const setTab = (next: { tab?: string; kind?: string }) => {
+  const setTab = (next: { tab?: string; kind?: string; title?: string }) => {
     const p = new URLSearchParams(params);
+    p.delete('title');
+    if (next.tab && !next.kind) p.delete('kind');
     for (const [k, v] of Object.entries(next)) p.set(k, v);
     setParams(p, { replace: true });
     setSelected([]);
@@ -332,50 +323,9 @@ export function Person() {
   };
 
   return (
-    <div className="page">
-      {c.has_banner && <img className="banner" src={`${c.banner}?v=${bust}`} alt="" />}
-      <div className={`profile-head${c.has_banner ? '' : ' no-banner'}`}>
-        <Avatar src={`${c.avatar}?v=${bust}`} size={96} />
-        <div className="grow" />
-        <div className="row wrap" style={{ justifyContent: 'flex-end' }}>
-          <button className={`btn small${c.following ? ' secondary' : ''}`} onClick={follow}>
-            {c.following ? 'Following' : 'Follow'}
-          </button>
-          <button className="btn secondary small" onClick={() => setEditing(true)}>
-            <Icon name="edit" style={{ width: 16, height: 16 }} /> Edit
-          </button>
-        </div>
-      </div>
-      <div className="profile-meta">
-        <h2>
-          {c.display_name || c.handle} {c.adult && <span className="pill adult">18+</span>}
-        </h2>
-        <div className="muted">
-          @{c.handle}
-          {c.aliases.length > 0 && <> · also {c.aliases.join(', ')}</>}
-        </div>
-        <div className="profile-stats">
-          <span>
-            <b>{c.post_count}</b> posts
-          </span>
-          <span>
-            <b>{c.follower_count}</b> followers
-          </span>
-        </div>
-      </div>
-      <div className="profile-tabs" role="tablist">
-        <button role="tab" aria-selected={tab === 'profile'} className={tab === 'profile' ? 'active' : ''} onClick={() => setTab({ tab: 'profile' })}>
-          Profile
-        </button>
-        {hasWorks && (
-          <button role="tab" aria-selected={tab === 'works'} className={tab === 'works' ? 'active' : ''} onClick={() => setTab({ tab: 'works' })}>
-            Scenes/Movies
-          </button>
-        )}
-        <button role="tab" aria-selected={tab === 'media'} className={tab === 'media' ? 'active' : ''} onClick={() => setTab({ tab: 'media' })}>
-          Media
-        </button>
-      </div>
+    <div className="page universe">
+      <Universe key={c.id + ':' + bust} c={c} sources={performers} tab={tab!} kind={mediaKind} change={setTab}
+        bust={bust} follow={follow} edit={() => setEditing(true)} />
       {tab === 'profile' && (
       <div className="profile-meta">
         {c.bio && <div className="caption">{c.bio}</div>}
@@ -454,7 +404,7 @@ export function Person() {
       )}
       {tab === 'works' && (
         <div className="profile-meta">
-          <WorksBlock key={String(performers.find((p) => p.source === 'tpdb')?.tpdb_id ?? '')} c={c} />
+          <WorksBlock initialKind={wantedKind === 'movie' ? 'movie' : 'scene'} initialQuery={params.get('title') || ''} key={String(performers.find((p) => p.source === 'tpdb')?.tpdb_id ?? '')} c={c} />
         </div>
       )}
       {tab === 'media' && (
@@ -1091,14 +1041,14 @@ function MatchWorkDialog({ c, ids, onClose, onDone }: { c: Creator; ids: number[
  * their own counts and search. Scenes render as landscape cards on
  * their backdrop image, movies as portrait posters. Rows are fetched
  * on demand into local storage; listing reads only the local rows. */
-function WorksBlock({ c }: { c: Creator }) {
-  const [tab, setTab] = useState<'scene' | 'movie'>('scene');
+function WorksBlock({ c, initialKind, initialQuery }: { c: Creator; initialKind: 'movie' | 'scene'; initialQuery: string }) {
+  const [tab, setTab] = useState<'scene' | 'movie'>(initialKind);
   const [works, setWorks] = useState<PerformerWork[]>([]);
   const [total, setTotal] = useState(0);
   const [counts, setCounts] = useState({ scenes: 0, movies: 0 });
   const [fetchedAt, setFetchedAt] = useState<number | null>(null);
   const [page, setPage] = useState(0);
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(initialQuery);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const toast = useToast();
