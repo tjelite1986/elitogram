@@ -92,7 +92,7 @@ const { db } = await import('../db/index.js');
 const { posts } = await import('../routes/posts.js');
 const { creators } = await import('../routes/creators.js');
 const { setAdultUnlock } = await import('../auth.js');
-const { runImport, removeVettedLeftover } = await import('../jobs/importer.js');
+const { runImport, removeVettedLeftover, fileIdentity, putBack } = await import('../jobs/importer.js');
 const { runUnstackSweep } = await import('../jobs/maintenance.js');
 const { cacheWorksImages, sweepOrphanImageFiles } = await import('../media/workImages.js');
 
@@ -278,21 +278,51 @@ const gen = mkCreator('general.creator', { audience: 'general' });
   // The delete itself: only the scanned file goes, by a private name.
   const seenOf = (abs: string) => {
     const st = fs.statSync(abs);
-    return { rel: path.relative(imp, abs), abs, size: st.size, mtime: st.mtimeMs, ino: st.ino, young: false };
+    return { rel: path.relative(imp, abs), abs, size: st.size, mtime: st.mtimeMs, id: fileIdentity(fs.lstatSync(abs, { bigint: true })), young: false };
   };
   drop('raceb/keep.xyz', 'first', 2 * DAY);
   const keepAbs = path.join(imp, 'raceb', 'keep.xyz');
   const seenFirst = seenOf(keepAbs);
-  fs.renameSync(keepAbs, path.join(T, 'keep.old'));
-  fs.writeFileSync(keepAbs, 'second');
-  fs.utimesSync(keepAbs, new Date(seenFirst.mtime), new Date(seenFirst.mtime));
+  const firstStat = fs.statSync(keepAbs);
+  // Deleted and written again: same name, size and modification time, and
+  // (where the filesystem reuses the number, as ext4 does) the same inode.
+  await sleep(120); // past the change-time tick, as the scan's settle wait guarantees
+  fs.unlinkSync(keepAbs);
+  fs.writeFileSync(keepAbs, 'again');
+  fs.utimesSync(keepAbs, firstStat.atime, firstStat.mtime);
+  const again = fs.statSync(keepAbs);
+  console.log('recreated file reuses the inode:', again.ino === firstStat.ino, '/ same size and mtime:', again.size === firstStat.size && again.mtimeMs === firstStat.mtimeMs);
   const refused = await removeVettedLeftover(imp, keepAbs, seenFirst);
-  expect('the delete refuses a file that is not the scanned one', refused === false && fs.readFileSync(keepAbs, 'utf8') === 'second');
+  expect('the delete refuses a file deleted and written again under the scanned name', refused.deleted === false && fs.readFileSync(keepAbs, 'utf8') === 'again');
+  // Renamed away and replaced: another inode under the scanned name.
+  const seenAgain = seenOf(keepAbs);
+  fs.renameSync(keepAbs, path.join(T, 'keep.old'));
+  fs.writeFileSync(keepAbs, 'third');
+  fs.utimesSync(keepAbs, firstStat.atime, firstStat.mtime);
+  const refused2 = await removeVettedLeftover(imp, keepAbs, seenAgain);
+  expect('the delete refuses a file that replaced the scanned one', refused2.deleted === false && fs.readFileSync(keepAbs, 'utf8') === 'third');
   const gone = await removeVettedLeftover(imp, keepAbs, seenOf(keepAbs));
-  expect('the delete removes the scanned file', gone === true && !fs.existsSync(keepAbs));
+  expect('the delete removes the scanned file', gone.deleted === true && !fs.existsSync(keepAbs));
   const missing = await removeVettedLeftover(imp, keepAbs, seenFirst);
-  expect('the delete of a file that left reports nothing deleted', missing === false);
-  expect('the private cleanup folder holds nothing afterwards', !fs.existsSync(path.join(imp, '.cleanup')) || fs.readdirSync(path.join(imp, '.cleanup')).length === 0);
+  expect('the delete of a file that left reports nothing deleted', missing.deleted === false);
+  fs.mkdirSync(keepAbs);
+  const asDir = await removeVettedLeftover(imp, keepAbs, seenFirst);
+  expect('a folder under the scanned name is left alone', asDir.deleted === false && fs.statSync(keepAbs).isDirectory());
+  // Putting back something that was moved by mistake never overwrites.
+  fs.rmdirSync(keepAbs);
+  const held = path.join(T, 'held');
+  fs.writeFileSync(held, 'moved');
+  const back1 = await putBack(held, keepAbs, false, imp);
+  expect('a moved file returns to its own free name', fs.readFileSync(keepAbs, 'utf8') === 'moved' && !fs.existsSync(held) && back1.includes('left in place'));
+  fs.writeFileSync(held, 'moved again');
+  const back2 = await putBack(held, keepAbs, false, imp);
+  const recovered = path.join(imp, 'raceb', 'keep_recovered1.xyz');
+  expect('with its name taken it returns beside it, overwriting nothing', fs.readFileSync(keepAbs, 'utf8') === 'moved' && fs.readFileSync(recovered, 'utf8') === 'moved again' && back2.includes('keep_recovered1.xyz'));
+  fs.mkdirSync(held);
+  fs.writeFileSync(path.join(held, 'inner.txt'), 'x');
+  const back3 = await putBack(held, keepAbs, true, imp);
+  expect('a moved folder returns beside the taken names with its content', fs.existsSync(path.join(imp, 'raceb', 'keep_recovered2.xyz', 'inner.txt')) && fs.readFileSync(keepAbs, 'utf8') === 'moved' && back3.includes('keep_recovered2.xyz'));
+  expect('the private cleanup folder holds nothing afterwards', !fs.existsSync(path.join(imp, '.cleanup')));
 }
 
 // --- (4) Changing the linked performer drops the old filmography -----------------------

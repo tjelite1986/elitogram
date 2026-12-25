@@ -15,6 +15,8 @@ const SIDECAR_EXT = /\.(txt|json)$/i;
 const PARTIAL = /\.(part|tmp|crdownload|filepart|partial|download)$|^\./i;
 const DONE_DIR = '.processed';
 const REJECTED_DIR = '.rejected';
+/** How long after a file's last change the scan waits before it takes the file's identity. */
+const CTIME_SETTLE_MS = 100;
 /** Private holding folder of the source-folder cleanup; the scan skips dot-folders. */
 const CLEANUP_DIR = '.cleanup';
 
@@ -23,9 +25,20 @@ export interface PendingFile {
   abs: string;
   size: number;
   mtime: number;
-  /** Inode at scan time: the cleanup deletes only this very file. */
-  ino?: number;
+  /** Which file this was at scan time (see fileIdentity): the cleanup deletes only this very file. */
+  id?: string;
   young: boolean;
+}
+
+/**
+ * Names one file object, not one path: device, inode, size and the exact
+ * modification and change times. The change time is what tells a file that
+ * was deleted and written again apart from the one scanned, also when the
+ * filesystem hands the new file the old inode number and the writer set
+ * the old modification time back: nothing can set a change time.
+ */
+export function fileIdentity(st: fs.BigIntStats): string | undefined {
+  return st.isFile() ? `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}` : undefined;
 }
 
 async function walk(dir: string, base: string, depth: number, out: PendingFile[]): Promise<void> {
@@ -45,7 +58,17 @@ async function walk(dir: string, base: string, depth: number, out: PendingFile[]
     if (!e.isFile() || PARTIAL.test(e.name)) continue;
     const st = await fsp.stat(abs).catch(() => null);
     if (!st) continue;
-    out.push({ rel: path.relative(base, abs), abs, size: st.size, mtime: st.mtimeMs, ino: st.ino, young: Date.now() - st.mtimeMs < config.importMinAgeSec * 1000 });
+    // Change times tick coarsely (a few ms): a file written again within the
+    // very tick this one was last changed in could not be told apart from it.
+    // So the identity of a file changed a moment ago is taken only once that
+    // tick is surely over; any later rewrite then carries a later change time.
+    let big = await fsp.lstat(abs, { bigint: true }).catch(() => null);
+    if (big && Math.abs(Date.now() - Number(big.ctimeMs)) < CTIME_SETTLE_MS) {
+      await new Promise((r) => setTimeout(r, CTIME_SETTLE_MS));
+      big = await fsp.lstat(abs, { bigint: true }).catch(() => null);
+    }
+    const id = big ? fileIdentity(big) : undefined;
+    out.push({ rel: path.relative(base, abs), abs, size: st.size, mtime: st.mtimeMs, id, young: Date.now() - st.mtimeMs < config.importMinAgeSec * 1000 });
   }
 }
 
@@ -354,14 +377,14 @@ async function cleanupImportDirs(ctx: JobContext, files: PendingFile[], keep: Re
     for (const l of leftovers) {
       const abs = path.join(resolved, l);
       const seen = scanned.get(abs);
-      const cur = await fsp.lstat(abs).catch(() => null);
+      const cur = await fsp.lstat(abs, { bigint: true }).catch(() => null);
       // Gone on its own since the listing. It is not vetted, so nothing is
       // ever deleted under its name (one that comes back is a new arrival).
       if (!cur) continue;
       // A sidecar nothing claimed may be ahead of media that is still on its
       // way (the sidecar is written first), so it is given a day.
-      const waiting = /\.(json|txt)$/i.test(l) && Date.now() - cur.mtimeMs < ORPHAN_SIDECAR_GRACE_MS;
-      if (!seen || seen.young || waiting || keep.has(abs) || !sameScannedFile(cur, seen)) {
+      const waiting = /\.(json|txt)$/i.test(l) && Date.now() - Number(cur.mtimeMs) < ORPHAN_SIDECAR_GRACE_MS;
+      if (!seen || seen.young || waiting || keep.has(abs) || !seen.id || fileIdentity(cur) !== seen.id) {
         unhandled = l;
         break;
       }
@@ -378,7 +401,9 @@ async function cleanupImportDirs(ctx: JobContext, files: PendingFile[], keep: Re
     // saw, and only then deleted. Anything else goes back where it was.
     let displaced: string | null = null;
     for (const v of vetted) {
-      if (!(await removeVettedLeftover(root, v.abs, v.seen))) {
+      const r = await removeVettedLeftover(root, v.abs, v.seen);
+      if (r.note) ctx.log(`Import cleanup: ${r.note}`);
+      if (!r.deleted) {
         displaced = v.rel;
         break;
       }
@@ -395,48 +420,66 @@ async function cleanupImportDirs(ctx: JobContext, files: PendingFile[], keep: Re
   return removed;
 }
 
-/** True when `st` is still the regular file the scan recorded. */
-function sameScannedFile(st: fs.Stats, seen: PendingFile): boolean {
-  return st.isFile() && st.mtimeMs === seen.mtime && st.size === seen.size && (seen.ino === undefined || st.ino === seen.ino);
-}
-
 let cleanupSeq = 0;
 
 /**
  * Deletes one vetted leftover without ever unlinking by its import path.
- * The file is renamed into the private cleanup folder first; whatever now
- * sits under the private name is exactly what was moved, so the check
- * and the unlink cannot be raced by a file arriving under the old name.
- * A file that is not the scanned one is put back without overwriting
- * anything (hard link, which refuses an occupied name); if its old name is
- * taken it stays in the cleanup folder. Returns true only when the scanned
- * file was deleted.
+ * The file is opened first and must be the scanned one (fileIdentity);
+ * the open handle then keeps its inode from being given to another file.
+ * It is renamed into the private cleanup folder, and what sits under the
+ * private name must be the very file the handle holds before it is
+ * unlinked. So neither a file that arrives under the old name nor one
+ * that reuses the inode can be deleted in its place. Anything else that
+ * got moved is put back without overwriting: under its own name, or
+ * beside it as `name_recovered1.ext` when the name was taken meanwhile,
+ * so the next scan still sees it. `note` says where such a file went.
  */
-export async function removeVettedLeftover(root: string, abs: string, seen: PendingFile): Promise<boolean> {
+export async function removeVettedLeftover(root: string, abs: string, seen: PendingFile): Promise<{ deleted: boolean; note?: string }> {
+  if (!seen.id) return { deleted: false };
   const holdDir = path.join(root, CLEANUP_DIR);
   const hold = path.join(holdDir, `${process.pid}-${Date.now()}-${cleanupSeq++}`);
+  let fh: fsp.FileHandle | null = null;
   try {
+    fh = await fsp.open(abs, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    const held = await fh.stat({ bigint: true });
+    if (fileIdentity(held) !== seen.id) return { deleted: false };
     await fsp.mkdir(holdDir, { recursive: true });
     await fsp.rename(abs, hold);
+    const moved = await fsp.lstat(hold, { bigint: true });
+    if (moved.isFile() && moved.dev === held.dev && moved.ino === held.ino) {
+      await fsp.unlink(hold);
+      return { deleted: true };
+    }
+    // Something else took the name between the open and the rename.
+    return { deleted: false, note: await putBack(hold, abs, moved.isDirectory(), root) };
   } catch {
-    return false; // gone, or not movable: nothing was deleted
-  }
-  const st = await fsp.lstat(hold).catch(() => null);
-  if (st && sameScannedFile(st, seen)) {
-    await fsp.unlink(hold).catch(() => undefined);
-    await fsp.rmdir(holdDir).catch(() => undefined);
-    return true;
-  }
-  // Not the file this run vetted: give it back.
-  const restored = await fsp.link(hold, abs).then(
-    () => true,
-    () => false,
-  );
-  if (restored) {
-    await fsp.unlink(hold).catch(() => undefined);
+    return { deleted: false }; // gone, not readable or not movable: nothing was deleted
+  } finally {
+    await fh?.close().catch(() => undefined);
     await fsp.rmdir(holdDir).catch(() => undefined);
   }
-  return false;
+}
+
+/** Returns a moved-by-mistake entry to the import folder, never onto an existing name. */
+export async function putBack(hold: string, abs: string, isDir: boolean, root: string): Promise<string> {
+  const rel = path.relative(root, abs);
+  for (let i = 0; i <= 100; i++) {
+    const target = i === 0 ? abs : abs.replace(/(\.[^./]+)?$/, `_recovered${i}$1`);
+    try {
+      if (isDir) {
+        // rename refuses a file or a folder with content at the target.
+        if (fs.existsSync(target)) continue;
+        await fsp.rename(hold, target);
+      } else {
+        await fsp.link(hold, target); // refuses an occupied name
+        await fsp.unlink(hold).catch(() => undefined);
+      }
+      return i === 0 ? `${rel} changed during cleanup and was left in place` : `${rel} changed during cleanup; the moved copy was returned as ${path.relative(root, target)}`;
+    } catch {
+      /* occupied: try the next name */
+    }
+  }
+  return `${rel} changed during cleanup and could not be returned; it is kept at ${path.relative(root, hold)}`;
 }
 
 /**
