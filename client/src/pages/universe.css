@@ -105,13 +105,6 @@
 .uvActions .uvPlay {
   background: linear-gradient(115deg, #ab60df, #632592);
 }
-.uvMini .uvCopy {
-  min-height: 170px;
-  padding-block: 22px;
-}
-.universe .uvMini h1 {
-  font-size: clamp(28px, 4vw, 48px);
-}
 .uvNav,
 .uvStrip,
 .uvFilms,
@@ -139,7 +132,7 @@
 .uvNav [aria-current] {
   color: white;
   border-color: #ce86ff;
-  font-weight: 700;
+  text-shadow: 0.3px 0 currentColor;
 }
 .uvBody {
   padding: 14px 2%;
@@ -353,11 +346,6 @@
 }
 .uvHero .uvPortrait {
   object-position: 50% 8%;
-}
-.uvMini .uvPortrait {
-  width: min(42%, 290px);
-  object-position: 50% 5%;
-  mask-image: linear-gradient(90deg, transparent, #000 26%);
 }
 .uvNav {
   position: sticky;
@@ -598,8 +586,5 @@
   .uvStats strong {
     display: block;
     float: none !important;
-  }
-  .uvMini .uvPortrait {
-    width: 48%;
   }
 }

@@ -83,6 +83,18 @@ export function Universe({ c, sources, tab, kind, bust, change, edit, follow }: 
   const overview = tab === 'overview';
   const root = '/api/creators/' + encodeURIComponent(c.handle);
   const catalog = '/api/creators/' + c.id + '/performer/tpdb/works?overview=1';
+  // Keep the header independent of the selected tab, including on deep links.
+  useEffect(() => {
+    const ctrl = new AbortController();
+    void get<{ items: Tile[] }>(root + '/posts?kind=video', ctrl.signal)
+      .then(({ items }) => {
+        if (!ctrl.signal.aborted) setVideos(items.slice(0, 4));
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) setMessage('Videor kunde inte hämtas.');
+      });
+    return () => ctrl.abort();
+  }, [root]);
   useEffect(() => {
     if (!overview) return;
     const ctrl = new AbortController();
@@ -97,16 +109,13 @@ export function Universe({ c, sources, tab, kind, bust, change, edit, follow }: 
       };
       setMessage('');
       setWorks([]);
-      setVideos([]);
       setPhotos([]);
-      const [a, b, d] = await Promise.all([
+      const [a, d] = await Promise.all([
         read(root + '/posts?kind=image'),
-        read(root + '/posts?kind=video'),
         worksAllowed ? read(catalog) : null,
       ]);
       if (ctrl.signal.aborted) return;
       setPhotos(a?.items?.filter((t: Tile) => t.kind === 'image').slice(0, 3) || []);
-      setVideos(b?.items?.slice(0, 4) || []);
       setWorks(d?.catalog || []);
     };
     void load();
@@ -216,7 +225,7 @@ export function Universe({ c, sources, tab, kind, bust, change, edit, follow }: 
   };
   return (
     <>
-      <header className={'uvHero ' + (overview ? '' : 'uvMini')}>
+      <header className="uvHero">
         {portrait && (
           <>
             <img className="uvFog" src={portrait} alt="" />
@@ -235,8 +244,8 @@ export function Universe({ c, sources, tab, kind, bust, change, edit, follow }: 
               .filter(Boolean)
               .join(' · ')}
           </div>
-          {overview && score != null && <strong>★ {score.toFixed(1)} / 5</strong>}
-          {overview && bio && (
+          {score != null && <strong>★ {score.toFixed(1)} / 5</strong>}
+          {bio && (
             <button
               className={'uvBio ' + (expanded ? 'open' : '')}
               aria-expanded={expanded}
@@ -246,7 +255,7 @@ export function Universe({ c, sources, tab, kind, bust, change, edit, follow }: 
             </button>
           )}
           <div className="uvActions">
-            {overview && videos.length > 0 && (
+            {videos.length > 0 && (
               <button className="uvPlay" onClick={play}>
                 ▶ Spela ur biblioteket
               </button>
@@ -281,6 +290,7 @@ export function Universe({ c, sources, tab, kind, bust, change, edit, follow }: 
             </button>
           ))}
       </nav>
+      {message && <p role="status">{message}</p>}
       {tab === 'facts' && (
         <div className="uvFacts">
           <section className="uvPanel">
@@ -329,7 +339,6 @@ export function Universe({ c, sources, tab, kind, bust, change, edit, follow }: 
       )}
       {overview && (
         <div className="uvBody">
-          {message && <p role="status">{message}</p>}
           {gallery.length > 0 && (
             <div className="uvStrip">
               {gallery.map((url, i) => (
