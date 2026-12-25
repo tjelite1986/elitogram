@@ -464,8 +464,11 @@ creators.get('/creators/:handle/posts', (req, res) => {
   const c = loadCreator(req, req.params.handle, { allowLimited: true });
   const cur = cursorSql(parseCursor(req.query.cursor));
   const limit = 36;
+  // ?stacked=1 keeps only posts with more than one item, so the stacks of
+  // a large profile can be found without scrolling past every single post.
+  const only = req.query.stacked === '1' ? 'AND (SELECT COUNT(*) FROM media m WHERE m.post_id = p.id) > 1' : '';
   const rows = db
-    .prepare(`SELECT p.id, p.created_at ${POST_FROM} WHERE p.creator_id = ? AND ${visible(req)} AND ${cur.sql} ORDER BY p.created_at DESC, p.id DESC LIMIT ${limit}`)
+    .prepare(`SELECT p.id, p.created_at ${POST_FROM} WHERE p.creator_id = ? AND ${visible(req)} ${only} AND ${cur.sql} ORDER BY p.created_at DESC, p.id DESC LIMIT ${limit}`)
     .all(c.id, ...cur.args) as any[];
   res.json({ items: gridTiles(rows), next: nextCursor(rows, limit) });
 });

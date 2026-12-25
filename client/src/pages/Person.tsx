@@ -112,7 +112,8 @@ export function Person() {
   const [performerSource, setPerformerSource] = useState<string>('tpdb');
   const [selected, setSelected] = useState<number[]>([]);
   const [unstacking, setUnstacking] = useState(false);
-  const grid = useInfinite<Tile>(`/api/creators/${encodeURIComponent(handle)}/posts`);
+  const [onlyStacks, setOnlyStacks] = useState(false);
+  const grid = useInfinite<Tile>(`/api/creators/${encodeURIComponent(handle)}/posts${onlyStacks ? '?stacked=1' : ''}`);
   const nav = useNavigate();
   const toast = useToast();
   const confirm = useConfirm();
@@ -368,6 +369,16 @@ export function Person() {
               Unstack selected{selected.length > 0 ? ` (${selected.length})` : ''}
             </button>
           )}
+          <button
+            className={`btn small${onlyStacks ? '' : ' secondary'}`}
+            aria-pressed={onlyStacks}
+            onClick={() => {
+              setOnlyStacks(!onlyStacks);
+              setSelected([]);
+            }}
+          >
+            {onlyStacks ? 'Showing only stacks' : 'Show only stacks'}
+          </button>
           <button className="btn secondary small" disabled={unstacking} onClick={() => void unstackMany(true)}>
             {unstacking ? 'Unstacking…' : 'Unstack all stacks'}
           </button>
@@ -385,7 +396,7 @@ export function Person() {
           )}
         </div>
       )}
-      <Grid {...grid} empty="No posts yet." selecting={selecting} selected={new Set(selected)} onToggle={toggleSelect} />
+      <Grid {...grid} empty={onlyStacks ? 'No stacked posts in this profile.' : 'No posts yet.'} selecting={selecting} selected={new Set(selected)} onToggle={toggleSelect} />
       {performerOpen && (
         <PerformerDialog
           c={c}

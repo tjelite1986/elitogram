@@ -65,6 +65,7 @@ app.use((req, _res, next) => {
   next();
 });
 app.use('/api', posts);
+app.use('/api', (await import('../routes/creators.js')).creators);
 const srv = app.listen(0);
 const port = (srv.address() as any).port;
 const unstack = async (id: number, plain = false) => {
@@ -148,6 +149,32 @@ console.log('sweep3:', sweep3);
 expect('the next run finishes the remaining 2', sweep3 === 'unstacked 2 posts into 20 new posts');
 const sweep4 = await runUnstackSweep(ctx);
 expect('a run with nothing to do reports zero', sweep4 === 'unstacked 0 posts into 0 new posts');
+
+// --- Only stacks on a profile ---------------------------------------------------
+const fay = mkCreator('only.stacks');
+const fayStacks: number[] = [];
+for (let i = 0; i < 80; i++) {
+  const id = mkPost(fay, i % 2 ? 2 : 1, { createdAt: NOW + i });
+  if (i % 2) fayStacks.push(id);
+}
+const profilePosts = async (query: string) => {
+  const ids: number[] = [];
+  let cursor: string | null = null;
+  let pages = 0;
+  do {
+    const res: Response = await fetch(`http://127.0.0.1:${port}/api/creators/only.stacks/posts?${query}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
+    const j: any = await res.json();
+    ids.push(...j.items.map((t: any) => t.id));
+    cursor = j.next;
+    pages++;
+  } while (cursor && pages < 10);
+  return { ids, pages };
+};
+const everyPost = await profilePosts('');
+expect('the profile grid lists every post without the filter', everyPost.ids.length === 80);
+const onlyStacked = await profilePosts('stacked=1');
+expect('?stacked=1 lists exactly the stacked posts, newest first, across pages', onlyStacked.pages === 2 && JSON.stringify(onlyStacked.ids) === JSON.stringify([...fayStacks].reverse()));
+expect('any other value of stacked is no filter', (await profilePosts('stacked=0')).ids.length === 80);
 
 // --- Bulk unstack ---------------------------------------------------------------
 const bulk = async (body: unknown, plain = false) => {
