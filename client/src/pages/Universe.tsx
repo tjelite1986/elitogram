@@ -28,6 +28,27 @@ const labels: Record<string, string> = {
   studios: 'Studior',
   gender: 'Kön',
   weight: 'Vikt',
+  astrology: 'Stjärntecken',
+  ethnicity: 'Etnicitet',
+  cupsize: 'Kupstorlek',
+  measurements: 'Mått',
+  tattoos: 'Tatueringar',
+  piercings: 'Piercingar',
+  fake_boobs: 'Bröstimplantat',
+  same_sex_only: 'Endast samkönat',
+  shoe_size: 'Skostorlek',
+  credits: 'Produktioner',
+  born_text: 'Född enligt källa',
+  body_type: 'Kroppstyp',
+  breasts: 'Bröst',
+  first_seen: 'Första registrering',
+  last_seen: 'Senaste registrering',
+  activities: 'Kategorier',
+  kgid: 'KG-ID',
+  favourites: 'Favoriter',
+  covers: 'Omslag',
+  photosets: 'Bildserier',
+  videos: 'Videor',
 };
 const cover = (url: string) =>
   url.startsWith('/') && !url.startsWith('//') ? url : '/api/performers/img?u=' + encodeURIComponent(url);
@@ -103,28 +124,67 @@ export function Universe({ c, sources, tab, kind, bust, change, edit, follow }: 
       studios: p.studios.join(', '),
       ...p.extras,
     };
-    for (const [k, v] of Object.entries(values)) {
-      if (!v) continue;
+    for (const [key, raw] of Object.entries(values)) {
+      if (!raw) continue;
+      const k = key === 'birthday' ? 'born' : key;
+      const v = raw
+        .trim()
+        .replace(/^(\d+)\s*cm$/i, '$1 cm')
+        .replace(/^(\d+)\s*kg$/i, '$1 kg')
+        .replace(/^(\d{4}-\d{2}-\d{2}) \(age \d+\)$/, '$1');
       const group = fields.get(k) ?? new Map<string, string[]>();
-      group.set(v, [...(group.get(v) || []), p.source]);
+      group.set(v, [...new Set([...(group.get(v) || []), p.source])]);
       fields.set(k, group);
     }
   }
-  const facts = (all: boolean) => (
+  const personal = ['born', 'birthplace', 'nationality', 'height', 'gender', 'astrology', 'ethnicity', 'born_text'];
+  const career = [
+    'years_active',
+    'credits',
+    'first_seen',
+    'last_seen',
+    'activities',
+    'favourites',
+    'covers',
+    'photosets',
+    'videos',
+  ];
+  const groups = [
+    { title: 'Bakgrund', keys: personal },
+    { title: 'Karriär', keys: career },
+    {
+      title: 'Kännetecken och mått',
+      keys: [...fields.keys()].filter((k) => ![...personal, ...career, 'aliases', 'studios'].includes(k)),
+    },
+  ];
+  const facts = (keys: string[], all = false) => (
     <dl>
-      {[...fields].slice(0, all ? fields.size : 4).map(([field, values]) => (
-        <div key={field}>
-          <dt>{labels[field] || field.replaceAll('_', ' ')}</dt>
-          <dd>
-            {[...values].slice(0, all ? values.size : 1).map(([value, from]) => (
-              <div key={value}>
-                {value} {all && <small>{from.join(' · ')}</small>}
-              </div>
-            ))}
-            {!all && values.size > 1 && <small>{values.size} uppgifter</small>}
-          </dd>
-        </div>
-      ))}
+      {keys.map((field) => {
+        const values = fields.get(field);
+        if (!values) return null;
+        const entries = [...values].sort((a, b) => b[1].length - a[1].length);
+        const [first, from] = entries[0];
+        return (
+          <div key={field}>
+            <dt>{labels[field] || field.replaceAll('_', ' ')}</dt>
+            <dd>
+              {first}
+              {all && <small>{from.join(' · ')}</small>}
+              {all && entries.length > 1 && (
+                <details>
+                  <summary>Jämför {entries.length} värden</summary>
+                  {entries.slice(1).map(([v, f]) => (
+                    <div key={v}>
+                      {v}
+                      <small>{f.join(' · ')}</small>
+                    </div>
+                  ))}
+                </details>
+              )}
+            </dd>
+          </div>
+        );
+      })}
     </dl>
   );
   const go = (tab: string, kind?: string) => change(kind ? { tab, kind } : { tab });
@@ -222,16 +282,50 @@ export function Universe({ c, sources, tab, kind, bust, change, edit, follow }: 
           ))}
       </nav>
       {tab === 'facts' && (
-        <section className="uvPanel">
-          <h2>Profilfakta</h2>
-          <p>{bio}</p>
-          <p>
-            {c.post_count} inlägg · {c.follower_count} följare
-          </p>
-          {c.aliases.length > 0 && <p>{c.aliases.join(', ')}</p>}
-          {facts(true)}
-          <button onClick={() => go('profile')}>Alla källor →</button>
-        </section>
+        <div className="uvFacts">
+          <section className="uvPanel">
+            <h2>
+              Profilfakta <button onClick={() => go('profile')}>Källor · {sources.length} ›</button>
+            </h2>
+            {bio && <p>{bio}</p>}
+            <small>
+              {c.post_count} inlägg · {c.follower_count} följare
+            </small>
+          </section>
+          {groups.map(
+            (g) =>
+              g.keys.some((k) => fields.has(k)) && (
+                <section key={g.title} className="uvPanel">
+                  <h2>{g.title}</h2>
+                  {facts(g.keys, true)}
+                </section>
+              ),
+          )}
+          {(['aliases', 'studios'] as const).map((k) => {
+            const names = [
+              ...new Map(
+                [...sources.flatMap((p) => p[k]), ...(k === 'aliases' ? c.aliases : [])].map((n) => [
+                  n.toLowerCase().trim(),
+                  n,
+                ]),
+              ).values(),
+            ];
+            return (
+              names.length > 0 && (
+                <details className="uvPanel" key={k}>
+                  <summary>
+                    {labels[k]} · {names.length}
+                  </summary>
+                  <div className="uvTags">
+                    {names.map((n) => (
+                      <span key={n}>{n}</span>
+                    ))}
+                  </div>
+                </details>
+              )
+            );
+          })}
+        </div>
       )}
       {overview && (
         <div className="uvBody">
@@ -251,7 +345,8 @@ export function Universe({ c, sources, tab, kind, bust, change, edit, follow }: 
                 count = list.filter((w) => w.post).length;
               return list.length ? (
                 <button key={type} onClick={() => go('media', type)}>
-                  {type === 'movie' ? 'Filmer' : 'Scener'} i biblioteket {count} / {list.length}
+                  {type === 'movie' ? 'Filmer' : 'Scener'} i biblioteket {count} / {list.length}{' '}
+                  <strong style={{ float: 'right' }}>{Math.round((count * 100) / list.length)} %</strong>
                   <progress value={count} max={list.length} />
                 </button>
               ) : null;
@@ -261,7 +356,7 @@ export function Universe({ c, sources, tab, kind, bust, change, edit, follow }: 
             <section className="uvPanel">
               <h2>Profilfakta</h2>
               {fields.size ? (
-                facts(false)
+                facts([...fields.keys()].filter((k) => !['aliases', 'studios'].includes(k)).slice(0, 4))
               ) : (
                 <p>
                   {c.post_count} inlägg · {c.follower_count} följare
@@ -330,7 +425,7 @@ export function Universe({ c, sources, tab, kind, bust, change, edit, follow }: 
               </div>
             </section>
           )}
-          <div className="uvPair">
+          <div className="uvPair uvCareer">
             {years.size > 0 && (
               <section className="uvPanel">
                 <h2>Roller per år</h2>
@@ -338,7 +433,7 @@ export function Universe({ c, sources, tab, kind, bust, change, edit, follow }: 
                   {[...years].sort().map(([y, n]) => (
                     <button aria-pressed={filter === y} key={y} onClick={() => setFilter(filter === y ? '' : y)}>
                       {n}
-                      <i style={{ height: (70 * n) / Math.max(...years.values()) }} />
+                      <i style={{ height: Math.max(3, (85 * n) / Math.max(...years.values())) }} />
                       {y}
                     </button>
                   ))}
@@ -359,7 +454,9 @@ export function Universe({ c, sources, tab, kind, bust, change, edit, follow }: 
                       onClick={() => setFilter(filter === n ? '' : n)}
                     >
                       {n}
-                      <span>{k} titlar</span>
+                      <span>
+                        {k} {k === 1 ? 'titel' : 'titlar'}
+                      </span>
                     </button>
                   ))}
               </section>

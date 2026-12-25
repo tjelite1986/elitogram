@@ -101,18 +101,12 @@ export interface Creator {
 }
 
 type MediaKind = 'image' | 'video' | 'scene' | 'movie';
-const MEDIA_KINDS: [MediaKind, string][] = [
-  ['image', 'Photos'],
-  ['video', 'Videos'],
-  ['scene', 'Scenes'],
-  ['movie', 'Movies'],
-];
-
+const mediaNames = { image:'Bilder', video:'Videor', scene:'Mina scener', movie:'Mina filmer' };
 const EMPTY_MEDIA: Record<MediaKind, string> = {
-  image: 'No photos yet.',
-  video: 'No videos yet.',
-  scene: 'No scenes in the library yet. Select posts under Photos or Videos and match them to a scene.',
-  movie: 'No movies in the library yet. Select posts under Photos or Videos and match them to a movie.',
+  image: 'Inga bilder ännu.',
+  video: 'Inga videor ännu.',
+  scene: 'Välj inlägg under Bilder eller Videor för att koppla dem till en scen.',
+  movie: 'Välj inlägg under Bilder eller Videor för att koppla dem till en film.',
 };
 
 export function Person() {
@@ -252,7 +246,7 @@ export function Person() {
 
   const performers: PerformerMeta[] = c.performers?.length ? c.performers : c.performer ? [c.performer] : [];
   // A source that was unlinked while its tab was open falls back to All.
-  const shownSource = performers.some((p) => p.source === sourceTab) ? sourceTab : performers.length === 1 ? performers[0].source : 'all';
+  const shownSource = performers.some((p) => p.source === sourceTab) ? sourceTab : 'all';
 
   const toggleSelect = (id: number) => setSelected((list) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]));
 
@@ -262,7 +256,7 @@ export function Person() {
     const ok = await confirm({
       title: 'Stack these posts?',
       body: `${from.length} post(s) will be merged into the first selected post: their media is appended to it in order and the emptied posts are hidden (soft delete).`,
-      confirmLabel: 'Stack selected',
+      confirmLabel: 'Gruppera',
     });
     if (!ok) return;
     try {
@@ -323,12 +317,12 @@ export function Person() {
   };
 
   return (
-    <div className="page universe">
+    <div className="page universe" data-kind={mediaKind} data-tab={tab}>
       <Universe key={c.id + ':' + bust} c={c} sources={performers} tab={tab!} kind={mediaKind} change={setTab}
         bust={bust} follow={follow} edit={() => setEditing(true)} />
       {tab === 'profile' && (
       <div className="profile-meta">
-        {c.bio && <div className="caption">{c.bio}</div>}
+        <h2 className="uvTitle">Källor</h2>
         {c.links.length > 0 && (
           <div className="links">
             {c.links.map((l) => (
@@ -344,21 +338,16 @@ export function Person() {
             {c.tiktok_handle && <span>TikTok: @{c.tiktok_handle}{c.tiktok_autopoll ? ' (auto)' : ''}</span>}
           </div>
         )}
-        {performers.length > 0 && (
-          <div className="row wrap" style={{ gap: 6, marginTop: 12 }}>
-            {performers.length > 1 && (
-              <button className={`btn small ${shownSource === 'all' ? '' : 'secondary'}`} onClick={() => setSourceTab('all')}>
-                All
-              </button>
-            )}
-            {performers.map((p) => (
-              <button key={p.source} className={`btn small ${shownSource === p.source ? '' : 'secondary'}`} onClick={() => setSourceTab(p.source)}>
-                {sourceNameOf(p.source)}
-              </button>
-            ))}
-          </div>
-        )}
-        {performers.filter((p) => shownSource === 'all' || p.source === shownSource).map((p) => (
+        <div className="uvSources">
+          {performers.map(p => (
+            <button key={p.source} aria-expanded={shownSource === p.source} onClick={() => setSourceTab(shownSource === p.source ? 'all' : p.source)}>
+              {p.images[0] ? <img src={p.images[0]} alt="" /> : <b>{sourceNameOf(p.source)[0]}</b>}
+              <span><strong>{sourceNameOf(p.source)}</strong><small>{p.name}</small><small>{p.images.length} bilder</small></span>
+            </button>
+          ))}
+        </div>
+        {shownSource === 'all' && performers.length > 0 && <p className="muted">Välj en källa för att se bilder, uppgifter och kopplingar.</p>}
+        {performers.filter(p => p.source === shownSource).map((p) => (
           <PerformerSection
             key={p.source}
             c={c}
@@ -395,11 +384,11 @@ export function Person() {
                 setPerformerOpen(true);
               }}
             >
-              {performers.length === 0 ? 'Add performer metadata' : 'Add another source'}
+              {performers.length === 0 ? 'Lägg till profilkälla' : 'Lägg till källa'}
             </button>
           </div>
         )}
-        {!c.bio && c.links.length === 0 && !c.ig_handle && !c.tiktok_handle && performers.length === 0 && <div className="muted">Nothing is filled in on this profile yet.</div>}
+        {!c.bio && c.links.length === 0 && !c.ig_handle && !c.tiktok_handle && performers.length === 0 && <div className="muted">Inga källor ännu.</div>}
       </div>
       )}
       {tab === 'works' && (
@@ -408,16 +397,13 @@ export function Person() {
         </div>
       )}
       {tab === 'media' && (
-        <div className="row wrap" style={{ gap: 6, margin: '12px 16px 0' }}>
-          {MEDIA_KINDS.map(([kind, label]) => (
-            <button key={kind} className={`btn small ${mediaKind === kind ? '' : 'secondary'}`} onClick={() => setTab({ kind })}>
-              {label}
-            </button>
-          ))}
+        <div className="uvTools">
+          <h2 className="uvTitle">{mediaNames[mediaKind]}</h2>
+          {ownedWork && (['scene','movie'] as const).map(kind => <button key={kind} className={`btn small ${mediaKind===kind?'':'secondary'}`} onClick={()=>setTab({kind})}>{kind==='scene'?'Scener':'Filmer'}</button>)}
         </div>
       )}
       {tab === 'media' && can('profiles') && (
-        <div className="row wrap" style={{ margin: '8px 16px' }}>
+        <div className="uvTools">
           <button
             className="btn secondary small"
             onClick={() => {
@@ -425,16 +411,16 @@ export function Person() {
               setSelected([]);
             }}
           >
-            {selecting ? 'Cancel selection' : 'Select posts'}
+            {selecting ? 'Avbryt' : 'Markera'}
           </button>
           {selecting && (
             <button className="btn small" disabled={selected.length < 2} onClick={stack}>
-              Stack selected{selected.length > 0 ? ` (${selected.length})` : ''}
+              Gruppera{selected.length > 0 ? ` (${selected.length})` : ''}
             </button>
           )}
           {selecting && (
             <button className="btn secondary small" disabled={selected.length < 1 || unstacking} onClick={() => void unstackMany(false)}>
-              Unstack selected{selected.length > 0 ? ` (${selected.length})` : ''}
+              Dela upp markerade{selected.length > 0 ? ` (${selected.length})` : ''}
             </button>
           )}
           <button
@@ -445,25 +431,25 @@ export function Person() {
               setSelected([]);
             }}
           >
-            {onlyStacks ? 'Showing only stacks' : 'Show only stacks'}
+            {onlyStacks ? 'Visar endast grupper' : 'Endast grupper'}
           </button>
-          <button className="btn secondary small" disabled={unstacking} onClick={() => void unstackMany(true)}>
-            {unstacking ? 'Unstacking…' : 'Unstack all stacks'}
-          </button>
+          {selecting && <button className="btn secondary small" disabled={unstacking} onClick={() => void unstackMany(true)}>
+            {unstacking ? 'Delar upp…' : 'Dela upp alla grupper'}
+          </button>}
           {selecting && hasWorks && (
             <button className="btn secondary small" disabled={selected.length < 1} onClick={() => setMatching(true)}>
-              Match to scene/movie
+              Koppla till scen eller film
             </button>
           )}
           {selecting && ownedWork && (
             <button className="btn secondary small" disabled={selected.length < 1} onClick={() => void clearMatch()}>
-              Remove match
+              Ta bort koppling
             </button>
           )}
-          {selecting && selected.length > 0 && <span className="hint">The first selected post becomes the stack.</span>}
+          {selecting && selected.length > 0 && <span className="hint">Första valet blir gruppens omslag.</span>}
         </div>
       )}
-      {tab === 'media' && <Grid {...grid} empty={onlyStacks ? 'No stacked posts here.' : EMPTY_MEDIA[mediaKind]} selecting={selecting} selected={new Set(selected)} onToggle={toggleSelect} />}
+      {tab === 'media' && <Grid {...grid} empty={onlyStacks ? 'Inga grupper ännu.' : EMPTY_MEDIA[mediaKind]} selecting={selecting} selected={new Set(selected)} onToggle={toggleSelect} />}
       {matching && (
         <MatchWorkDialog
           c={c}
@@ -590,7 +576,7 @@ function EditCreator({ c, onClose, onSaved, onDelete }: { c: Creator; onClose: (
           <span className="hint">One per line: an optional label, then the URL.</span>
         </label>
         <label>
-          <span className="label">Aliases</span>
+          <span className="label">Alias</span>
           <input value={f.aliases} onChange={(e) => set('aliases', e.target.value)} placeholder="old.handle, other_name" />
           <span className="hint">Other names this person goes by. Imported files that start with an alias land here.</span>
         </label>
@@ -686,7 +672,7 @@ function PerformerGallery({ images, name, onPick, fallbackImage }: { images: str
                 }
               }}
             >
-              Set as profile picture
+              Välj som profilbild
             </button>
             {pickedAvatar && <img src={pickedAvatar} alt="" style={{ width: 36, height: 36, borderRadius: '50%', objectFit: 'cover' }} />}
           </div>
@@ -772,7 +758,7 @@ function PerformerGallery({ images, name, onPick, fallbackImage }: { images: str
       {onPick && (
         <div style={{ marginTop: 6, display: 'flex', gap: 8, alignItems: 'center', justifyContent: 'center' }}>
           <button className="btn secondary small" disabled={busy} onClick={() => void pick()}>
-            {busy ? 'Setting…' : images.length > 1 ? `Set picture ${selected + 1} of ${images.length} as profile picture` : 'Set as profile picture'}
+            {busy ? 'Sparar…' : images.length > 1 ? `Välj bild ${selected + 1} av ${images.length} som profilbild` : 'Välj som profilbild'}
           </button>
           {pickedAvatar && <img src={pickedAvatar} alt="" title="Current profile picture" style={{ width: 36, height: 36, borderRadius: '50%', objectFit: 'cover' }} />}
         </div>
@@ -1102,38 +1088,38 @@ function WorksBlock({ c, initialKind, initialQuery }: { c: Creator; initialKind:
   const known = counts.scenes + counts.movies;
 
   return (
-    <div style={{ marginTop: 8 }}>
+    <div className="uvCatalog"><h2 className="uvTitle">Filmografi</h2>
       {error && <p className="error">{error}</p>}
       {known === 0 ? (
         <button className="btn secondary small" disabled={busy} onClick={() => void fetchWorks()}>
-          {busy ? 'Fetching…' : 'Fetch scenes & movies from ThePornDB'}
+          {busy ? 'Hämtar…' : 'Hämta scener och filmer från ThePornDB'}
         </button>
       ) : (
         <>
           <div className="row wrap" style={{ gap: 6 }}>
             <button className={`btn small ${tab === 'scene' ? '' : 'secondary'}`} onClick={() => setTab('scene')}>
-              Scenes ({counts.scenes})
+              Scener · {counts.scenes}
             </button>
             <button className={`btn small ${tab === 'movie' ? '' : 'secondary'}`} onClick={() => setTab('movie')}>
-              Movies ({counts.movies})
+              Filmer · {counts.movies}
             </button>
             <button className="btn secondary small" disabled={busy} onClick={() => void fetchWorks()}>
-              {busy ? 'Fetching…' : 'Refresh list'}
+              {busy ? 'Hämtar…' : 'Uppdatera'}
             </button>
             {fetchedAt && (
               <span className="muted" style={{ fontSize: 12 }}>
-                fetched {new Date(fetchedAt).toISOString().slice(0, 10)}
+                Hämtad {new Date(fetchedAt).toISOString().slice(0, 10)}
               </span>
             )}
           </div>
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder={`Search ${tab === 'scene' ? 'scenes' : 'movies'} on TPDB`}
+            placeholder={`Sök bland ${tab === 'scene' ? 'scener' : 'filmer'}`}
             style={{ width: '100%', marginTop: 10 }}
           />
           {tab === 'scene' ? (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 12, marginTop: 10 }}>
+            <div className="uvWorks uvScenes">
               {works.map((w) => (
                 <a key={w.work_id} href={w.url ?? undefined} target="_blank" rel="noreferrer noopener" style={{ textDecoration: 'none', color: 'inherit' }}>
                   <div style={{ position: 'relative', aspectRatio: '16/9', background: 'var(--surface-muted, #222)', borderRadius: 8, overflow: 'hidden' }}>
@@ -1172,7 +1158,7 @@ function WorksBlock({ c, initialKind, initialQuery }: { c: Creator; initialKind:
               ))}
             </div>
           ) : (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(110px, 1fr))', gap: 10, marginTop: 10 }}>
+            <div className="uvWorks uvMovies">
               {works.map((w) => (
                 <a key={w.work_id} href={w.url ?? undefined} target="_blank" rel="noreferrer noopener" style={{ textDecoration: 'none', color: 'inherit' }}>
                   <div style={{ aspectRatio: '2/3', background: 'var(--surface-muted, #222)', borderRadius: 8, overflow: 'hidden' }}>
@@ -1194,10 +1180,10 @@ function WorksBlock({ c, initialKind, initialQuery }: { c: Creator; initialKind:
               ))}
             </div>
           )}
-          {works.length === 0 && <p className="muted">No matches.</p>}
+          {works.length === 0 && <p className="muted">Inga träffar.</p>}
           {works.length < total && (
             <button className="btn secondary small" style={{ marginTop: 10 }} onClick={() => void load(page + 1, tab, query)}>
-              Show more ({works.length} of {total})
+              Visa fler · {works.length} av {total}
             </button>
           )}
         </>
@@ -1247,7 +1233,7 @@ function PerformerSection({ c, p, onUnlink, onChangeMatch, onReload }: { c: Crea
   };
 
   return (
-    <div>
+    <div className="uvSourceDetail">
       <PerformerGallery images={p.images} name={p.name} fallbackImage={p.image_url ?? undefined} onPick={can('profiles') ? pickAvatar : undefined} />
       <h3 style={{ margin: '12px 0 2px' }}>
         {p.name} <span className="pill adult">{sourceName}</span>
@@ -1265,7 +1251,7 @@ function PerformerSection({ c, p, onUnlink, onChangeMatch, onReload }: { c: Crea
             <>
               {' '}
               <button type="button" className="btn secondary small" onClick={() => setBioOpen(!bioOpen)}>
-                {bioOpen ? 'Show less' : 'Read more'}
+                {bioOpen ? 'Visa mindre' : 'Läs mer'}
               </button>
             </>
           )}
@@ -1274,13 +1260,12 @@ function PerformerSection({ c, p, onUnlink, onChangeMatch, onReload }: { c: Crea
       {counts.length > 0 && <div className="muted" style={{ fontSize: 13, marginTop: 6 }}>{counts.join(' · ')}</div>}
       <div style={{ marginTop: 6 }}>
         <a href={p.url} target="_blank" rel="noreferrer noopener">
-          View on {sourceName}
+          Öppna {sourceName} ↗
         </a>
       </div>
       {p.source === 'thenude' && can('profiles') && <ThenudeCovers c={c} />}
       {hasInfo && (
-        <>
-          <h4 style={{ margin: '16px 0 8px' }}>Info & sites</h4>
+        <details><summary>Alla uppgifter och länkar</summary>
           <div className="stack" style={{ gap: 6 }}>
             {infoRows.map(([label, key]) => (
               <div key={key} className="row" style={{ gap: 12, alignItems: 'flex-start' }}>
@@ -1290,7 +1275,7 @@ function PerformerSection({ c, p, onUnlink, onChangeMatch, onReload }: { c: Crea
             ))}
             {p.aliases.length > 0 && (
               <div className="row" style={{ gap: 12, alignItems: 'flex-start' }}>
-                <span className="muted" style={{ width: 110, flex: '0 0 auto', fontSize: 13 }}>Aliases</span>
+                <span className="muted" style={{ width: 110, flex: '0 0 auto', fontSize: 13 }}>Alias</span>
                 <span style={{ fontSize: 13 }}>{p.aliases.join(', ')}</span>
               </div>
             )}
@@ -1306,28 +1291,28 @@ function PerformerSection({ c, p, onUnlink, onChangeMatch, onReload }: { c: Crea
           )}
           {p.studios.length > 0 && (
             <div className="row wrap" style={{ marginTop: 10, gap: 6 }}>
-              <span className="muted" style={{ fontSize: 13 }}>Studios:</span>
+              <span className="muted" style={{ fontSize: 13 }}>Studior</span>
               {p.studios.map((s) => (
                 <span key={s} className="pill">{s}</span>
               ))}
             </div>
           )}
-        </>
+        </details>
       )}
       {can('profiles') && (
         <div style={{ marginTop: 16, borderTop: '1px solid var(--border, #333)', paddingTop: 10 }}>
           <div className="muted" style={{ fontSize: 12 }}>
-            Linked to {sourceName} as {p.name}.{p.fetched_at ? ` Detail fetched ${new Date(p.fetched_at).toISOString().slice(0, 10)}.` : ''}
+            Kopplad till {sourceName} som {p.name}.{p.fetched_at ? ` Hämtad ${new Date(p.fetched_at).toISOString().slice(0, 10)}.` : ''}
           </div>
           <div className="row wrap" style={{ marginTop: 8 }}>
             <button className="btn secondary small" disabled={refreshing} onClick={refresh}>
-              {refreshing ? 'Refreshing…' : `Refresh from ${sourceName}`}
+              {refreshing ? 'Uppdaterar…' : `Uppdatera från ${sourceName}`}
             </button>
             <button className="btn secondary small" onClick={onChangeMatch}>
-              Change {sourceName} match
+              Byt koppling
             </button>
             <button className="btn secondary small" onClick={onUnlink}>
-              Unlink {sourceName}
+              Koppla från {sourceName}
             </button>
           </div>
         </div>
@@ -1613,7 +1598,7 @@ function PerformerDialog({ c, linked, initialSource, onClose, onDone }: { c: Cre
                   <div className="row">
                     <input value={tnUrl} onChange={(e) => setTnUrl(e.target.value)} placeholder={LINK_SOURCES.find((ls) => ls.key === linkSource)?.placeholder} autoFocus />
                     <button className="btn" disabled={busy || !tnUrl.trim()}>
-                      {busy ? 'Fetching…' : 'Fetch preview'}
+                      {busy ? 'Hämtar…' : 'Fetch preview'}
                     </button>
                   </div>
                 </label>

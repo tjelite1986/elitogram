@@ -7,7 +7,8 @@
   --surface: #211926;
   --bg-2: #1e1724;
   color: var(--text);
-  background: radial-gradient(ellipse at 80% 8%, #402136, transparent 58%), #100c15;
+  background:
+    radial-gradient(ellipse at 80% 8%, #402136, transparent 58%), #100c15;
   min-height: 100vh;
   overflow-wrap: anywhere;
   color-scheme: dark;
@@ -38,10 +39,12 @@
   mask-image: linear-gradient(90deg, transparent, #000 38%);
 }
 .uvHero:after {
-  content: '';
+  content: "";
   position: absolute;
   inset: 0;
-  background: linear-gradient(90deg, #0f091acc, transparent 75%), linear-gradient(transparent 72%, #100c15);
+  background:
+    linear-gradient(90deg, #0f091acc, transparent 75%),
+    linear-gradient(transparent 72%, #100c15);
   z-index: -1;
 }
 .uvCopy {
@@ -297,10 +300,10 @@
   border-radius: 4px 4px 0 0;
   margin: 4px;
 }
-.uvYears [aria-pressed='true'] i {
+.uvYears [aria-pressed="true"] i {
   background: #f1beff;
 }
-.uvCast[aria-pressed='true'] {
+.uvCast[aria-pressed="true"] {
   color: white;
   text-decoration: underline;
 }
@@ -341,5 +344,262 @@
   }
   .uvVideos a {
     flex-basis: 68%;
+  }
+}
+.universe {
+  background:
+    radial-gradient(ellipse 75% 560px at 85% 180px, #382035, transparent),
+    #100c15;
+}
+.uvHero .uvPortrait {
+  object-position: 50% 8%;
+}
+.uvMini .uvPortrait {
+  width: min(42%, 290px);
+  object-position: 50% 5%;
+  mask-image: linear-gradient(90deg, transparent, #000 26%);
+}
+.uvNav {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: #100c15ed;
+  backdrop-filter: blur(16px);
+}
+.uvYears {
+  gap: 4px;
+  padding-bottom: 8px;
+  background: repeating-linear-gradient(
+    0deg,
+    transparent 0 23px,
+    #ffffff12 23px 24px
+  );
+}
+.uvYears button {
+  white-space: nowrap;
+  flex: 1 0 40px;
+  font-variant-numeric: tabular-nums;
+  color: #e3d3ee;
+}
+.uvYears i {
+  background: linear-gradient(#c281eb, #64378e);
+  margin: 6px auto;
+  width: 22px;
+}
+.uvCareer .uvPanel:first-child {
+  flex: 1.55;
+}
+.uvCareer .uvPanel:nth-child(2) {
+  flex: 1;
+}
+.uvCast {
+  padding: 8px 0 !important;
+  border-bottom: 1px solid var(--border) !important;
+}
+.uvCast span {
+  color: var(--muted);
+  white-space: nowrap;
+}
+.uvFacts,
+.uvSources,
+.uvWorks {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
+}
+.uvFacts,
+.universe > .profile-meta {
+  margin: 0;
+  padding: 22px 3%;
+  line-height: 1.5;
+}
+.uvFacts {
+  align-items: start;
+}
+.uvFacts > section:first-child {
+  grid-column: 1/-1;
+}
+.uvFacts p {
+  max-width: 76ch;
+  color: #e2dce5;
+}
+.uvFacts small {
+  font-size: 12px;
+}
+.uvFacts dl {
+  margin-bottom: 0;
+}
+.universe summary {
+  cursor: pointer;
+  color: #deb0fc;
+  padding: 6px 0;
+  font-weight: 600;
+}
+.uvFacts dd summary {
+  font-size: 12px;
+}
+.uvTags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+}
+.uvTags span,
+.uvSourceDetail .pill,
+.uvWorks .pill {
+  background: #bd84f020;
+  color: #e8cfff;
+  border-radius: 7px;
+  padding: 4px 8px;
+  font-size: 13px;
+}
+.uvTitle {
+  font:
+    600 clamp(26px, 3.8vw, 36px)/1.15 Georgia,
+    serif;
+  margin: 0 0 16px;
+}
+.uvSources {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr));
+  gap: 10px;
+  margin: 16px 0;
+}
+.uvSources button {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  gap: 12px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: #ffffff08;
+  padding: 9px;
+  cursor: pointer;
+  min-width: 0;
+}
+.uvSources button[aria-expanded="true"],
+.uvSources button:hover {
+  border-color: #cf90fb;
+  background: #a354da26;
+}
+.uvSources img,
+.uvSources b {
+  width: 54px;
+  height: 70px;
+  object-fit: cover;
+  object-position: top;
+  border-radius: 8px;
+  flex: none;
+}
+.uvSources b {
+  display: grid;
+  place-items: center;
+  background: #472b55;
+  font: 26px Georgia;
+}
+.uvSourceDetail {
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: #ffffff06;
+}
+.uvSourceDetail details {
+  margin: 14px 0;
+}
+.uvWorks {
+  margin-top: 20px;
+  gap: 22px 14px;
+}
+.uvMovies {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 145px), 1fr));
+}
+.uvScenes {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 245px), 1fr));
+}
+.uvWorks a {
+  min-width: 0;
+  transition: transform 0.2s;
+}
+.uvWorks a:hover {
+  transform: translateY(-3px);
+}
+.uvWorks a > div:first-child {
+  border-radius: 12px !important;
+  outline: 1px solid #ffffff15;
+}
+.uvWorks a > div:nth-child(2) {
+  font-size: 15px !important;
+  font-weight: 600;
+  margin: 9px 0 4px !important;
+}
+.uvWorks .muted {
+  font-size: 13px !important;
+}
+.uvCatalog input {
+  border-radius: 12px;
+  padding: 13px;
+  background: #ffffff08;
+  border: 1px solid var(--border);
+}
+.uvTools {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin: 14px 3%;
+}
+.uvTools .uvTitle {
+  margin: 0 auto 0 0;
+}
+.universe .btn.small {
+  border-radius: 10px;
+  padding: 9px 12px;
+  font-size: 13px;
+}
+.universe .btn.secondary {
+  background: #ffffff09;
+  border: 1px solid var(--border);
+}
+.universe > .grid {
+  margin: 18px 3%;
+  gap: 8px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 180px), 1fr));
+}
+.universe > .grid .tile {
+  border-radius: 10px;
+}
+.universe:is([data-kind="video"], [data-kind="scene"]) > .grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 245px), 1fr));
+}
+.universe:is([data-kind="video"], [data-kind="scene"]) > .grid .tile {
+  aspect-ratio: 16/9;
+}
+@media (max-width: 640px) {
+  .universe[data-kind="image"] > .grid {
+    grid-template-columns: repeat(3, 1fr);
+    gap: 4px;
+  }
+  .uvMovies {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .uvSources {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .uvSources button {
+    flex-direction: column;
+    align-items: start;
+    gap: 7px;
+  }
+  .uvSources img,
+  .uvSources b {
+    width: 100%;
+    height: 100px;
+    object-position: 50% 22%;
+  }
+  .uvStats strong {
+    display: block;
+    float: none !important;
+  }
+  .uvMini .uvPortrait {
+    width: 48%;
   }
 }
