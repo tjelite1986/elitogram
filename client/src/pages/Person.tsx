@@ -111,6 +111,7 @@ export function Person() {
   const [performerOpen, setPerformerOpen] = useState(false);
   const [performerSource, setPerformerSource] = useState<string>('tpdb');
   const [selected, setSelected] = useState<number[]>([]);
+  const [unstacking, setUnstacking] = useState(false);
   const grid = useInfinite<Tile>(`/api/creators/${encodeURIComponent(handle)}/posts`);
   const nav = useNavigate();
   const toast = useToast();
@@ -239,6 +240,37 @@ export function Person() {
     }
   };
 
+  // Unstacks the picked posts, or with nothing picked every stacked post
+  // of the profile. The server does at most 200 per call.
+  const unstackMany = async (all: boolean) => {
+    const target = all ? { creator: c.id } : { ids: selected };
+    try {
+      const { count } = await post<{ count: number }>('/api/posts-unstack', { ...target, dry: true });
+      if (!count) {
+        toast({ text: all ? 'This profile has no stacked posts to unstack' : 'None of the selected posts is a stack' });
+        return;
+      }
+      const ok = await confirm({
+        title: all ? 'Unstack every stack in this profile?' : 'Unstack the selected posts?',
+        body: `${count} stacked post(s) will be split into one post per item. The first item stays on its post, and every new post gets the same caption and classification.${all ? ' Stacks you built by hand and TheNude cover albums are left as they are.' : ''} This cannot be undone in one step.`,
+        confirmLabel: `Unstack ${count}`,
+        danger: true,
+      });
+      if (!ok) return;
+      setUnstacking(true);
+      const r = await post<{ posts: number; created: number; more: boolean }>('/api/posts-unstack', target);
+      toast({ text: `Unstacked ${r.posts} post(s) into ${r.posts + r.created}${r.more ? '. More are left: run it again.' : ''}` });
+      setSelected([]);
+      setSelecting(false);
+      reload();
+      void load();
+    } catch (err) {
+      toast({ text: errorText(err), error: true });
+    } finally {
+      setUnstacking(false);
+    }
+  };
+
   return (
     <div className="page">
       {c.has_banner && <img className="banner" src={`${c.banner}?v=${bust}`} alt="" />}
@@ -331,6 +363,14 @@ export function Person() {
               Stack selected{selected.length > 0 ? ` (${selected.length})` : ''}
             </button>
           )}
+          {selecting && (
+            <button className="btn secondary small" disabled={selected.length < 1 || unstacking} onClick={() => void unstackMany(false)}>
+              Unstack selected{selected.length > 0 ? ` (${selected.length})` : ''}
+            </button>
+          )}
+          <button className="btn secondary small" disabled={unstacking} onClick={() => void unstackMany(true)}>
+            {unstacking ? 'Unstacking…' : 'Unstack all stacks'}
+          </button>
           {selecting && selected.length > 0 && <span className="hint">The first selected post becomes the stack.</span>}
           {c.adult && (
             <button

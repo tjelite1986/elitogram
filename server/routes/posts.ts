@@ -630,6 +630,62 @@ posts.post('/posts/:id/restore', (req, res) => {
   res.json({ ok: true, id });
 });
 
+const BULK_UNSTACK_LIMIT = 200;
+
+/**
+ * Unstacks many posts in one go, each exactly like the single unstack
+ * below. Either the posts picked on a profile (`ids`), or every stacked
+ * post of one profile (`creator`). The whole-profile form leaves alone
+ * what was stacked on purpose: stacks built by hand and TheNude cover
+ * albums; picking such a post explicitly still splits it. `dry` only
+ * counts. At most 200 posts per call; `more` says there are posts left.
+ * A moderation action like posts-merge.
+ */
+posts.post(
+  '/posts-unstack',
+  refuseScoped,
+  requirePerm('profiles'),
+  ah(async (req, res) => {
+    const stacked = '(SELECT COUNT(*) FROM media m WHERE m.post_id = p.id) > 1';
+    let ids: number[];
+    if (Array.isArray(req.body?.ids)) {
+      const wanted = [...new Set((req.body.ids as unknown[]).map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 1000);
+      const seen = db.prepare(`SELECT p.id ${POST_FROM} WHERE p.id = ? AND ${visible(req)} AND ${stacked}`).pluck();
+      ids = wanted.filter((id) => seen.get(id) !== undefined);
+    } else {
+      const creatorId = Number(req.body?.creator);
+      if (!Number.isInteger(creatorId) || creatorId <= 0) throw new HttpError(400, 'Pick the posts to unstack, or a profile');
+      ids = db
+        .prepare(
+          `SELECT p.id ${POST_FROM} WHERE p.creator_id = ? AND ${visible(req)} AND p.manual_stack = 0
+           AND (p.source_key IS NULL OR p.source_key NOT LIKE 'thenude-cover:%') AND ${stacked}
+           ORDER BY p.created_at ASC, p.id ASC`,
+        )
+        .pluck()
+        .all(creatorId) as number[];
+    }
+    if (req.body?.dry) {
+      res.json({ ok: true, count: ids.length });
+      return;
+    }
+    let done = 0;
+    let created = 0;
+    let skipped = 0;
+    for (const id of ids.slice(0, BULK_UNSTACK_LIMIT)) {
+      try {
+        const r = await unstackPost(id);
+        done++;
+        created += r.createdIds.length;
+      } catch (err) {
+        // Deleted or emptied since it was listed: nothing to split.
+        if (!(err instanceof UnstackRefused)) throw err;
+        skipped++;
+      }
+    }
+    res.json({ ok: true, posts: done, created, skipped, more: ids.length > BULK_UNSTACK_LIMIT });
+  }),
+);
+
 /**
  * Unstacks a post by hand, the counterpart to stacking with posts-merge:
  * every item after the first becomes a post of its own, with the caption and

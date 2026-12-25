@@ -149,6 +149,34 @@ expect('the next run finishes the remaining 2', sweep3 === 'unstacked 2 posts in
 const sweep4 = await runUnstackSweep(ctx);
 expect('a run with nothing to do reports zero', sweep4 === 'unstacked 0 posts into 0 new posts');
 
+// --- Bulk unstack ---------------------------------------------------------------
+const bulk = async (body: unknown, plain = false) => {
+  const res = await fetch(`http://127.0.0.1:${port}/api/posts-unstack`, { method: 'POST', headers: { 'content-type': 'application/json', ...(plain ? { 'x-test-user': 'plain' } : {}) }, body: JSON.stringify(body) });
+  const j: any = await res.json().catch(() => ({}));
+  return Object.assign(j, { status: res.status });
+};
+const dora = mkCreator('bulk.one');
+const bA = mkPost(dora, 3);
+const bB = mkPost(dora, 2, { sourceKey: 'ig:bulk1' });
+const bSingle = mkPost(dora, 1);
+const bHand = mkPost(dora, 4);
+db.prepare('UPDATE posts SET manual_stack = 1 WHERE id = ?').run(bHand);
+const bCover = mkPost(dora, 5, { sourceKey: 'thenude-cover:77' });
+const other = mkCreator('bulk.two');
+const bOther = mkPost(other, 3);
+expect('a member without the profiles permission cannot bulk unstack', (await bulk({ creator: dora }, true)).status === 403);
+expect('a call without posts or a profile is refused 400', (await bulk({})).status === 400);
+const dry = await bulk({ creator: dora, dry: true });
+expect('the dry run counts the stacks and changes nothing', dry.status === 200 && dry.count === 2 && livePostsOf(dora).length === 5);
+const all = await bulk({ creator: dora });
+expect('the whole-profile unstack splits every ordinary stack', all.status === 200 && all.posts === 2 && all.created === 3 && all.more === false && mediaOf(bA).length === 1 && mediaOf(bB).length === 1);
+expect('hand-made stacks and TheNude cover albums are left alone', mediaOf(bHand).length === 4 && mediaOf(bCover).length === 5);
+expect('another profile is untouched', mediaOf(bOther).length === 3);
+expect('a second run finds nothing', (await bulk({ creator: dora, dry: true })).count === 0);
+const picked = await bulk({ ids: [bHand, bSingle, bOther, 999999] });
+expect('picked posts are split, also a hand-made stack; a single item and an unknown id are not counted', picked.status === 200 && picked.posts === 2 && picked.created === 5 && mediaOf(bHand).length === 1 && mediaOf(bOther).length === 1 && mediaOf(bSingle).length === 1);
+expect('every post of the profile ends with exactly one item, except the cover album', livePostsOf(dora).every((r) => r.id === bCover || mediaOf(r.id).length === 1) && livePostsOf(dora).length === 5 + 3 + 3);
+
 srv.close();
 console.log(`\n${passed} PASS, ${failed} FAIL`);
 process.exit(failed ? 1 : 0);
