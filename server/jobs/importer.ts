@@ -56,19 +56,25 @@ async function walk(dir: string, base: string, depth: number, out: PendingFile[]
       continue;
     }
     if (!e.isFile() || PARTIAL.test(e.name)) continue;
-    const st = await fsp.stat(abs).catch(() => null);
-    if (!st) continue;
     // Change times tick coarsely (a few ms): a file written again within the
     // very tick this one was last changed in could not be told apart from it.
     // So the identity of a file changed a moment ago is taken only once that
     // tick is surely over; any later rewrite then carries a later change time.
+    // Size, time, age and identity all come from one snapshot, the last one
+    // taken, so they always describe the same file. A file that changed
+    // while the scan waited gets no identity: the cleanup leaves it alone.
     let big = await fsp.lstat(abs, { bigint: true }).catch(() => null);
-    if (big && Math.abs(Date.now() - Number(big.ctimeMs)) < CTIME_SETTLE_MS) {
+    if (!big || !big.isFile()) continue;
+    let id = fileIdentity(big);
+    if (Math.abs(Date.now() - Number(big.ctimeMs)) < CTIME_SETTLE_MS) {
       await new Promise((r) => setTimeout(r, CTIME_SETTLE_MS));
-      big = await fsp.lstat(abs, { bigint: true }).catch(() => null);
+      const settled = await fsp.lstat(abs, { bigint: true }).catch(() => null);
+      if (!settled || !settled.isFile()) continue;
+      if (fileIdentity(settled) !== id) id = undefined;
+      big = settled;
     }
-    const id = big ? fileIdentity(big) : undefined;
-    out.push({ rel: path.relative(base, abs), abs, size: st.size, mtime: st.mtimeMs, id, young: Date.now() - st.mtimeMs < config.importMinAgeSec * 1000 });
+    const mtime = Number(big.mtimeNs) / 1e6;
+    out.push({ rel: path.relative(base, abs), abs, size: Number(big.size), mtime, id, young: Date.now() - mtime < config.importMinAgeSec * 1000 });
   }
 }
 

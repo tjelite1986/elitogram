@@ -92,7 +92,7 @@ const { db } = await import('../db/index.js');
 const { posts } = await import('../routes/posts.js');
 const { creators } = await import('../routes/creators.js');
 const { setAdultUnlock } = await import('../auth.js');
-const { runImport, removeVettedLeftover, fileIdentity, putBack } = await import('../jobs/importer.js');
+const { runImport, scanImportDir, removeVettedLeftover, fileIdentity, putBack } = await import('../jobs/importer.js');
 const { runUnstackSweep } = await import('../jobs/maintenance.js');
 const { cacheWorksImages, sweepOrphanImageFiles } = await import('../media/workImages.js');
 
@@ -274,6 +274,35 @@ const gen = mkCreator('general.creator', { audience: 'general' });
   await runImport(swapping);
   expect('a leftover swapped after the scan (same size and time) is not deleted', swapped && fs.existsSync(noteAbs) && fs.readFileSync(noteAbs, 'utf8') === 'fresh');
   expect('and its folder is kept and explained', logs.some((l) => l.startsWith('Kept import folder racea')));
+
+  // A leftover replaced while the scan waits for its change time to settle:
+  // what the scan records is the replacement, and it carries no identity.
+  drop('settle/late.xyz', 'old', 2 * DAY);
+  const lateAbs = path.join(imp, 'settle', 'late.xyz');
+  // The swap happens right after the scan's first look at the file.
+  const realLstat = fs.promises.lstat;
+  let looks = 0;
+  (fs.promises as any).lstat = async (p: fs.PathLike, o?: any) => {
+    // Touched just before the first look, so the scan finds a change time
+    // of this very moment whatever it walked before.
+    if (p === lateAbs && looks === 0) fs.utimesSync(lateAbs, new Date(Date.now() - 2 * DAY), new Date(Date.now() - 2 * DAY));
+    const r = await (realLstat as any)(p, o);
+    if (p === lateAbs && looks++ === 0) {
+      fs.renameSync(lateAbs, path.join(T, 'late.old'));
+      fs.writeFileSync(lateAbs, 'a newer and longer file');
+    }
+    return r;
+  };
+  let lateSeen: Awaited<ReturnType<typeof scanImportDir>>[number] | undefined;
+  try {
+    lateSeen = (await scanImportDir()).find((f) => f.abs === lateAbs);
+  } finally {
+    (fs.promises as any).lstat = realLstat;
+  }
+  expect('the scan looked twice at a file changed a moment ago', looks === 2);
+  expect('a file replaced during the settle wait is recorded as the replacement', !!lateSeen && lateSeen.size === 'a newer and longer file'.length && Date.now() - lateSeen.mtime < 5000);
+  expect('and gets no identity, so the cleanup cannot delete it', !!lateSeen && lateSeen.id === undefined && (await removeVettedLeftover(imp, lateAbs, lateSeen)).deleted === false && fs.existsSync(lateAbs));
+  fs.rmSync(path.join(imp, 'settle'), { recursive: true });
 
   // The delete itself: only the scanned file goes, by a private name.
   const seenOf = (abs: string) => {
