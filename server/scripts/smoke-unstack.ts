@@ -57,6 +57,7 @@ const livePostsOf = (cid: number) => db.prepare('SELECT id FROM posts WHERE crea
 db.prepare("INSERT INTO users (id, username, display_name, password_hash, role, permissions, created_at) VALUES (1, 'admin', 'Admin', 'x', 'admin', '[]', ?), (2, 'plain', 'Plain', 'x', 'member', '[]', ?)").run(NOW, NOW);
 const app = express();
 app.use(express.json());
+app.use((await import('cookie-parser')).default());
 app.use((req, _res, next) => {
   const plain = req.header('x-test-user') === 'plain';
   (req as any).user = plain
@@ -185,6 +186,48 @@ expect('?kind=video lists the posts holding a video, ?kind=image those holding a
 expect('a mixed stack is listed under both kinds', videos.ids.includes(fayStacks[0]) && photos.ids.includes(fayStacks[0]));
 expect('kind and stacked combine', JSON.stringify((await profilePosts('kind=video&stacked=1')).ids) === JSON.stringify([fayStacks[0]]));
 expect('an unknown kind is no filter', (await profilePosts('kind=audio')).ids.length === 80);
+
+// --- Owned scenes and movies ------------------------------------------------------
+const { setAdultUnlock } = await import('../auth.js');
+let unlockCookie = '';
+setAdultUnlock({ cookie: (name: string, value: string) => (unlockCookie = `${name}=${value}`) } as any, 1);
+const ownWork = async (body: unknown, opts: { unlocked?: boolean; plain?: boolean } = {}) => {
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (opts.unlocked !== false) headers.cookie = unlockCookie;
+  if (opts.plain) headers['x-test-user'] = 'plain';
+  const res = await fetch(`http://127.0.0.1:${port}/api/posts-work`, { method: 'POST', headers, body: JSON.stringify(body) });
+  const j: any = await res.json().catch(() => ({}));
+  return Object.assign(j, { status: res.status });
+};
+const gia = mkCreator('own.works');
+const insWork = db.prepare("INSERT INTO creator_performer_works (creator_id, source, work_id, type, title, fetched_at) VALUES (?, 'tpdb', ?, ?, ?, ?)");
+insWork.run(gia, 's1', 'scene', 'First Scene', NOW);
+insWork.run(gia, 'm1', 'movie', 'Big Movie', NOW);
+insWork.run(fay, 's9', 'scene', 'Other Profile Scene', NOW);
+const gVid = mkPost(gia, 1);
+db.prepare("UPDATE media SET kind = 'video', mime = 'video/mp4' WHERE post_id = ?").run(gVid);
+const gPic = mkPost(gia, 2);
+const gFree = mkPost(gia, 1);
+const giaPosts = async (kind: string) => {
+  const res = await fetch(`http://127.0.0.1:${port}/api/creators/own.works/posts?kind=${kind}`);
+  return ((await res.json()) as any).items.map((t: any) => t.id) as number[];
+};
+expect('matching needs 18+ unlocked', (await ownWork({ creator: gia, ids: [gVid], work_id: 's1' }, { unlocked: false })).status === 403);
+expect('matching needs the profiles permission', (await ownWork({ creator: gia, ids: [gVid], work_id: 's1' }, { plain: true })).status === 403);
+expect('a work of another profile is refused 404', (await ownWork({ creator: gia, ids: [gVid], work_id: 's9' })).status === 404);
+expect('a call without a profile is refused 400', (await ownWork({ ids: [gVid], work_id: 's1' })).status === 400);
+const asScene = await ownWork({ creator: gia, ids: [gVid, fayStacks[1], 999999], work_id: 's1' });
+expect('a post is matched to a scene; a post of another profile and an unknown id are not counted', asScene.status === 200 && asScene.posts === 1 && asScene.kind === 'scene' && asScene.title === 'First Scene');
+const asMovie = await ownWork({ creator: gia, ids: [gPic], work_id: 'm1' });
+expect('the kind follows the matched work', asMovie.status === 200 && asMovie.kind === 'movie');
+expect('Scenes and Movies list the matched posts', JSON.stringify(await giaPosts('scene')) === JSON.stringify([gVid]) && JSON.stringify(await giaPosts('movie')) === JSON.stringify([gPic]));
+expect('a matched post leaves Photos and Videos', (await giaPosts('video')).length === 0 && JSON.stringify(await giaPosts('image')) === JSON.stringify([gFree]));
+const rematch = await ownWork({ creator: gia, ids: [gVid], work_id: 'm1' });
+expect('matching again replaces the match', rematch.kind === 'movie' && (await giaPosts('scene')).length === 0 && (await giaPosts('movie')).length === 2);
+db.prepare("DELETE FROM creator_performer_works WHERE creator_id = ?").run(gia);
+expect('re-fetching the filmography does not drop what is owned', (await giaPosts('movie')).length === 2);
+const cleared = await ownWork({ creator: gia, ids: [gVid, gPic, gFree], work_id: null });
+expect('removing the match puts the posts back', cleared.status === 200 && cleared.posts === 2 && (await giaPosts('movie')).length === 0 && JSON.stringify(await giaPosts('video')) === JSON.stringify([gVid]));
 
 // --- Bulk unstack ---------------------------------------------------------------
 const bulk = async (body: unknown, plain = false) => {

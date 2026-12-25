@@ -108,6 +108,13 @@ const MEDIA_KINDS: [MediaKind, string][] = [
   ['movie', 'Movies'],
 ];
 
+const EMPTY_MEDIA: Record<MediaKind, string> = {
+  image: 'No photos yet.',
+  video: 'No videos yet.',
+  scene: 'No scenes in the library yet. Select posts under Photos or Videos and match them to a scene.',
+  movie: 'No movies in the library yet. Select posts under Photos or Videos and match them to a movie.',
+};
+
 export function Person() {
   const { handle = '' } = useParams();
   const [c, setC] = useState<Creator | null>(null);
@@ -140,16 +147,16 @@ export function Person() {
         : 'media';
   const wantedKind = params.get('kind');
   const mediaKind: MediaKind = wantedKind === 'video' || wantedKind === 'scene' || wantedKind === 'movie' ? wantedKind : 'image';
-  // Nothing in the library is classified as a scene or a movie yet, so
-  // those two lists have nothing to ask the server for.
+  // Scenes and Movies list the posts matched to a work in the filmography.
   const ownedWork = mediaKind === 'scene' || mediaKind === 'movie';
+  const [matching, setMatching] = useState(false);
   const setTab = (next: { tab?: string; kind?: string }) => {
     const p = new URLSearchParams(params);
     for (const [k, v] of Object.entries(next)) p.set(k, v);
     setParams(p, { replace: true });
     setSelected([]);
   };
-  const grid = useInfinite<Tile>(tab === 'media' && !ownedWork ? `/api/creators/${encodeURIComponent(handle)}/posts?kind=${mediaKind}${onlyStacks ? '&stacked=1' : ''}` : null);
+  const grid = useInfinite<Tile>(tab === 'media' ? `/api/creators/${encodeURIComponent(handle)}/posts?kind=${mediaKind}${onlyStacks ? '&stacked=1' : ''}` : null);
   const nav = useNavigate();
   const toast = useToast();
   const confirm = useConfirm();
@@ -310,6 +317,20 @@ export function Person() {
     }
   };
 
+  // Takes the scene/movie match off the picked posts; they go back to
+  // Photos or Videos.
+  const clearMatch = async () => {
+    try {
+      const r = await post<{ posts: number }>('/api/posts-work', { creator: c.id, ids: selected, work_id: null });
+      toast({ text: `Removed the match from ${r.posts} post(s)` });
+      setSelected([]);
+      setSelecting(false);
+      reload();
+    } catch (err) {
+      toast({ text: errorText(err), error: true });
+    }
+  };
+
   return (
     <div className="page">
       {c.has_banner && <img className="banner" src={`${c.banner}?v=${bust}`} alt="" />}
@@ -445,8 +466,7 @@ export function Person() {
           ))}
         </div>
       )}
-      {tab === 'media' && ownedWork && <div className="empty">{mediaKind === 'scene' ? 'No scenes in the library yet.' : 'No movies in the library yet.'}</div>}
-      {tab === 'media' && !ownedWork && can('profiles') && (
+      {tab === 'media' && can('profiles') && (
         <div className="row wrap" style={{ margin: '8px 16px' }}>
           <button
             className="btn secondary small"
@@ -480,10 +500,34 @@ export function Person() {
           <button className="btn secondary small" disabled={unstacking} onClick={() => void unstackMany(true)}>
             {unstacking ? 'Unstacking…' : 'Unstack all stacks'}
           </button>
+          {selecting && hasWorks && (
+            <button className="btn secondary small" disabled={selected.length < 1} onClick={() => setMatching(true)}>
+              Match to scene/movie
+            </button>
+          )}
+          {selecting && ownedWork && (
+            <button className="btn secondary small" disabled={selected.length < 1} onClick={() => void clearMatch()}>
+              Remove match
+            </button>
+          )}
           {selecting && selected.length > 0 && <span className="hint">The first selected post becomes the stack.</span>}
         </div>
       )}
-      {tab === 'media' && !ownedWork && <Grid {...grid} empty={onlyStacks ? `No stacked ${mediaKind === 'video' ? 'video' : 'photo'} posts in this profile.` : mediaKind === 'video' ? 'No videos yet.' : 'No photos yet.'} selecting={selecting} selected={new Set(selected)} onToggle={toggleSelect} />}
+      {tab === 'media' && <Grid {...grid} empty={onlyStacks ? 'No stacked posts here.' : EMPTY_MEDIA[mediaKind]} selecting={selecting} selected={new Set(selected)} onToggle={toggleSelect} />}
+      {matching && (
+        <MatchWorkDialog
+          c={c}
+          ids={selected}
+          onClose={() => setMatching(false)}
+          onDone={(text) => {
+            setMatching(false);
+            toast({ text });
+            setSelected([]);
+            setSelecting(false);
+            reload();
+          }}
+        />
+      )}
       {performerOpen && (
         <PerformerDialog
           c={c}
@@ -977,6 +1021,69 @@ interface PerformerWork {
   rating: number | null;
   performers: string[];
   tags: string[];
+}
+
+/** Picks the scene or movie the selected posts are. The list is the
+ * profile's stored ThePornDB filmography; the kind follows the pick. */
+function MatchWorkDialog({ c, ids, onClose, onDone }: { c: Creator; ids: number[]; onClose: () => void; onDone: (text: string) => void }) {
+  const [kind, setKind] = useState<'scene' | 'movie'>('scene');
+  const [query, setQuery] = useState('');
+  const [works, setWorks] = useState<PerformerWork[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let live = true;
+    const t = setTimeout(
+      () =>
+        void get<{ works: PerformerWork[] }>(`/api/creators/${c.id}/performer/tpdb/works?type=${kind}&q=${encodeURIComponent(query)}&page=1&per_page=40`)
+          .then((r) => live && setWorks(r.works))
+          .catch((err) => live && setError(errorText(err))),
+      query ? 300 : 0,
+    );
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [c.id, kind, query]);
+
+  const pick = async (w: PerformerWork) => {
+    setBusy(true);
+    setError('');
+    try {
+      const r = await post<{ posts: number; kind: string; title: string }>('/api/posts-work', { creator: c.id, ids, work_id: w.work_id });
+      onDone(`${r.posts} post(s) matched to the ${r.kind} "${r.title}"`);
+    } catch (err) {
+      setError(errorText(err));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal title={`Match ${ids.length} post(s) to a scene or movie`} onClose={onClose}>
+      <div className="row wrap" style={{ gap: 6 }}>
+        <button className={`btn small ${kind === 'scene' ? '' : 'secondary'}`} onClick={() => setKind('scene')}>
+          Scenes
+        </button>
+        <button className={`btn small ${kind === 'movie' ? '' : 'secondary'}`} onClick={() => setKind('movie')}>
+          Movies
+        </button>
+      </div>
+      <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={`Search ${kind === 'scene' ? 'scenes' : 'movies'} by title`} style={{ width: '100%', marginTop: 10 }} />
+      {error && <p className="error">{error}</p>}
+      <div className="stack" style={{ gap: 6, marginTop: 10, maxHeight: '50vh', overflowY: 'auto' }}>
+        {works.map((w) => (
+          <button key={w.work_id} className="btn secondary" disabled={busy} style={{ textAlign: 'left', justifyContent: 'flex-start', minHeight: 44 }} onClick={() => void pick(w)}>
+            <span>
+              {w.title}
+              <span className="muted" style={{ display: 'block', fontSize: 12 }}>{[w.date, w.site_name].filter(Boolean).join(' · ')}</span>
+            </span>
+          </button>
+        ))}
+        {works.length === 0 && <div className="muted">Nothing in the stored list matches. Refresh the list under Scenes/Movies if it is missing.</div>}
+      </div>
+    </Modal>
+  );
 }
 
 /** The performer's ThePornDB filmography, split the way Grabbit's

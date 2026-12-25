@@ -486,6 +486,24 @@ export const migrations: string[] = [
   `
   ALTER TABLE posts ADD COLUMN manual_stack INTEGER NOT NULL DEFAULT 0;
   `,
+  // Owned scenes and movies (additive). A post is a scene or a movie
+  // only because someone matched it to a work in the profile's
+  // filmography, the way Grabbit's Adflix and Whisparr type a file: by
+  // the confirmed metadata match, never by duration, folder or name.
+  // Kind and title are copied here, so re-fetching the filmography
+  // cannot drop or retype what is owned.
+  `
+  CREATE TABLE post_works (
+    post_id INTEGER PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE,
+    creator_id INTEGER NOT NULL REFERENCES creators(id) ON DELETE CASCADE,
+    source TEXT NOT NULL DEFAULT 'tpdb',
+    work_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('scene','movie')),
+    title TEXT NOT NULL,
+    linked_at INTEGER NOT NULL
+  );
+  CREATE INDEX post_works_creator ON post_works (creator_id, kind);
+  `,
 ];
 
 

@@ -630,6 +630,44 @@ posts.post('/posts/:id/restore', (req, res) => {
   res.json({ ok: true, id });
 });
 
+/**
+ * Marks posts of a profile as an owned scene or movie by matching them
+ * to a work in the profile's filmography (`work_id`), or takes the match
+ * away (`work_id: null`). The kind comes from the matched work. Posts
+ * that are not visible or belong to another profile are left out of the
+ * count. Filmography is 18+ data: it needs 18+ unlocked, like its list.
+ */
+posts.post('/posts-work', refuseScoped, requirePerm('profiles'), (req, res) => {
+  if (!adultUnlocked(req)) throw new HttpError(403, 'Scenes and movies are 18+ data: unlock 18+ to match them');
+  const creatorId = Number(req.body?.creator);
+  if (!Number.isInteger(creatorId) || creatorId <= 0 || !Array.isArray(req.body?.ids)) throw new HttpError(400, 'Pick the posts and the profile');
+  const wanted = [...new Set((req.body.ids as unknown[]).map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 1000);
+  const seen = db.prepare(`SELECT p.id ${POST_FROM} WHERE p.id = ? AND p.creator_id = ? AND ${visible(req)}`).pluck();
+  const ids = wanted.filter((id) => seen.get(id, creatorId) !== undefined);
+  if (req.body.work_id === null) {
+    const del = db.prepare('DELETE FROM post_works WHERE post_id = ?');
+    let cleared = 0;
+    db.transaction(() => {
+      for (const id of ids) cleared += del.run(id).changes;
+    })();
+    res.json({ ok: true, posts: cleared });
+    return;
+  }
+  const work = db
+    .prepare("SELECT work_id, type, title FROM creator_performer_works WHERE creator_id = ? AND source = 'tpdb' AND work_id = ?")
+    .get(creatorId, str(req.body.work_id, 80)) as { work_id: string; type: string; title: string } | undefined;
+  if (!work) throw new HttpError(404, 'That scene or movie is not in this profile\'s list');
+  const kind = work.type === 'movie' ? 'movie' : 'scene';
+  const put = db.prepare(
+    `INSERT INTO post_works (post_id, creator_id, source, work_id, kind, title, linked_at) VALUES (?, ?, 'tpdb', ?, ?, ?, ?)
+     ON CONFLICT(post_id) DO UPDATE SET creator_id = excluded.creator_id, source = excluded.source, work_id = excluded.work_id, kind = excluded.kind, title = excluded.title, linked_at = excluded.linked_at`,
+  );
+  db.transaction(() => {
+    for (const id of ids) put.run(id, creatorId, work.work_id, kind, work.title, now());
+  })();
+  res.json({ ok: true, posts: ids.length, kind, title: work.title });
+});
+
 const BULK_UNSTACK_LIMIT = 200;
 
 /**

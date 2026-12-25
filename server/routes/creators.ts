@@ -469,8 +469,14 @@ creators.get('/creators/:handle/posts', (req, res) => {
   let only = req.query.stacked === '1' ? 'AND (SELECT COUNT(*) FROM media m WHERE m.post_id = p.id) > 1' : '';
   // ?kind=image|video keeps the posts that hold at least one item of that
   // kind (the Photos and Videos tabs); a mixed stack is listed under both.
-  const kind = req.query.kind === 'image' || req.query.kind === 'video' ? req.query.kind : null;
-  if (kind) only += ` AND EXISTS (SELECT 1 FROM media m WHERE m.post_id = p.id AND m.kind = '${kind}')`;
+  // ?kind=scene|movie keeps the posts matched to a work of that kind, and
+  // a matched post is listed there only, not among the photos and videos.
+  const kind = typeof req.query.kind === 'string' && ['image', 'video', 'scene', 'movie'].includes(req.query.kind) ? req.query.kind : null;
+  if (kind === 'image' || kind === 'video') {
+    only += ` AND EXISTS (SELECT 1 FROM media m WHERE m.post_id = p.id AND m.kind = '${kind}') AND NOT EXISTS (SELECT 1 FROM post_works w WHERE w.post_id = p.id)`;
+  } else if (kind) {
+    only += ` AND EXISTS (SELECT 1 FROM post_works w WHERE w.post_id = p.id AND w.kind = '${kind}')`;
+  }
   const rows = db
     .prepare(`SELECT p.id, p.created_at ${POST_FROM} WHERE p.creator_id = ? AND ${visible(req)} ${only} AND ${cur.sql} ORDER BY p.created_at DESC, p.id DESC LIMIT ${limit}`)
     .all(c.id, ...cur.args) as any[];
