@@ -377,7 +377,7 @@ export async function runUnstackSweep(ctx: JobContext): Promise<string> {
   for (const id of ids) {
     if (ctx.stopped()) break;
     try {
-      const r = await unstackPost(id);
+      const r = await unstackPost(id, { automatic: true });
       posts++;
       created += r.createdIds.length;
     } catch (err) {

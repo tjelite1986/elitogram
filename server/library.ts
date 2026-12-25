@@ -615,7 +615,7 @@ export interface UnstackResult {
  * from the copied caption and mentions are linked the way a newly created
  * post with that caption would link them.
  */
-export async function unstackPost(postId: number): Promise<UnstackResult> {
+export async function unstackPost(postId: number, opts: { automatic?: boolean } = {}): Promise<UnstackResult> {
   let createdIds: number[] = [];
   await withMoveLock(async () => {
     // Read inside the lock: the post may have changed while this waited.
@@ -639,6 +639,15 @@ export async function unstackPost(postId: number): Promise<UnstackResult> {
         }
       | undefined;
     if (!p || p.deleted) throw new UnstackRefused(404, 'Post not found');
+    if (opts.automatic) {
+      // The sweep picked this post a while ago. A stack somebody built or
+      // topped up by hand since then is no longer its to split; an explicit
+      // unstack from the post menu is never held back by this.
+      const handMade = db.prepare('SELECT manual_stack, source_key FROM posts WHERE id = ?').get(postId) as { manual_stack: number; source_key: string | null };
+      if (handMade.manual_stack || handMade.source_key !== null || p.uploader_id !== null || p.user_id !== null) {
+        throw new UnstackRefused(409, 'The post became a hand-made or keyed album since it was selected');
+      }
+    }
     const media = db.prepare('SELECT id FROM media WHERE post_id = ? ORDER BY position, id').all(postId) as { id: number }[];
     if (media.length <= 1) throw new UnstackRefused(400, 'A post with a single item cannot be unstacked');
     createdIds = db.transaction(() => {
