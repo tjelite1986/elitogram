@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { del, get, patch, post, upload, type Tile } from '../api';
 import { Grid } from '../components/Grid';
 import { Icon } from '../icons';
@@ -113,7 +113,30 @@ export function Person() {
   const [selected, setSelected] = useState<number[]>([]);
   const [unstacking, setUnstacking] = useState(false);
   const [onlyStacks, setOnlyStacks] = useState(false);
-  const grid = useInfinite<Tile>(`/api/creators/${encodeURIComponent(handle)}/posts${onlyStacks ? '?stacked=1' : ''}`);
+  const [sourceTab, setSourceTab] = useState('all');
+  const [params, setParams] = useSearchParams();
+  // The profile is split into three tabs. Profile and Scenes/Movies are
+  // metadata read from the linked sources; Photos/Videos are the files
+  // in the library. The tab lives in the URL, so coming back from a post
+  // lands on the tab it was opened from.
+  const linkedSources = c ? (c.performers?.length ? c.performers : c.performer ? [c.performer] : []) : null;
+  const hasWorks = !!linkedSources?.some((p) => p.source === 'tpdb');
+  const wantedTab = params.get('tab');
+  const tab: 'profile' | 'works' | 'media' | null = !linkedSources
+    ? null
+    : wantedTab === 'media' || wantedTab === 'profile' || (wantedTab === 'works' && hasWorks)
+      ? (wantedTab as 'profile' | 'works' | 'media')
+      : linkedSources.length > 0
+        ? 'profile'
+        : 'media';
+  const mediaKind: 'image' | 'video' = params.get('kind') === 'video' ? 'video' : 'image';
+  const setTab = (next: { tab?: string; kind?: string }) => {
+    const p = new URLSearchParams(params);
+    for (const [k, v] of Object.entries(next)) p.set(k, v);
+    setParams(p, { replace: true });
+    setSelected([]);
+  };
+  const grid = useInfinite<Tile>(tab === 'media' ? `/api/creators/${encodeURIComponent(handle)}/posts?kind=${mediaKind}${onlyStacks ? '&stacked=1' : ''}` : null);
   const nav = useNavigate();
   const toast = useToast();
   const confirm = useConfirm();
@@ -217,6 +240,8 @@ export function Person() {
   };
 
   const performers: PerformerMeta[] = c.performers?.length ? c.performers : c.performer ? [c.performer] : [];
+  // A source that was unlinked while its tab was open falls back to All.
+  const shownSource = performers.some((p) => p.source === sourceTab) ? sourceTab : 'all';
 
   const toggleSelect = (id: number) => setSelected((list) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]));
 
@@ -303,6 +328,22 @@ export function Person() {
             <b>{c.follower_count}</b> followers
           </span>
         </div>
+      </div>
+      <div className="profile-tabs" role="tablist">
+        <button role="tab" aria-selected={tab === 'profile'} className={tab === 'profile' ? 'active' : ''} onClick={() => setTab({ tab: 'profile' })}>
+          Profile
+        </button>
+        {hasWorks && (
+          <button role="tab" aria-selected={tab === 'works'} className={tab === 'works' ? 'active' : ''} onClick={() => setTab({ tab: 'works' })}>
+            Scenes/Movies
+          </button>
+        )}
+        <button role="tab" aria-selected={tab === 'media'} className={tab === 'media' ? 'active' : ''} onClick={() => setTab({ tab: 'media' })}>
+          Photos/Videos
+        </button>
+      </div>
+      {tab === 'profile' && (
+      <div className="profile-meta">
         {c.bio && <div className="caption">{c.bio}</div>}
         {c.links.length > 0 && (
           <div className="links">
@@ -319,7 +360,19 @@ export function Person() {
             {c.tiktok_handle && <span>TikTok: @{c.tiktok_handle}{c.tiktok_autopoll ? ' (auto)' : ''}</span>}
           </div>
         )}
-        {performers.map((p) => (
+        {performers.length > 1 && (
+          <div className="row wrap" style={{ gap: 6, marginTop: 12 }}>
+            <button className={`btn small ${shownSource === 'all' ? '' : 'secondary'}`} onClick={() => setSourceTab('all')}>
+              All
+            </button>
+            {performers.map((p) => (
+              <button key={p.source} className={`btn small ${shownSource === p.source ? '' : 'secondary'}`} onClick={() => setSourceTab(p.source)}>
+                {sourceNameOf(p.source)}
+              </button>
+            ))}
+          </div>
+        )}
+        {performers.filter((p) => shownSource === 'all' || p.source === shownSource).map((p) => (
           <PerformerSection
             key={p.source}
             c={c}
@@ -347,9 +400,39 @@ export function Person() {
             {c.last_sync_result && <span className="hint">{c.last_sync_result}</span>}
           </div>
         )}
+        {can('profiles') && c.adult && (
+          <div className="row wrap" style={{ marginTop: 12 }}>
+            <button
+              className="btn secondary small"
+              onClick={() => {
+                setPerformerSource('tpdb');
+                setPerformerOpen(true);
+              }}
+            >
+              {performers.length === 0 ? 'Add performer metadata' : 'Add another source'}
+            </button>
+          </div>
+        )}
+        {!c.bio && c.links.length === 0 && !c.ig_handle && !c.tiktok_handle && performers.length === 0 && <div className="muted">Nothing is filled in on this profile yet.</div>}
       </div>
-      {can('profiles') && (
-        <div className="row wrap" style={{ margin: '8px 0' }}>
+      )}
+      {tab === 'works' && (
+        <div className="profile-meta">
+          <WorksBlock key={String(performers.find((p) => p.source === 'tpdb')?.tpdb_id ?? '')} c={c} />
+        </div>
+      )}
+      {tab === 'media' && (
+        <div className="row wrap" style={{ gap: 6, margin: '12px 16px 0' }}>
+          <button className={`btn small ${mediaKind === 'image' ? '' : 'secondary'}`} onClick={() => setTab({ kind: 'image' })}>
+            Photos
+          </button>
+          <button className={`btn small ${mediaKind === 'video' ? '' : 'secondary'}`} onClick={() => setTab({ kind: 'video' })}>
+            Videos
+          </button>
+        </div>
+      )}
+      {tab === 'media' && can('profiles') && (
+        <div className="row wrap" style={{ margin: '8px 16px' }}>
           <button
             className="btn secondary small"
             onClick={() => {
@@ -383,20 +466,9 @@ export function Person() {
             {unstacking ? 'Unstacking…' : 'Unstack all stacks'}
           </button>
           {selecting && selected.length > 0 && <span className="hint">The first selected post becomes the stack.</span>}
-          {c.adult && (
-            <button
-              className="btn secondary small"
-              onClick={() => {
-                setPerformerSource('tpdb');
-                setPerformerOpen(true);
-              }}
-            >
-              {performers.length === 0 ? 'Add performer metadata' : 'Add another source'}
-            </button>
-          )}
         </div>
       )}
-      <Grid {...grid} empty={onlyStacks ? 'No stacked posts in this profile.' : 'No posts yet.'} selecting={selecting} selected={new Set(selected)} onToggle={toggleSelect} />
+      {tab === 'media' && <Grid {...grid} empty={onlyStacks ? `No stacked ${mediaKind === 'video' ? 'video' : 'photo'} posts in this profile.` : mediaKind === 'video' ? 'No videos yet.' : 'No photos yet.'} selecting={selecting} selected={new Set(selected)} onToggle={toggleSelect} />}
       {performerOpen && (
         <PerformerDialog
           c={c}
@@ -958,8 +1030,7 @@ function WorksBlock({ c }: { c: Creator }) {
   const known = counts.scenes + counts.movies;
 
   return (
-    <div style={{ marginTop: 16 }}>
-      <h4 style={{ margin: '0 0 8px' }}>Scenes & movies</h4>
+    <div style={{ marginTop: 8 }}>
       {error && <p className="error">{error}</p>}
       {known === 0 ? (
         <button className="btn secondary small" disabled={busy} onClick={() => void fetchWorks()}>
@@ -1171,7 +1242,6 @@ function PerformerSection({ c, p, onUnlink, onChangeMatch, onReload }: { c: Crea
           )}
         </>
       )}
-      {p.source === 'tpdb' && <WorksBlock key={String(p.tpdb_id ?? '')} c={c} />}
       {can('profiles') && (
         <div style={{ marginTop: 16, borderTop: '1px solid var(--border, #333)', paddingTop: 10 }}>
           <div className="muted" style={{ fontSize: 12 }}>

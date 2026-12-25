@@ -176,6 +176,16 @@ const onlyStacked = await profilePosts('stacked=1');
 expect('?stacked=1 lists exactly the stacked posts, newest first, across pages', onlyStacked.pages === 2 && JSON.stringify(onlyStacked.ids) === JSON.stringify([...fayStacks].reverse()));
 expect('any other value of stacked is no filter', (await profilePosts('stacked=0')).ids.length === 80);
 
+// Photos and Videos tabs: a post is listed under each kind it holds.
+db.prepare("UPDATE media SET kind = 'video', mime = 'video/mp4' WHERE post_id = ? AND position = 0").run(fayStacks[0]);
+db.prepare("UPDATE media SET kind = 'video', mime = 'video/mp4' WHERE post_id IN (SELECT id FROM posts WHERE creator_id = ? AND id NOT IN (SELECT post_id FROM media GROUP BY post_id HAVING COUNT(*) > 1) ORDER BY id LIMIT 3)").run(fay);
+const videos = await profilePosts('kind=video');
+const photos = await profilePosts('kind=image');
+expect('?kind=video lists the posts holding a video, ?kind=image those holding a picture', videos.ids.length === 4 && photos.ids.length === 77);
+expect('a mixed stack is listed under both kinds', videos.ids.includes(fayStacks[0]) && photos.ids.includes(fayStacks[0]));
+expect('kind and stacked combine', JSON.stringify((await profilePosts('kind=video&stacked=1')).ids) === JSON.stringify([fayStacks[0]]));
+expect('an unknown kind is no filter', (await profilePosts('kind=audio')).ids.length === 80);
+
 // --- Bulk unstack ---------------------------------------------------------------
 const bulk = async (body: unknown, plain = false) => {
   const res = await fetch(`http://127.0.0.1:${port}/api/posts-unstack`, { method: 'POST', headers: { 'content-type': 'application/json', ...(plain ? { 'x-test-user': 'plain' } : {}) }, body: JSON.stringify(body) });

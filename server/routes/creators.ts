@@ -466,7 +466,11 @@ creators.get('/creators/:handle/posts', (req, res) => {
   const limit = 36;
   // ?stacked=1 keeps only posts with more than one item, so the stacks of
   // a large profile can be found without scrolling past every single post.
-  const only = req.query.stacked === '1' ? 'AND (SELECT COUNT(*) FROM media m WHERE m.post_id = p.id) > 1' : '';
+  let only = req.query.stacked === '1' ? 'AND (SELECT COUNT(*) FROM media m WHERE m.post_id = p.id) > 1' : '';
+  // ?kind=image|video keeps the posts that hold at least one item of that
+  // kind (the Photos and Videos tabs); a mixed stack is listed under both.
+  const kind = req.query.kind === 'image' || req.query.kind === 'video' ? req.query.kind : null;
+  if (kind) only += ` AND EXISTS (SELECT 1 FROM media m WHERE m.post_id = p.id AND m.kind = '${kind}')`;
   const rows = db
     .prepare(`SELECT p.id, p.created_at ${POST_FROM} WHERE p.creator_id = ? AND ${visible(req)} ${only} AND ${cur.sql} ORDER BY p.created_at DESC, p.id DESC LIMIT ${limit}`)
     .all(c.id, ...cur.args) as any[];

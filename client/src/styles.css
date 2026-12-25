@@ -253,6 +253,9 @@ button.tile { border: 0; padding: 0; cursor: pointer; font: inherit; }
 .profile-meta h2 { margin: 0; font-size: 20px; overflow-wrap: anywhere; }
 .profile-stats { display: flex; gap: 20px; margin: 8px 0; }
 .profile-stats b { font-weight: 700; }
+.profile-tabs { display: flex; border-bottom: 1px solid var(--border); }
+.profile-tabs button { flex: 1 1 0; min-height: 44px; padding: 10px 8px; background: none; border: 0; border-bottom: 2px solid transparent; color: var(--muted); font: inherit; font-weight: 600; font-size: 14px; cursor: pointer; white-space: nowrap; }
+.profile-tabs button.active { color: var(--text); border-bottom-color: var(--text); }
 .links { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 6px; }
 .links a { color: var(--accent); font-weight: 600; overflow-wrap: anywhere; }
 .pill { display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; color: #fff; background: var(--muted); vertical-align: middle; }
