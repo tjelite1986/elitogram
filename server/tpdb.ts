@@ -29,11 +29,50 @@ export class TpdbError extends Error {
   constructor(
     public code: 'not-configured' | 'rate-limited' | 'auth' | 'http' | 'network' | 'bad-response',
     message: string,
+    /** How long TPDB asked us to wait (a 429 with Retry-After), in ms. */
+    public retryAfterMs: number | null = null,
   ) {
     super(message);
     this.name = 'TpdbError';
   }
 }
+
+/** Retry-After as milliseconds: delta-seconds or an HTTP date; null when absent or unreadable. */
+function retryAfterMs(header: string | null): number | null {
+  if (!header) return null;
+  const h = header.trim();
+  if (/^\d+$/.test(h)) return Number(h) * 1000;
+  const at = Date.parse(h);
+  return Number.isFinite(at) ? Math.max(0, at - Date.now()) : null;
+}
+
+/**
+ * Where a filmography walk stopped: the list it was on and the next page
+ * it had not read yet. Handing it back to getPerformerWorks continues
+ * from there instead of from the first page.
+ */
+export interface WorksCursor {
+  phase: 'scenes' | 'movies';
+  page: number;
+}
+
+export interface PerformerWorksResult {
+  works: PerformerWork[];
+  scenes: number;
+  movies: number;
+  /** Set when the walk stopped early (rate limit or time budget): the place to continue from. */
+  partial?: WorksCursor;
+}
+
+// One filmography fetch is one HTTP request from the browser, and it has
+// to answer before the proxies in front of the app give up on it.
+const WORKS_BUDGET_MS = 75_000;
+const WORKS_PAGE_DELAY_MS = 1_000;
+// Waits before retrying a page that answered 429 without a Retry-After.
+const WORKS_RETRY_WAITS_MS = [3_000, 8_000, 15_000];
+const WORKS_RETRY_MIN_MS = 500;
+const WORKS_RETRY_MAX_MS = 30_000;
+const WORKS_MAX_PAGES = 40;
 
 const apiKey = (): string | null => {
   const key = String(process.env.TPDB_API_KEY || '').trim();
@@ -404,14 +443,17 @@ const MATCH_RANK = { full: 0, close: 1, partial: 2, none: 3 } as const;
 export interface TpdbProvider {
   searchPerformers(query: string): Promise<PerformerMeta[]>;
   getPerformer(id: string): Promise<PerformerMeta | null>;
-  getPerformerWorks(id: string): Promise<{ works: PerformerWork[]; scenes: number; movies: number }>;
+  getPerformerWorks(id: string, resume?: WorksCursor | null): Promise<PerformerWorksResult>;
 }
 
 export function createTpdbProvider({
   fetchImpl = fetch,
   baseUrl = config.tpdbApiBase,
   timeoutMs = TIMEOUT_MS,
-}: { fetchImpl?: typeof fetch; baseUrl?: string; timeoutMs?: number } = {}): TpdbProvider {
+  worksBudgetMs = WORKS_BUDGET_MS,
+  worksPageDelayMs = WORKS_PAGE_DELAY_MS,
+  worksRetryWaitsMs = WORKS_RETRY_WAITS_MS,
+}: { fetchImpl?: typeof fetch; baseUrl?: string; timeoutMs?: number; worksBudgetMs?: number; worksPageDelayMs?: number; worksRetryWaitsMs?: number[] } = {}): TpdbProvider {
   async function getRaw(pathname: string, params: Record<string, string> = {}): Promise<any> {
     const key = apiKey();
     if (!key) throw new TpdbError('not-configured', 'TPDB is not configured: set TPDB_API_KEY in the server environment');
@@ -428,7 +470,7 @@ export function createTpdbProvider({
       const timedOut = e && (e.name === 'TimeoutError' || e.name === 'AbortError');
       throw new TpdbError('network', timedOut ? 'TPDB did not answer in time' : 'TPDB could not be reached');
     }
-    if (res.status === 429) throw new TpdbError('rate-limited', 'TPDB rate limit reached; wait a while before searching again');
+    if (res.status === 429) throw new TpdbError('rate-limited', 'TPDB rate limit reached; wait a while before trying again', retryAfterMs(res.headers.get('retry-after')));
     if (res.status === 401 || res.status === 403) throw new TpdbError('auth', 'TPDB refused the configured API key (check TPDB_API_KEY)');
     if (!res.ok) throw new TpdbError('http', `TPDB answered HTTP ${res.status}`);
     try {
@@ -458,7 +500,7 @@ export function createTpdbProvider({
         .slice(0, MAX_CANDIDATES)
         .map((x) => x.c);
     },
-    async getPerformerWorks(id: string): Promise<{ works: PerformerWork[]; scenes: number; movies: number }> {
+    async getPerformerWorks(id: string, resume: WorksCursor | null = null): Promise<PerformerWorksResult> {
       const pid = clean(id === undefined || id === null ? null : String(id), 100);
       if (!pid) throw new TpdbError('bad-response', 'No TPDB performer id to fetch');
       // Scenes and movies are separate lists on TPDB, as in Grabbit:
@@ -467,36 +509,81 @@ export function createTpdbProvider({
       // movies route misleadingly answers the scene list). Pages are
       // walked in order and each walk is capped, so a huge filmography
       // costs a bounded number of calls.
-      const walk = async (path: string, kind: 'scene' | 'movie', params: Record<string, string> = {}): Promise<{ works: PerformerWork[]; total: number }> => {
-        const works: PerformerWork[] = [];
-        let total = 0;
-        for (let page = 1; page <= 40; page++) {
-          // Paced: a full filmography is ~30 calls, and fired back to
-          // back they trip the TPDB burst limit (a 429 then fails the
-          // whole fetch). A short pause between pages keeps one fetch
-          // under it; a 429 still stops everything, as everywhere here.
-          if (page > 1) await new Promise((r) => setTimeout(r, 400));
-          const body = await getRaw(path, { ...params, per_page: String(PER_PAGE), page: String(page) });
+      //
+      // The walk is paced, and a 429 is waited out (Retry-After when TPDB
+      // sends one) and the same page asked again. When the waiting would
+      // outlast the time budget, or TPDB keeps refusing, the walk stops
+      // and hands back what it has together with the place it stopped at,
+      // so nothing already read is thrown away and the next fetch can
+      // continue from there.
+      const deadline = Date.now() + worksBudgetMs;
+      const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+      /** The walk cannot go on within this fetch; the last 429 is kept for the caller. */
+      class Stopped extends Error {
+        constructor(public cause429: TpdbError | null) {
+          super('stopped');
+        }
+      }
+      let calls = 0;
+      const paced = async (path: string, params: Record<string, string> = {}): Promise<any> => {
+        if (calls++ > 0) {
+          if (Date.now() + worksPageDelayMs >= deadline) throw new Stopped(null);
+          await sleep(worksPageDelayMs);
+        }
+        for (let attempt = 0; ; attempt++) {
+          try {
+            return await getRaw(path, params);
+          } catch (e) {
+            if (!(e instanceof TpdbError) || e.code !== 'rate-limited') throw e;
+            if (attempt >= worksRetryWaitsMs.length) throw new Stopped(e);
+            const wait = Math.min(WORKS_RETRY_MAX_MS, Math.max(WORKS_RETRY_MIN_MS, e.retryAfterMs ?? worksRetryWaitsMs[attempt]));
+            if (Date.now() + wait >= deadline) throw new Stopped(e);
+            await sleep(wait);
+          }
+        }
+      };
+      const works: PerformerWork[] = [];
+      const seen = new Set<string>();
+      const totals = { scene: 0, movie: 0 };
+      // The page about to be read; where a stopped walk continues.
+      let at: WorksCursor = resume && resume.page >= 1 && resume.page <= WORKS_MAX_PAGES ? { phase: resume.phase === 'movies' ? 'movies' : 'scenes', page: Math.floor(resume.page) } : { phase: 'scenes', page: 1 };
+      const walk = async (path: string, kind: 'scene' | 'movie', params: Record<string, string> = {}): Promise<void> => {
+        let count = 0;
+        for (; at.page <= WORKS_MAX_PAGES; at = { phase: at.phase, page: at.page + 1 }) {
+          const body = await paced(path, { ...params, per_page: String(PER_PAGE), page: String(at.page) });
           const rows = Array.isArray(body) ? body : body && body.data;
           if (!Array.isArray(rows)) throw new TpdbError('bad-response', 'TPDB sent an unexpected answer shape');
           for (const row of rows) {
             const w = normaliseWork(row, kind);
-            if (w && !works.some((x) => x.work_id === w.work_id)) works.push(w);
+            // One id is one stored row, whichever list reported it first.
+            if (w && !seen.has(w.work_id)) {
+              seen.add(w.work_id);
+              works.push(w);
+              count++;
+            }
           }
           const meta = body && typeof body === 'object' ? body.meta : null;
-          total = meta && typeof meta.total === 'number' ? meta.total : works.length;
-          const lastPage = meta && typeof meta.last_page === 'number' ? meta.last_page : page;
-          if (page >= lastPage || rows.length === 0) break;
+          totals[kind] = meta && typeof meta.total === 'number' ? meta.total : count;
+          const lastPage = meta && typeof meta.last_page === 'number' ? meta.last_page : at.page;
+          if (at.page >= lastPage || rows.length === 0) break;
         }
-        return { works, total };
       };
-      const scenes = await walk(`/performers/${encodeURIComponent(pid)}/scenes`, 'scene');
-      let movies: { works: PerformerWork[]; total: number } = { works: [], total: 0 };
-      const detail = await getRaw(`/performers/${encodeURIComponent(pid)}`);
-      const drow = Array.isArray(detail) ? detail[0] : detail && Array.isArray(detail.data) ? detail.data[0] : detail && detail.data && typeof detail.data === 'object' ? detail.data : detail;
-      const numericId = drow && typeof drow._id === 'number' && drow._id > 0 ? drow._id : null;
-      if (numericId !== null) movies = await walk('/movies', 'movie', { performer_id: String(numericId) });
-      return { works: [...scenes.works, ...movies.works], scenes: scenes.total, movies: movies.total };
+      try {
+        if (at.phase === 'scenes') {
+          await walk(`/performers/${encodeURIComponent(pid)}/scenes`, 'scene');
+          at = { phase: 'movies', page: 1 };
+        }
+        const detail = await paced(`/performers/${encodeURIComponent(pid)}`);
+        const drow = Array.isArray(detail) ? detail[0] : detail && Array.isArray(detail.data) ? detail.data[0] : detail && detail.data && typeof detail.data === 'object' ? detail.data : detail;
+        const numericId = drow && typeof drow._id === 'number' && drow._id > 0 ? drow._id : null;
+        if (numericId !== null) await walk('/movies', 'movie', { performer_id: String(numericId) });
+      } catch (e) {
+        if (!(e instanceof Stopped)) throw e;
+        // Nothing read at all: this is a plain failure, not a partial list.
+        if (!works.length) throw e.cause429 ?? new TpdbError('network', 'TPDB did not answer in time');
+        return { works, scenes: totals.scene, movies: totals.movie, partial: at };
+      }
+      return { works, scenes: totals.scene, movies: totals.movie };
     },
     async getPerformer(id: string): Promise<PerformerMeta | null> {
       const pid = clean(id === undefined || id === null ? null : String(id), 100);

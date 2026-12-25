@@ -45,6 +45,10 @@ const PAGES: Record<number, any[]> = {
   1: [scene('w-1', 'First Scene', '2020-05-01', 'Scene'), scene('w-2', 'Second Scene', '2022-03-04', 'Scene')],
   2: [scene('w-3', 'Third Scene', '2021-06-07', 'Scene')],
 };
+// Rate limiting on the scenes list: pages from `fromPage` on answer 429
+// for the next `times` requests. Retry-After: 0 keeps the waits short.
+let limit: { fromPage: number; times: number } | null = null;
+let sceneCalls: number[] = [];
 const stub = http.createServer((req, res) => {
   const url = new URL(req.url || '/', 'http://stub');
   if (url.pathname.startsWith('/poster/')) {
@@ -69,6 +73,13 @@ const stub = http.createServer((req, res) => {
   }
   if (url.pathname === '/performers/uuid-jane/scenes') {
     const page = Number(url.searchParams.get('page') || '1');
+    sceneCalls.push(page);
+    if (limit && page >= limit.fromPage && limit.times > 0) {
+      limit.times--;
+      res.statusCode = 429;
+      res.setHeader('retry-after', '0');
+      return res.end('{}');
+    }
     return res.end(JSON.stringify({ data: PAGES[page] ?? [], meta: { total: 3, last_page: 2, current_page: page, per_page: 25 } }));
   }
   res.statusCode = 404;
@@ -166,6 +177,30 @@ expect('search filters by title within the kind', search.j?.total === 1 && searc
 const refetch = await call('POST', `/api/creators/${janeC}/performer/tpdb/works/fetch`, { adult: 1, body: {} });
 expect('a re-fetch replaces instead of duplicating', refetch.status === 200 && worksOf(janeC).length === 5);
 
+// --- Rate limit: wait, keep what was read, continue ----------------------------------
+const fetchUrl = (id: number) => `/api/creators/${id}/performer/tpdb/works/fetch`;
+db.prepare("UPDATE creator_performer_works SET poster_path = '/m/pf/kept-w1.jpg' WHERE creator_id = ? AND work_id = 'w-1'").run(janeC);
+limit = { fromPage: 2, times: 1000 };
+sceneCalls = [];
+const cut = await call('POST', fetchUrl(janeC), { adult: 1, body: {} });
+expect('a fetch that TPDB keeps refusing answers 200 as partial', cut.status === 200 && cut.j?.partial === true && cut.j?.fetched === 2);
+expect('the refused page was asked again before giving up', sceneCalls.filter((p) => p === 2).length === 4);
+expect('a partial refresh keeps the rows it did not reach', worksOf(janeC).length === 5 && cut.j?.scenes === 3 && cut.j?.movies === 2);
+expect('a partial refresh keeps a cached picture whose source did not change', worksOf(janeC).find((r) => r.work_id === 'w-1')?.poster_path === '/m/pf/kept-w1.jpg');
+expect('every row carries the stamp of the newest fetch', worksOf(janeC).every((r) => r.fetched_at === cut.j?.fetched_at));
+limit = null;
+sceneCalls = [];
+const resumed = await call('POST', fetchUrl(janeC), { adult: 1, body: {} });
+expect('the next fetch continues from the refused page', resumed.status === 200 && resumed.j?.partial === false && sceneCalls.join(',') === '2' && resumed.j?.fetched === 3 && worksOf(janeC).length === 5);
+limit = { fromPage: 2, times: 1 };
+sceneCalls = [];
+const waited = await call('POST', fetchUrl(janeC), { adult: 1, body: {} });
+expect('one 429 is waited out and the fetch completes from page 1', waited.status === 200 && waited.j?.partial === false && waited.j?.fetched === 5 && sceneCalls.join(',') === '1,2,2' && worksOf(janeC).length === 5);
+limit = { fromPage: 1, times: 1000 };
+const refused = await call('POST', fetchUrl(janeC), { adult: 1, body: {} });
+expect('a fetch refused from the first page answers 429 and stores nothing new', refused.status === 429 && /rate limit/.test(refused.j?.error || '') && worksOf(janeC).length === 5);
+limit = null;
+
 const unlink = await call('DELETE', `/api/creators/${janeC}/performer?source=tpdb`, { adult: 1 });
 expect('unlinking ThePornDB drops the works rows', unlink.status === 200 && worksOf(janeC).length === 0);
 expect('the list starts empty again after unlink', (await call('GET', `/api/creators/${janeC}/performer/tpdb/works`, { adult: 1 })).j?.scenes === 0);
@@ -227,6 +262,18 @@ if (gallery.length > 1) {
 }
 const member = await call('POST', `/api/creators/${pickC}/performer/avatar`, { adult: 2, role: 'member', body: { source: 'tpdb', image: gallery[0] } });
 expect('a member without the profiles permission is refused', member.status === 403 || member.status === 404);
+
+// --- Rate limit on a first fetch ------------------------------------------------------
+limit = { fromPage: 2, times: 1000 };
+const firstCut = await call('POST', fetchUrl(pickC), { adult: 1, body: {} });
+expect('a first fetch cut short stores the pages it read', firstCut.status === 200 && firstCut.j?.partial === true && worksOf(pickC).length === 2);
+// A stale place is not continued from: unlinking dropped the rows it belonged to.
+await call('DELETE', `/api/creators/${pickC}/performer?source=tpdb`, { adult: 1 });
+await call('POST', `/api/creators/${pickC}/performer`, { adult: 1, body: { tpdbId: 'uuid-jane' } });
+limit = null;
+sceneCalls = [];
+const afterRelink = await call('POST', fetchUrl(pickC), { adult: 1, body: {} });
+expect('after an unlink and relink the fetch starts from page 1 again', afterRelink.status === 200 && afterRelink.j?.partial === false && sceneCalls.join(',') === '1,2' && worksOf(pickC).length === 5);
 
 console.log(`\n${passed} PASS, ${failed} FAIL`);
 process.exit(failed ? 1 : 0);

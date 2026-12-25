@@ -1676,6 +1676,17 @@ function tpdbLinkRow(creatorId: number): { tpdb_id: string } | undefined {
   return db.prepare("SELECT tpdb_id FROM creator_performer_meta WHERE creator_id = ? AND source = 'tpdb'").get(creatorId) as any;
 }
 
+/**
+ * Where a filmography fetch that stopped early (rate limit, time budget)
+ * goes on. Kept in memory only: after a restart the next fetch simply
+ * starts from the first page again.
+ */
+const worksResume = new Map<number, { tpdbId: string; cursor: import('../tpdb.js').WorksCursor; fetchedAt: number; at: number }>();
+const WORKS_RESUME_TTL_MS = 30 * 60_000;
+function latestWorksStamp(creatorId: number): number | null {
+  return (db.prepare("SELECT MAX(fetched_at) AS f FROM creator_performer_works WHERE creator_id = ? AND source = 'tpdb'").get(creatorId) as any).f as number | null;
+}
+
 creators.post(
   '/creators/:id/performer/tpdb/works/fetch',
   refuseScoped,
@@ -1685,13 +1696,23 @@ creators.post(
     if (!c.adult) throw new HttpError(400, 'Performer metadata is only available on an 18+ profile');
     const link = tpdbLinkRow(c.id);
     if (!link) throw new HttpError(404, 'No ThePornDB performer is linked to this profile');
-    let result: { works: import('../tpdb.js').PerformerWork[]; scenes: number; movies: number };
+    // A fetch that stopped early left its place behind: continue from it,
+    // but only while the rows it stored are still the newest ones of this
+    // link (an unlink, a relink or a later fetch makes the place stale).
+    const resumable = worksResume.get(c.id);
+    const resume = resumable && resumable.tpdbId === link.tpdb_id && Date.now() - resumable.at < WORKS_RESUME_TTL_MS && latestWorksStamp(c.id) === resumable.fetchedAt ? resumable.cursor : null;
+    if (resumable && !resume) worksResume.delete(c.id);
+    let result: import('../tpdb.js').PerformerWorksResult;
     try {
-      result = await tpdb.getPerformerWorks(link.tpdb_id);
+      result = await tpdb.getPerformerWorks(link.tpdb_id, resume);
     } catch (e) {
       if (e instanceof TpdbError) throw new HttpError(tpdbStatus(e), e.message);
       throw e;
     }
+    // Only a walk that read every page from the first one knows the whole
+    // list and may replace it. A partial or continued walk holds a slice:
+    // it is merged in, and the rows it did not reach stay.
+    const merge = !!result.partial || !!resume;
     // The stamp is the identity of this replacement for the picture cache
     // (row selection, guarded updates, queue): never the same twice, also
     // for two fetches that commit in the same millisecond.
@@ -1702,6 +1723,39 @@ creators.post(
       // different performer or removed meanwhile, and these would then be
       // somebody else's works.
       if (tpdbLinkRow(c.id)?.tpdb_id !== link.tpdb_id) throw new HttpError(409, 'The linked performer changed while the filmography was being fetched; fetch it again');
+      if (merge) {
+        const old = db.prepare("SELECT poster_url, image_url, poster_path, image_path FROM creator_performer_works WHERE creator_id = ? AND source = 'tpdb' AND work_id = ?");
+        // A cached picture is kept while its row still points at the same
+        // remote picture; otherwise the file is dropped and cached anew.
+        const upsert = db.prepare(
+          `INSERT INTO creator_performer_works (creator_id, source, work_id, type, title, date, site_name, url, poster_url, image_url, duration, rating, performers, tags, fetched_at, poster_path, image_path)
+           VALUES (?, 'tpdb', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (creator_id, source, work_id) DO UPDATE SET
+             type = excluded.type, title = excluded.title, date = excluded.date, site_name = excluded.site_name, url = excluded.url,
+             poster_url = excluded.poster_url, image_url = excluded.image_url, duration = excluded.duration, rating = excluded.rating,
+             performers = excluded.performers, tags = excluded.tags, fetched_at = excluded.fetched_at,
+             poster_path = excluded.poster_path, image_path = excluded.image_path`,
+        );
+        for (const w of result.works) {
+          const was = old.get(c.id, w.work_id) as { poster_url: string | null; image_url: string | null; poster_path: string | null; image_path: string | null } | undefined;
+          const posterPath = was && was.poster_url === w.poster_url ? was.poster_path : null;
+          const imagePath = was && was.image_url === w.image_url ? was.image_path : null;
+          if (was) replacedPaths.push({ poster_path: posterPath ? null : was.poster_path, image_path: imagePath ? null : was.image_path });
+          upsert.run(c.id, w.work_id, w.type, w.title, w.date, w.site_name, w.url, w.poster_url, w.image_url, w.duration, w.rating, JSON.stringify(w.performers), JSON.stringify(w.tags), fetchedAt, posterPath, imagePath);
+        }
+        // One stamp for the whole list: the picture cache works on the
+        // rows of a single stamp, so the kept rows join this fetch.
+        db.prepare("UPDATE creator_performer_works SET fetched_at = ? WHERE creator_id = ? AND source = 'tpdb'").run(fetchedAt, c.id);
+        // Two rows can share one cached file (the same remote picture):
+        // only a file no row lists any more is removed.
+        const listed = new Set<string>();
+        for (const r of db.prepare('SELECT poster_path, image_path FROM creator_performer_works WHERE creator_id = ?').all(c.id) as typeof replacedPaths) {
+          if (r.poster_path) listed.add(r.poster_path);
+          if (r.image_path) listed.add(r.image_path);
+        }
+        replacedPaths = replacedPaths.map((r) => ({ poster_path: r.poster_path && !listed.has(r.poster_path) ? r.poster_path : null, image_path: r.image_path && !listed.has(r.image_path) ? r.image_path : null }));
+        return;
+      }
       replacedPaths = db
         .prepare("SELECT poster_path, image_path FROM creator_performer_works WHERE creator_id = ? AND source = 'tpdb'")
         .all(c.id) as typeof replacedPaths;
@@ -1714,6 +1768,8 @@ creators.post(
         ins.run(c.id, w.work_id, w.type, w.title, w.date, w.site_name, w.url, w.poster_url, w.image_url, w.duration, w.rating, JSON.stringify(w.performers), JSON.stringify(w.tags), fetchedAt);
       }
     })();
+    if (result.partial) worksResume.set(c.id, { tpdbId: link.tpdb_id, cursor: result.partial, fetchedAt, at: Date.now() });
+    else worksResume.delete(c.id);
     void removeWorkImageFiles(replacedPaths.flatMap((r) => [r.poster_path, r.image_path]));
     // Pictures cache locally in the background; the list serves each
     // work through the image proxy until its own copy has landed.
@@ -1721,7 +1777,7 @@ creators.post(
     const stored = db
       .prepare("SELECT type, COUNT(*) AS n FROM creator_performer_works WHERE creator_id = ? AND source = 'tpdb' GROUP BY type")
       .all(c.id) as { type: string; n: number }[];
-    res.json({ ok: true, fetched: result.works.length, scenes: stored.find((x) => x.type === 'scene')?.n ?? 0, movies: stored.find((x) => x.type === 'movie')?.n ?? 0, fetched_at: fetchedAt });
+    res.json({ ok: true, fetched: result.works.length, scenes: stored.find((x) => x.type === 'scene')?.n ?? 0, movies: stored.find((x) => x.type === 'movie')?.n ?? 0, fetched_at: fetchedAt, partial: !!result.partial });
   }),
 );
 

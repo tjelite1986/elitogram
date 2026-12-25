@@ -886,8 +886,12 @@ function WorksBlock({ c }: { c: Creator }) {
     setBusy(true);
     setError('');
     try {
-      const r = await post<{ fetched: number; scenes: number; movies: number }>(`/api/creators/${c.id}/performer/tpdb/works/fetch`, {});
-      toast({ text: `Fetched ${r.scenes} scenes and ${r.movies} movies from ThePornDB` });
+      const r = await post<{ fetched: number; scenes: number; movies: number; partial?: boolean }>(`/api/creators/${c.id}/performer/tpdb/works/fetch`, {});
+      toast({
+        text: r.partial
+          ? `ThePornDB is rate-limiting: ${r.scenes} scenes and ${r.movies} movies stored so far. Fetch again in a minute to continue.`
+          : `Fetched ${r.scenes} scenes and ${r.movies} movies from ThePornDB`,
+      });
       await load(0, tab, query);
     } catch (err) {
       setError(errorText(err));
