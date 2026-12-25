@@ -100,6 +100,14 @@ interface Creator {
   performers?: PerformerMeta[];
 }
 
+type MediaKind = 'image' | 'video' | 'scene' | 'movie';
+const MEDIA_KINDS: [MediaKind, string][] = [
+  ['image', 'Photos'],
+  ['video', 'Videos'],
+  ['scene', 'Scenes'],
+  ['movie', 'Movies'],
+];
+
 export function Person() {
   const { handle = '' } = useParams();
   const [c, setC] = useState<Creator | null>(null);
@@ -116,9 +124,10 @@ export function Person() {
   const [sourceTab, setSourceTab] = useState('all');
   const [params, setParams] = useSearchParams();
   // The profile is split into three tabs. Profile and Scenes/Movies are
-  // metadata read from the linked sources; Photos/Videos are the files
-  // in the library. The tab lives in the URL, so coming back from a post
-  // lands on the tab it was opened from.
+  // metadata read from the linked sources; Media is the files in the
+  // library: Photos, Videos, and the Scenes and Movies one owns. The tab
+  // lives in the URL, so coming back from a post lands on the tab it was
+  // opened from.
   const linkedSources = c ? (c.performers?.length ? c.performers : c.performer ? [c.performer] : []) : null;
   const hasWorks = !!linkedSources?.some((p) => p.source === 'tpdb');
   const wantedTab = params.get('tab');
@@ -129,14 +138,18 @@ export function Person() {
       : linkedSources.length > 0
         ? 'profile'
         : 'media';
-  const mediaKind: 'image' | 'video' = params.get('kind') === 'video' ? 'video' : 'image';
+  const wantedKind = params.get('kind');
+  const mediaKind: MediaKind = wantedKind === 'video' || wantedKind === 'scene' || wantedKind === 'movie' ? wantedKind : 'image';
+  // Nothing in the library is classified as a scene or a movie yet, so
+  // those two lists have nothing to ask the server for.
+  const ownedWork = mediaKind === 'scene' || mediaKind === 'movie';
   const setTab = (next: { tab?: string; kind?: string }) => {
     const p = new URLSearchParams(params);
     for (const [k, v] of Object.entries(next)) p.set(k, v);
     setParams(p, { replace: true });
     setSelected([]);
   };
-  const grid = useInfinite<Tile>(tab === 'media' ? `/api/creators/${encodeURIComponent(handle)}/posts?kind=${mediaKind}${onlyStacks ? '&stacked=1' : ''}` : null);
+  const grid = useInfinite<Tile>(tab === 'media' && !ownedWork ? `/api/creators/${encodeURIComponent(handle)}/posts?kind=${mediaKind}${onlyStacks ? '&stacked=1' : ''}` : null);
   const nav = useNavigate();
   const toast = useToast();
   const confirm = useConfirm();
@@ -241,7 +254,7 @@ export function Person() {
 
   const performers: PerformerMeta[] = c.performers?.length ? c.performers : c.performer ? [c.performer] : [];
   // A source that was unlinked while its tab was open falls back to All.
-  const shownSource = performers.some((p) => p.source === sourceTab) ? sourceTab : 'all';
+  const shownSource = performers.some((p) => p.source === sourceTab) ? sourceTab : performers.length === 1 ? performers[0].source : 'all';
 
   const toggleSelect = (id: number) => setSelected((list) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]));
 
@@ -339,7 +352,7 @@ export function Person() {
           </button>
         )}
         <button role="tab" aria-selected={tab === 'media'} className={tab === 'media' ? 'active' : ''} onClick={() => setTab({ tab: 'media' })}>
-          Photos/Videos
+          Media
         </button>
       </div>
       {tab === 'profile' && (
@@ -360,11 +373,13 @@ export function Person() {
             {c.tiktok_handle && <span>TikTok: @{c.tiktok_handle}{c.tiktok_autopoll ? ' (auto)' : ''}</span>}
           </div>
         )}
-        {performers.length > 1 && (
+        {performers.length > 0 && (
           <div className="row wrap" style={{ gap: 6, marginTop: 12 }}>
-            <button className={`btn small ${shownSource === 'all' ? '' : 'secondary'}`} onClick={() => setSourceTab('all')}>
-              All
-            </button>
+            {performers.length > 1 && (
+              <button className={`btn small ${shownSource === 'all' ? '' : 'secondary'}`} onClick={() => setSourceTab('all')}>
+                All
+              </button>
+            )}
             {performers.map((p) => (
               <button key={p.source} className={`btn small ${shownSource === p.source ? '' : 'secondary'}`} onClick={() => setSourceTab(p.source)}>
                 {sourceNameOf(p.source)}
@@ -423,15 +438,15 @@ export function Person() {
       )}
       {tab === 'media' && (
         <div className="row wrap" style={{ gap: 6, margin: '12px 16px 0' }}>
-          <button className={`btn small ${mediaKind === 'image' ? '' : 'secondary'}`} onClick={() => setTab({ kind: 'image' })}>
-            Photos
-          </button>
-          <button className={`btn small ${mediaKind === 'video' ? '' : 'secondary'}`} onClick={() => setTab({ kind: 'video' })}>
-            Videos
-          </button>
+          {MEDIA_KINDS.map(([kind, label]) => (
+            <button key={kind} className={`btn small ${mediaKind === kind ? '' : 'secondary'}`} onClick={() => setTab({ kind })}>
+              {label}
+            </button>
+          ))}
         </div>
       )}
-      {tab === 'media' && can('profiles') && (
+      {tab === 'media' && ownedWork && <div className="empty">{mediaKind === 'scene' ? 'No scenes in the library yet.' : 'No movies in the library yet.'}</div>}
+      {tab === 'media' && !ownedWork && can('profiles') && (
         <div className="row wrap" style={{ margin: '8px 16px' }}>
           <button
             className="btn secondary small"
@@ -468,7 +483,7 @@ export function Person() {
           {selecting && selected.length > 0 && <span className="hint">The first selected post becomes the stack.</span>}
         </div>
       )}
-      {tab === 'media' && <Grid {...grid} empty={onlyStacks ? `No stacked ${mediaKind === 'video' ? 'video' : 'photo'} posts in this profile.` : mediaKind === 'video' ? 'No videos yet.' : 'No photos yet.'} selecting={selecting} selected={new Set(selected)} onToggle={toggleSelect} />}
+      {tab === 'media' && !ownedWork && <Grid {...grid} empty={onlyStacks ? `No stacked ${mediaKind === 'video' ? 'video' : 'photo'} posts in this profile.` : mediaKind === 'video' ? 'No videos yet.' : 'No photos yet.'} selecting={selecting} selected={new Set(selected)} onToggle={toggleSelect} />}
       {performerOpen && (
         <PerformerDialog
           c={c}
