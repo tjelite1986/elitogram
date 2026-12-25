@@ -815,17 +815,27 @@ function webStatus(e: WebSourceError): number {
  */
 const storingPerformer = new Map<number, Promise<unknown>>();
 
+/** What makes a stored link "this performer": the TPDB id, or the source's own id. */
+interface LinkIdentity {
+  tpdb_id: string | null;
+  source_id?: string | null;
+}
+
+function sameLink(source: string, a: LinkIdentity, b: LinkIdentity): boolean {
+  return source === 'tpdb' ? a.tpdb_id === b.tpdb_id : (a.source_id ?? null) === (b.source_id ?? null);
+}
+
 /**
  * One store per creator at a time. Two that overlapped (a double refresh,
  * a refresh during a change-match) would each replace the gallery the
  * other had not stored yet, and the loser's downloaded files would stay on
  * disk with no row listing them.
  */
-function storePerformerMeta(c: any, meta: StoredPerformer): Promise<void> {
+function storePerformerMeta(c: any, meta: StoredPerformer, basedOn?: LinkIdentity): Promise<void> {
   const before = storingPerformer.get(c.id) ?? Promise.resolve();
   const mine = before.then(
-    () => storePerformerMetaNow(c, meta),
-    () => storePerformerMetaNow(c, meta),
+    () => storePerformerMetaNow(c, meta, basedOn),
+    () => storePerformerMetaNow(c, meta, basedOn),
   );
   storingPerformer.set(c.id, mine);
   const done = () => {
@@ -835,7 +845,7 @@ function storePerformerMeta(c: any, meta: StoredPerformer): Promise<void> {
   return mine;
 }
 
-async function storePerformerMetaNow(c: any, meta: StoredPerformer): Promise<void> {
+async function storePerformerMetaNow(c: any, meta: StoredPerformer, basedOn?: LinkIdentity): Promise<void> {
   const fetchedAt = now();
   // The stamp names the files; unique, so two sources stored in the same
   // millisecond never write the same names.
@@ -845,10 +855,16 @@ async function storePerformerMetaNow(c: any, meta: StoredPerformer): Promise<voi
   const store = db.transaction(() => {
     // Read here, after the download: this is the row the insert replaces.
     const previous = db.prepare('SELECT images, tpdb_id, source_id FROM creator_performer_meta WHERE creator_id = ? AND source = ?').get(c.id, meta.source) as any;
+    // A refresh re-fetches the link it read before a slow network call. If
+    // that link was changed or removed meanwhile, storing the answer would
+    // put the old performer back and drop the new one's filmography.
+    if (basedOn && (!previous || !sameLink(meta.source, previous, basedOn))) {
+      throw new HttpError(409, 'The linked performer changed while it was being refreshed; refresh it again');
+    }
     replaced = previous ? parseStringArray(previous.images) : [];
     // A link that now points at a different performer (change-match) takes
     // nothing of the old one along: its stored filmography goes with it.
-    const samePerformer = !previous || (meta.source === 'tpdb' ? previous.tpdb_id === meta.tpdb_id : (previous.source_id ?? null) === (meta.source_id ?? null));
+    const samePerformer = !previous || sameLink(meta.source, previous, meta);
     if (!samePerformer) {
       staleWorks = db.prepare('SELECT poster_path, image_path FROM creator_performer_works WHERE creator_id = ? AND source = ?').all(c.id, meta.source) as typeof staleWorks;
       db.prepare('DELETE FROM creator_performer_works WHERE creator_id = ? AND source = ?').run(c.id, meta.source);
@@ -1676,7 +1692,10 @@ creators.post(
       if (e instanceof TpdbError) throw new HttpError(tpdbStatus(e), e.message);
       throw e;
     }
-    const fetchedAt = now();
+    // The stamp is the identity of this replacement for the picture cache
+    // (row selection, guarded updates, queue): never the same twice, also
+    // for two fetches that commit in the same millisecond.
+    const fetchedAt = uniqueImageStamp();
     let replacedPaths: { poster_path: string | null; image_path: string | null }[] = [];
     db.transaction(() => {
       // The walk above took a while: the link may have been changed to a
@@ -1816,7 +1835,7 @@ creators.post(
         if (e instanceof WebSourceError) throw new HttpError(webStatus(e), e.message);
         throw e;
       }
-      await storePerformerMeta(c, webStored(link.source, wmeta));
+      await storePerformerMeta(c, webStored(link.source, wmeta), link);
       const freshW = db.prepare('SELECT * FROM creators WHERE id = ?').get(c.id) as any;
       res.json({ ok: true, performer: performerOf(c.id), creator: creatorJson(req, freshW) });
       return;
@@ -1831,7 +1850,7 @@ creators.post(
         if (e instanceof ThenudeError) throw new HttpError(thenudeStatus(e), e.message);
         throw e;
       }
-      await storePerformerMeta(c, thenudeStored(nmeta));
+      await storePerformerMeta(c, thenudeStored(nmeta), link);
       const freshN = db.prepare('SELECT * FROM creators WHERE id = ?').get(c.id) as any;
       res.json({ ok: true, performer: performerOf(c.id), creator: creatorJson(req, freshN) });
       return;
@@ -1846,7 +1865,7 @@ creators.post(
     if (!meta) throw new HttpError(404, 'That performer was not found on ThePornDB');
     // Refresh replaces the stored detail and re-caches the gallery; the
     // creator's own fields are never overwritten (fill-empty still applies).
-    await storePerformerMeta(c, tpdbStored(meta));
+    await storePerformerMeta(c, tpdbStored(meta), link);
     const fresh = db.prepare('SELECT * FROM creators WHERE id = ?').get(c.id) as any;
     res.json({ ok: true, performer: performerOf(c.id), creator: creatorJson(req, fresh) });
   }),

@@ -15,12 +15,16 @@ const SIDECAR_EXT = /\.(txt|json)$/i;
 const PARTIAL = /\.(part|tmp|crdownload|filepart|partial|download)$|^\./i;
 const DONE_DIR = '.processed';
 const REJECTED_DIR = '.rejected';
+/** Private holding folder of the source-folder cleanup; the scan skips dot-folders. */
+const CLEANUP_DIR = '.cleanup';
 
 export interface PendingFile {
   rel: string;
   abs: string;
   size: number;
   mtime: number;
+  /** Inode at scan time: the cleanup deletes only this very file. */
+  ino?: number;
   young: boolean;
 }
 
@@ -41,7 +45,7 @@ async function walk(dir: string, base: string, depth: number, out: PendingFile[]
     if (!e.isFile() || PARTIAL.test(e.name)) continue;
     const st = await fsp.stat(abs).catch(() => null);
     if (!st) continue;
-    out.push({ rel: path.relative(base, abs), abs, size: st.size, mtime: st.mtimeMs, young: Date.now() - st.mtimeMs < config.importMinAgeSec * 1000 });
+    out.push({ rel: path.relative(base, abs), abs, size: st.size, mtime: st.mtimeMs, ino: st.ino, young: Date.now() - st.mtimeMs < config.importMinAgeSec * 1000 });
   }
 }
 
@@ -346,30 +350,93 @@ async function cleanupImportDirs(ctx: JobContext, files: PendingFile[], keep: Re
     await filesUnder(resolved, resolved, leftovers);
     // Only leftovers this run accounted for may go with the folder.
     let unhandled: string | null = null;
+    const vetted: { rel: string; abs: string; seen: PendingFile }[] = [];
     for (const l of leftovers) {
       const abs = path.join(resolved, l);
       const seen = scanned.get(abs);
       const cur = await fsp.lstat(abs).catch(() => null);
-      if (!cur) continue; // gone on its own since the listing
+      // Gone on its own since the listing. It is not vetted, so nothing is
+      // ever deleted under its name (one that comes back is a new arrival).
+      if (!cur) continue;
       // A sidecar nothing claimed may be ahead of media that is still on its
       // way (the sidecar is written first), so it is given a day.
       const waiting = /\.(json|txt)$/i.test(l) && Date.now() - cur.mtimeMs < ORPHAN_SIDECAR_GRACE_MS;
-      if (!seen || seen.young || waiting || keep.has(abs) || !cur.isFile() || cur.mtimeMs !== seen.mtime || cur.size !== seen.size) {
+      if (!seen || seen.young || waiting || keep.has(abs) || !sameScannedFile(cur, seen)) {
         unhandled = l;
         break;
       }
+      vetted.push({ rel: l, abs, seen });
     }
     if (unhandled !== null) {
       ctx.log(`Kept import folder ${rel}: ${unhandled} was not handled by this run`);
       continue;
     }
-    for (const l of leftovers) await fsp.unlink(path.join(resolved, l)).catch(() => undefined);
+    // The checks above and the delete are apart in time, and a producer may
+    // put a new file under a vetted name in between. So nothing is unlinked
+    // by its import path: each file is first moved (atomically, same
+    // filesystem) to a private name, checked there against what the scan
+    // saw, and only then deleted. Anything else goes back where it was.
+    let displaced: string | null = null;
+    for (const v of vetted) {
+      if (!(await removeVettedLeftover(root, v.abs, v.seen))) {
+        displaced = v.rel;
+        break;
+      }
+    }
+    if (displaced !== null) {
+      ctx.log(`Kept import folder ${rel}: ${displaced} changed while the folder was being cleaned`);
+      continue;
+    }
     if (await removeEmptyTree(resolved)) {
       removed++;
       ctx.log(`Removed imported folder ${rel}${leftovers.length ? ` (with leftover files: ${leftovers.join(', ')})` : ''}`);
     }
   }
   return removed;
+}
+
+/** True when `st` is still the regular file the scan recorded. */
+function sameScannedFile(st: fs.Stats, seen: PendingFile): boolean {
+  return st.isFile() && st.mtimeMs === seen.mtime && st.size === seen.size && (seen.ino === undefined || st.ino === seen.ino);
+}
+
+let cleanupSeq = 0;
+
+/**
+ * Deletes one vetted leftover without ever unlinking by its import path.
+ * The file is renamed into the private cleanup folder first; whatever now
+ * sits under the private name is exactly what was moved, so the check
+ * and the unlink cannot be raced by a file arriving under the old name.
+ * A file that is not the scanned one is put back without overwriting
+ * anything (hard link, which refuses an occupied name); if its old name is
+ * taken it stays in the cleanup folder. Returns true only when the scanned
+ * file was deleted.
+ */
+export async function removeVettedLeftover(root: string, abs: string, seen: PendingFile): Promise<boolean> {
+  const holdDir = path.join(root, CLEANUP_DIR);
+  const hold = path.join(holdDir, `${process.pid}-${Date.now()}-${cleanupSeq++}`);
+  try {
+    await fsp.mkdir(holdDir, { recursive: true });
+    await fsp.rename(abs, hold);
+  } catch {
+    return false; // gone, or not movable: nothing was deleted
+  }
+  const st = await fsp.lstat(hold).catch(() => null);
+  if (st && sameScannedFile(st, seen)) {
+    await fsp.unlink(hold).catch(() => undefined);
+    await fsp.rmdir(holdDir).catch(() => undefined);
+    return true;
+  }
+  // Not the file this run vetted: give it back.
+  const restored = await fsp.link(hold, abs).then(
+    () => true,
+    () => false,
+  );
+  if (restored) {
+    await fsp.unlink(hold).catch(() => undefined);
+    await fsp.rmdir(holdDir).catch(() => undefined);
+  }
+  return false;
 }
 
 /**

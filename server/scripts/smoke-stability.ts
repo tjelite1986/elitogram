@@ -43,6 +43,7 @@ const gate = (): Gate => {
 };
 let posterGate: Gate | null = null;
 let scenesGate: Gate | null = null;
+let performerGate: { id: string; gate: Gate } | null = null;
 let posterHits = 0;
 const work = (id: string, title: string) => ({
   id,
@@ -72,6 +73,7 @@ const stub = http.createServer(async (req, res) => {
   const m = /^\/performers\/([^/]+)(\/scenes)?$/.exec(url.pathname);
   const p = m ? PERFORMERS[m[1]] : undefined;
   if (m && p && !m[2]) {
+    if (performerGate && performerGate.id === m[1]) await performerGate.gate.wait;
     return res.end(JSON.stringify({ data: { id: m[1], _id: p.num, slug: m[1], name: p.name, image: `http://127.0.0.1:${stubPort}/poster/${m[1]}-main.jpg`, extras: { gender: 'FEMALE' } } }));
   }
   if (m && p && m[2]) {
@@ -90,7 +92,7 @@ const { db } = await import('../db/index.js');
 const { posts } = await import('../routes/posts.js');
 const { creators } = await import('../routes/creators.js');
 const { setAdultUnlock } = await import('../auth.js');
-const { runImport } = await import('../jobs/importer.js');
+const { runImport, removeVettedLeftover } = await import('../jobs/importer.js');
 const { runUnstackSweep } = await import('../jobs/maintenance.js');
 const { cacheWorksImages, sweepOrphanImageFiles } = await import('../media/workImages.js');
 
@@ -194,6 +196,20 @@ const gen = mkCreator('general.creator', { audience: 'general' });
   expect('the sweep does not split an uploaded album', mediaCount(uploaded) === 12);
   expect('the sweep still splits an old folder-import stack', mediaCount(legacy) === 1);
   expect('the sweep still leaves keyed carousels alone', mediaCount(keyed) === 12);
+  // A stack that is marked by hand after the sweep selected it, before its turn.
+  const late = mkPost(c, 12);
+  let marked = false;
+  const racing = {
+    log: ctx.log,
+    stopped: () => {
+      if (!marked) db.prepare('UPDATE posts SET manual_stack = 1 WHERE id = ?').run(late);
+      marked = true;
+      return false;
+    },
+  };
+  await runUnstackSweep(racing);
+  expect('a stack marked by hand after the selection is not split', marked && mediaCount(late) === 12);
+  expect('and the skip is explained in the log', logs.some((l) => l.includes(`Post ${late} not unstacked`)));
   const byHand = await call('POST', `/api/posts/${album}/unstack`);
   expect('unstacking the album by hand still works', byHand.status === 200 && mediaCount(album) === 1);
 }
@@ -235,6 +251,48 @@ const gen = mkCreator('general.creator', { audience: 'general' });
   await runImport(ctx);
   expect('the late media is imported with its sidecar key', (db.prepare("SELECT COUNT(*) FROM posts WHERE source_key = 'grabbit:test:later'").pluck().get() as number) === 1);
   expect('the folder is removed once everything in it was handled', !fs.existsSync(path.join(imp, 'sidecarfirst')));
+
+  // A producer swaps a leftover for a new file of the same size and time
+  // after the scan, while the run is still going.
+  drop('racea/one.png', await png('#666'));
+  drop('racea/notes.xyz', 'stray', 2 * DAY);
+  const noteAbs = path.join(imp, 'racea', 'notes.xyz');
+  const noteStat = fs.statSync(noteAbs);
+  let swapped = false;
+  const swapping = {
+    log: ctx.log,
+    stopped: () => {
+      if (!swapped && !fs.existsSync(path.join(imp, 'racea', 'one.png'))) {
+        swapped = true;
+        fs.renameSync(noteAbs, path.join(T, 'notes.old'));
+        fs.writeFileSync(noteAbs, 'fresh');
+        fs.utimesSync(noteAbs, noteStat.atime, noteStat.mtime);
+      }
+      return false;
+    },
+  };
+  await runImport(swapping);
+  expect('a leftover swapped after the scan (same size and time) is not deleted', swapped && fs.existsSync(noteAbs) && fs.readFileSync(noteAbs, 'utf8') === 'fresh');
+  expect('and its folder is kept and explained', logs.some((l) => l.startsWith('Kept import folder racea')));
+
+  // The delete itself: only the scanned file goes, by a private name.
+  const seenOf = (abs: string) => {
+    const st = fs.statSync(abs);
+    return { rel: path.relative(imp, abs), abs, size: st.size, mtime: st.mtimeMs, ino: st.ino, young: false };
+  };
+  drop('raceb/keep.xyz', 'first', 2 * DAY);
+  const keepAbs = path.join(imp, 'raceb', 'keep.xyz');
+  const seenFirst = seenOf(keepAbs);
+  fs.renameSync(keepAbs, path.join(T, 'keep.old'));
+  fs.writeFileSync(keepAbs, 'second');
+  fs.utimesSync(keepAbs, new Date(seenFirst.mtime), new Date(seenFirst.mtime));
+  const refused = await removeVettedLeftover(imp, keepAbs, seenFirst);
+  expect('the delete refuses a file that is not the scanned one', refused === false && fs.readFileSync(keepAbs, 'utf8') === 'second');
+  const gone = await removeVettedLeftover(imp, keepAbs, seenOf(keepAbs));
+  expect('the delete removes the scanned file', gone === true && !fs.existsSync(keepAbs));
+  const missing = await removeVettedLeftover(imp, keepAbs, seenFirst);
+  expect('the delete of a file that left reports nothing deleted', missing === false);
+  expect('the private cleanup folder holds nothing afterwards', !fs.existsSync(path.join(imp, '.cleanup')) || fs.readdirSync(path.join(imp, '.cleanup')).length === 0);
 }
 
 // --- (4) Changing the linked performer drops the old filmography -----------------------
@@ -280,6 +338,36 @@ const star = mkCreator('star.one', { adult: 1 });
   const late = await slow;
   expect('a fetch overtaken by a link change is refused 409', back.status === 200 && late.status === 409);
   expect('and stores none of the other performer\'s works', works(star).length === 0);
+
+  // A refresh that read the old link, answered after a change-match and a fetch.
+  await call('POST', `/api/creators/${star}/performer`, { tpdbId: 'uuid-mary' });
+  performerGate = { id: 'uuid-mary', gate: gate() };
+  const staleRefresh = call('POST', `/api/creators/${star}/performer/refresh`, { source: 'tpdb' }); // reads uuid-mary
+  await sleep(150);
+  const toJane = await call('POST', `/api/creators/${star}/performer`, { tpdbId: 'uuid-jane' });
+  const janeWorks = await call('POST', `/api/creators/${star}/performer/tpdb/works/fetch`, {});
+  performerGate.gate.open();
+  performerGate = null;
+  const staleAnswer = await staleRefresh;
+  const linkNow = db.prepare("SELECT tpdb_id FROM creator_performer_meta WHERE creator_id = ? AND source = 'tpdb'").pluck().get(star);
+  expect('a refresh overtaken by a change-match is refused 409', toJane.status === 200 && janeWorks.status === 200 && staleAnswer.status === 409);
+  expect('the new link and its filmography survive the stale refresh', linkNow === 'uuid-jane' && works(star).length === 2);
+  const okRefresh = await call('POST', `/api/creators/${star}/performer/refresh`, { source: 'tpdb' });
+  expect('an ordinary refresh still answers 200 and keeps the filmography', okRefresh.status === 200 && works(star).length === 2);
+
+  // Two replacements in the same millisecond are still two generations.
+  const realNow = Date.now;
+  const frozen = realNow();
+  Date.now = () => frozen;
+  let first: any, second: any;
+  try {
+    first = await call('POST', `/api/creators/${star}/performer/tpdb/works/fetch`, {});
+    second = await call('POST', `/api/creators/${star}/performer/tpdb/works/fetch`, {});
+  } finally {
+    Date.now = realNow;
+  }
+  expect('two fetches in the same millisecond get different stamps', first.status === 200 && second.status === 200 && second.j.fetched_at > first.j.fetched_at);
+  expect('and the stored rows carry the newer one', works(star).every((w) => w.fetched_at === second.j.fetched_at));
 }
 
 // --- (5) Picture caching ---------------------------------------------------------------------
