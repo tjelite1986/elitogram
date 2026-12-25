@@ -184,15 +184,15 @@ export const useConfirm = () => useContext(ConfirmCtx);
 const FALLBACK = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#8884"/></svg>');
 
 /** The server answers missing avatars with a generated picture; onError only covers network failures. */
-export function Avatar({ src, size = 32, alt = '' }: { src: string; size?: number; alt?: string }) {
+export function Avatar({ src, size = 32, alt = '', fill = false }: { src: string; size?: number; alt?: string; fill?: boolean }) {
   const [failed, setFailed] = useState(false);
   return (
     <img
-      className="avatar"
+      className={fill ? 'avatar fill' : 'avatar'}
       src={failed ? FALLBACK : src}
       width={size}
       height={size}
-      style={{ width: size, height: size }}
+      style={fill ? undefined : { width: size, height: size }}
       alt={alt}
       loading="lazy"
       onError={() => setFailed(true)}

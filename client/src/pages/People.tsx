@@ -11,8 +11,29 @@ interface CreatorRow {
   avatar: string;
 }
 
+// How many profiles one row holds: 0 lets the width decide.
+const COLS_KEY = 'eg.peopleCols';
+const COLS = [0, 2, 3, 4, 5, 6];
+const storedCols = (): number => {
+  try {
+    const n = Number(localStorage.getItem(COLS_KEY));
+    return COLS.includes(n) ? n : 0;
+  } catch {
+    return 0;
+  }
+};
+
 export function People() {
   usePageTitle('People');
+  const [cols, setCols] = useState(storedCols);
+  const pickCols = (n: number) => {
+    setCols(n);
+    try {
+      localStorage.setItem(COLS_KEY, String(n));
+    } catch {
+      // Private mode: the choice lasts for this visit only.
+    }
+  };
   const [text, setText] = useState('');
   const [q, setQ] = useState('');
   useEffect(() => {
@@ -29,18 +50,25 @@ export function People() {
     <div className="page">
       <div className="search-bar">
         <input type="search" placeholder="Search people" value={text} onChange={(e) => setText(e.target.value)} aria-label="Search people" />
+        <div className="row people-cols" role="group" aria-label="Profiles per row">
+          <span className="muted">Per row</span>
+          {COLS.map((n) => (
+            <button key={n} type="button" className={`btn small ${cols === n ? '' : 'secondary'}`} aria-pressed={cols === n} onClick={() => pickCols(n)}>
+              {n || 'Auto'}
+            </button>
+          ))}
+        </div>
       </div>
-      <div className="people">
+      <div className="people" style={cols ? { gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` } : undefined}>
         {list.items.map((c) => (
           <Link key={c.id} to={`/u/${c.handle}`} className="person">
-            <Avatar src={c.avatar} size={72} />
+            <span className="person-pic">
+              <Avatar src={c.avatar} size={320} fill />
+              {c.adult && <span className="pill adult">18+</span>}
+            </span>
             <span className="name">{c.display_name || c.handle}</span>
-            <span className="muted" style={{ fontSize: 12 }}>
-              @{c.handle}
-            </span>
-            <span className="muted" style={{ fontSize: 12 }}>
-              {c.post_count} posts {c.adult && <span className="pill adult">18+</span>}
-            </span>
+            <span className="muted sub">@{c.handle}</span>
+            <span className="muted sub">{c.post_count} posts</span>
           </Link>
         ))}
       </div>
