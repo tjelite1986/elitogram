@@ -4,7 +4,7 @@ import path from 'node:path';
 import { config } from '../config.js';
 import { db } from '../db/index.js';
 import { addMediaToPost, createCreator, createPost, currentPostAudience, findCreatorByName, indexPost, type IncomingFile } from '../library.js';
-import { APP_DIRS, mediaAbs, validateHandle, moveFile, sha256File } from '../media/files.js';
+import { APP_DIRS, mediaAbs, validateHandle, moveFile, sha256File, sniffBuffer } from '../media/files.js';
 import { effectiveAudience } from '../audience.js';
 import { notifyFollowers } from '../notify.js';
 import { fetchPerformerImage } from '../media/performerImages.js';
@@ -238,12 +238,14 @@ async function fileMeta(f: PendingFile): Promise<FileMeta> {
  * or TikTok CDN host. The host is read from the parsed URL, never matched
  * in the raw text, where a query or fragment can spell an allowed name.
  */
+const PROFILE_PICTURE_DOMAINS = ['cdninstagram.com', 'fbcdn.net', 'tiktokcdn.com', 'tiktokcdn-eu.com', 'tiktokcdn-us.com'];
+
 export function profilePictureUrl(raw: unknown): string | null {
   if (typeof raw !== 'string' || raw.length > 2000) return null;
   try {
     const u = new URL(raw);
     const host = u.hostname.toLowerCase();
-    const ok = host.endsWith('.cdninstagram.com') || host.endsWith('.fbcdn.net') || /\.tiktokcdn[a-z0-9-]*\.com$/.test(host);
+    const ok = PROFILE_PICTURE_DOMAINS.some((d) => host.endsWith(`.${d}`));
     return u.protocol === 'https:' && !u.port && !u.username && !u.password && ok ? u.toString() : null;
   } catch {
     return null;
@@ -267,7 +269,7 @@ async function applyProfile(f: PendingFile, j: any, ctx: JobContext): Promise<bo
     const tmp = mediaAbs(`${APP_DIRS.tmp}/profile-${c.id}-${Date.now()}`);
     try {
       const buf = await fetchPerformerImage(picture, { timeoutMs: 30_000 });
-      if (!buf) throw new Error('profile picture: not downloaded');
+      if (!buf || sniffBuffer(buf)?.kind !== 'image') throw new Error('profile picture: not downloaded');
       await fsp.writeFile(tmp, buf);
       db.prepare("UPDATE creators SET avatar_path = ?, avatar_source = 'profile' WHERE id = ?").run(await squareAvatar(tmp, `c${c.id}`), c.id);
     } catch (err) {

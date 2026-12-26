@@ -327,6 +327,7 @@ process.env.TPDB_API_KEY = FAKE_KEY;
     'https://pics.example.test/to-source.jpg': 'https://cdn.theporndb.net/x.jpg',
     'https://pics.example.test/to-self.jpg': 'https://pics.example.test/final.jpg',
     'https://pics.example.test/to-lookalike.jpg': 'https://eviltheporndb.net/x.jpg',
+    'https://pics.example.test/to-port.jpg': 'https://pics.example.test:8443/final.jpg',
     'https://cdn.theporndb.net/x.jpg': null,
     'https://pics.example.test/final.jpg': null,
   };
@@ -340,13 +341,13 @@ process.env.TPDB_API_KEY = FAKE_KEY;
   }) as typeof fetch;
   const got = await cachePerformerImages(
     9001,
-    ['to-evil', 'to-local', 'to-source', 'to-self', 'to-lookalike'].map((n) => `https://pics.example.test/${n}.jpg`),
+    ['to-evil', 'to-local', 'to-source', 'to-self', 'to-lookalike', 'to-port'].map((n) => `https://pics.example.test/${n}.jpg`),
     4,
     fake,
   );
   expect('https redirects to the start host or a source image host are cached', got.length === 2);
   expect(
-    'https redirects to a foreign host, a lookalike host or plain http are never requested',
+    'https redirects to a foreign host, a lookalike host, another port or plain http are never requested',
     !asked.some((u) => !u.startsWith('https://pics.example.test/') && u !== 'https://cdn.theporndb.net/x.jpg'),
   );
   expect('both allowed redirect targets were requested', asked.includes('https://cdn.theporndb.net/x.jpg') && asked.includes('https://pics.example.test/final.jpg'));

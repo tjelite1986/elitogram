@@ -66,7 +66,7 @@ function fetchableUrl(raw: string): URL | null {
  */
 function redirectAllowed(start: URL, next: URL): boolean {
   if (next.protocol !== 'https:') return start.protocol === 'http:' && next.host === start.host;
-  if (start.protocol !== 'https:') return false;
+  if (start.protocol !== 'https:' || next.port) return false;
   return next.hostname.toLowerCase() === start.hostname.toLowerCase() || onPerformerImgHost(next.hostname);
 }
 
