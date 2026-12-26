@@ -319,6 +319,9 @@ expect('Babepedia: biography text', !!babe.bio && babe.bio.startsWith('Lauren Lo
 expect('Babepedia: galleries are her picture sets only, with thumbnails', babe.galleries.length === 2 && babe.galleries[0].url === 'https://www.babepedia.com/gallery/Lauren_Louise/383958' && babe.galleries[0].title === 'Set one on the sofa' && babe.galleries[0].thumb === 'https://www.babepedia.com/galleries-thumbs/BIM-One/009.jpg');
 expect('Babepedia: photos list the profile picture first, then user uploads', JSON.stringify(babe.image_urls) === JSON.stringify(['https://www.babepedia.com/pics/Lauren%20Louise.jpg', 'https://www.babepedia.com/user-uploads/Lauren%20Louise10.jpg']));
 expect('Babepedia: websites come from the links table', babe.sites.length === 2 && babe.sites[1].name === 'Art-Lingerie Lauren Louise teasing' && babe.sites[1].url === 'https://www.oascash.com/fhg/two/?id=2036572');
+// A browser-saved page writes its links absolute and its attributes quoted.
+const babeSaved = parseSavedPage('babepedia', BABE_URL, babeHtml().replace(/href="\//g, 'href="https://www.babepedia.com/').replace(/class=img/g, 'class="img"'));
+expect('Babepedia: a browser-saved page (absolute links) gives the same galleries and photos', babeSaved.galleries.length === 2 && JSON.stringify(babeSaved.image_urls) === JSON.stringify(babe.image_urls) && babeSaved.sites.length === 2);
 let otherPage = '';
 try {
   parseSavedPage('babepedia', BABE_URL, babeHtml('Someone_Else'));

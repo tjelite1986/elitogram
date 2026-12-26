@@ -656,8 +656,9 @@ const babepedia: WebSourceDef = {
       if (meta.galleries.length >= MAX_GALLERIES) break;
     }
     // Photos: the profile's own pictures first, then the ones its users uploaded.
+    // A page saved by a browser writes these links absolute; the raw page relative.
     const photos: string[] = [];
-    for (const m of html.matchAll(/<a\s{1,10}href=["'](\/(?:pics|user-uploads)\/[^"'<>]{1,300}\.(?:jpe?g|png|webp))["']/gi)) {
+    for (const m of html.matchAll(/<a\s{1,10}href=["']((?:https:\/\/(?:www\.)?babepedia\.com)?\/(?:pics|user-uploads)\/[^"'<>]{1,300}\.(?:jpe?g|png|webp))["']/gi)) {
       const url = absUrl(m[1], ref.url);
       if (url && !photos.includes(url)) photos.push(url);
       if (photos.length >= 80) break;
