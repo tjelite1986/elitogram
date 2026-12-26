@@ -1,10 +1,10 @@
 import { Universe } from './Universe';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ApiError, del, get, patch, post, upload, type Tile } from '../api';
 import { readSavedPage } from '../savedPage';
 import { Grid } from '../components/Grid';
-import { Modal, Switch, errorText, useConfirm, useInfinite, usePageTitle, useSession, useToast } from '../ui';
+import { Modal, Sentinel, Switch, errorText, useConfirm, useInfinite, usePageTitle, useSession, useToast } from '../ui';
 
 export interface PerformerMeta {
   tpdb_id: string;
@@ -467,7 +467,10 @@ export function Person() {
           {selecting && selected.length > 0 && <span className="hint">Första valet blir gruppens omslag.</span>}
         </div>
       )}
-      {tab === 'media' && <Grid {...grid} empty={onlyStacks ? 'Inga grupper ännu.' : EMPTY_MEDIA[mediaKind]} selecting={selecting} selected={new Set(selected)} onToggle={toggleSelect} />}
+      {tab === 'media' && ownedWork && (
+        <OwnedWorks {...grid} kind={mediaKind as 'scene' | 'movie'} empty={EMPTY_MEDIA[mediaKind]} selecting={selecting} selected={new Set(selected)} onToggle={toggleSelect} />
+      )}
+      {tab === 'media' && !ownedWork && <Grid {...grid} empty={onlyStacks ? 'Inga grupper ännu.' : EMPTY_MEDIA[mediaKind]} selecting={selecting} selected={new Set(selected)} onToggle={toggleSelect} />}
       {matching && (
         <MatchWorkDialog
           c={c}
@@ -980,6 +983,59 @@ interface PerformerWork {
   rating: number | null;
   performers: string[];
   tags: string[];
+  /** The library post matched to this work, when the profile owns it. */
+  post?: number | null;
+}
+
+/** A grid tile of an owned scene or movie carries the work it is matched to. */
+type WorkTile = Tile & { work?: { work_id: string; kind: string; title: string; year: string | null; site: string | null; cover: string | null } };
+
+/**
+ * Owned scenes and movies as work cards: a 16:9 still per scene, a 2:3
+ * poster per movie, each with its title -- the file's own thumbnail only
+ * when the work has no picture. Selection mode toggles like the grid.
+ */
+function OwnedWorks({ items, more, loading, done, kind, empty, selecting, selected, onToggle }: { items: WorkTile[]; more: () => void; loading: boolean; done: boolean; kind: 'scene' | 'movie'; empty: string; selecting: boolean; selected: Set<number>; onToggle: (id: number) => void }) {
+  const picture = (t: WorkTile): string => (t.work?.cover ? (t.work.cover.startsWith('/') ? t.work.cover : previewImg(t.work.cover)) : t.thumb);
+  return (
+    <>
+      <div className={`uvWorks ${kind === 'movie' ? 'uvMovies' : 'uvScenes'} uvOwned`}>
+        {items.map((t) => {
+          const isSel = selected.has(t.id);
+          const inner = (
+            <>
+              <div className={kind === 'movie' ? 'uvPoster' : 'uvStill'}>
+                <img
+                  src={picture(t)}
+                  alt=""
+                  loading="lazy"
+                  onError={(e) => {
+                    const img = e.currentTarget;
+                    if (img.src !== new URL(t.thumb, window.location.href).href) img.src = t.thumb;
+                  }}
+                />
+                {selecting && isSel && <span className="tile-check">✓</span>}
+              </div>
+              <div>{t.work?.title ?? 'Untitled'}</div>
+              <div className="muted">{[t.work?.year, t.work?.site].filter(Boolean).join(' · ')}</div>
+            </>
+          );
+          return selecting ? (
+            <button key={t.id} type="button" className={isSel ? 'selected' : ''} aria-pressed={isSel} onClick={() => onToggle(t.id)}>
+              {inner}
+            </button>
+          ) : (
+            <Link key={t.id} to={`/p/${t.id}`}>
+              {inner}
+            </Link>
+          );
+        })}
+      </div>
+      {loading && <div className="loading">Loading…</div>}
+      {!loading && done && items.length === 0 && <div className="empty">{empty}</div>}
+      <Sentinel onVisible={more} disabled={done} />
+    </>
+  );
 }
 
 /** Picks the scene or movie the selected posts are. The list is the
@@ -1109,6 +1165,10 @@ function WorksBlock({ c, initialKind, initialQuery }: { c: Creator; initialKind:
   // still arrives through the candidate image proxy.
   const workImg = (u: string): string => (u.startsWith('/') ? u : previewImg(u));
   const known = counts.scenes + counts.movies;
+  // An owned work opens its post in the library; any other opens its page
+  // on ThePornDB.
+  const workLink = (w: PerformerWork) => (w.post ? { href: `/p/${w.post}` } : { href: w.url ?? undefined, target: '_blank', rel: 'noreferrer noopener' });
+  const ownedMark = (w: PerformerWork) => (w.post ? <b className="uvOwnedMark" aria-label="In the library" title="In the library">✓</b> : null);
 
   return (
     <div className="uvCatalog"><h2 className="uvTitle">Filmografi</h2>
@@ -1144,7 +1204,7 @@ function WorksBlock({ c, initialKind, initialQuery }: { c: Creator; initialKind:
           {tab === 'scene' ? (
             <div className="uvWorks uvScenes">
               {works.map((w) => (
-                <a key={w.work_id} href={w.url ?? undefined} target="_blank" rel="noreferrer noopener" style={{ textDecoration: 'none', color: 'inherit' }}>
+                <a key={w.work_id} {...workLink(w)} style={{ textDecoration: 'none', color: 'inherit' }}>
                   <div style={{ position: 'relative', aspectRatio: '16/9', background: 'var(--surface-muted, #222)', borderRadius: 8, overflow: 'hidden' }}>
                     {(w.image_url || w.poster_url) && (
                       <img
@@ -1163,6 +1223,7 @@ function WorksBlock({ c, initialKind, initialQuery }: { c: Creator; initialKind:
                         }}
                       />
                     )}
+                    {ownedMark(w)}
                     <span style={{ position: 'absolute', left: 6, bottom: 6, fontSize: 11, background: 'rgba(0,0,0,.65)', padding: '2px 6px', borderRadius: 6 }}>
                       {[w.date, minutes(w.duration), w.site_name].filter(Boolean).join(' · ')}
                     </span>
@@ -1183,8 +1244,8 @@ function WorksBlock({ c, initialKind, initialQuery }: { c: Creator; initialKind:
           ) : (
             <div className="uvWorks uvMovies">
               {works.map((w) => (
-                <a key={w.work_id} href={w.url ?? undefined} target="_blank" rel="noreferrer noopener" style={{ textDecoration: 'none', color: 'inherit' }}>
-                  <div style={{ aspectRatio: '2/3', background: 'var(--surface-muted, #222)', borderRadius: 8, overflow: 'hidden' }}>
+                <a key={w.work_id} {...workLink(w)} style={{ textDecoration: 'none', color: 'inherit' }}>
+                  <div style={{ position: 'relative', aspectRatio: '2/3', background: 'var(--surface-muted, #222)', borderRadius: 8, overflow: 'hidden' }}>
                     {w.poster_url && (
                       <img
                         src={workImg(w.poster_url)}
@@ -1194,6 +1255,7 @@ function WorksBlock({ c, initialKind, initialQuery }: { c: Creator; initialKind:
                         onError={(e) => (e.currentTarget.style.display = 'none')}
                       />
                     )}
+                    {ownedMark(w)}
                   </div>
                   <div style={{ fontSize: 12, marginTop: 4, lineHeight: 1.3 }}>{w.title}</div>
                   <div className="muted" style={{ fontSize: 11 }}>

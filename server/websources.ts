@@ -545,7 +545,7 @@ const europornstar: WebSourceDef = {
     // around a thumbnail and the set's title.
     const block = html.indexOf('block-galleries');
     if (block >= 0) {
-      for (const m of html.slice(block).matchAll(/<a\s+href=["']([^"']+)["'][^>]*class=["']model["'][^>]*>\s*<img[^>]+src=["']([^"']+)["'][^>]*>\s*<span>([^<]*)<\/span>/gi)) {
+      for (const m of html.slice(block).matchAll(/<a\s{1,10}href=["']([^"'<>]{1,400})["'][^<>]{0,200}class=["']model["'][^<>]{0,200}>\s{0,40}<img\b[^<>]{0,300}?\bsrc=["']([^"'<>]{1,400})["'][^<>]{0,300}>\s{0,40}<span>([^<>]{0,200})<\/span>/gi)) {
         const url = absUrl(m[1], ref.url);
         const title = clean(m[3], 120);
         if (!url || !title || meta.galleries.some((g) => g.url === url)) continue;
@@ -582,22 +582,28 @@ const babepedia: WebSourceDef = {
     return { id: name, url: `https://www.babepedia.com/babe/${encodeURIComponent(name)}` };
   },
   savedPageMatches(html, ref) {
-    const canonical = /<link[^>]+rel=["']canonical["'][^>]*>/i.exec(html)?.[0] ?? /<link[^>]+href=[^>]+rel=["']canonical["'][^>]*>/i.exec(html)?.[0];
-    const href = canonical ? /href=["']([^"']+)["']/i.exec(canonical)?.[1] : null;
+    // Every pattern run over a saved page is length-bounded and never
+    // crosses a tag boundary, so a hostile upload cannot make it backtrack.
+    let href: string | null = null;
+    for (const tag of html.matchAll(/<link\b[^<>]{1,600}>/gi)) {
+      if (!/\brel=["']?canonical["']?/i.test(tag[0])) continue;
+      href = /\bhref=["']([^"'<>]{1,400})["']/i.exec(tag[0])?.[1] ?? null;
+      break;
+    }
     const own = href ? babepedia.parseUrl(href.replace(/^http:/, 'https:')) : null;
     return !!own && own.id.toLowerCase() === ref.id.toLowerCase();
   },
   parse(html, ref) {
-    const h1 = /<h1[^>]*id=["']?babename["']?[^>]*>([\s\S]*?)<\/h1>/i.exec(html);
+    const h1 = /<h1\b[^<>]{0,200}\bid=["']?babename["']?[^<>]{0,200}>([\s\S]{0,400}?)<\/h1>/i.exec(html);
     const name = h1 ? clean(stripTags(h1[1]), 120) : null;
     if (!name) return null;
     const meta = emptyMeta(ref, name);
     // The Biography grid: <span class="label">Born:</span> <span class="value">…</span>
     // per row. A value nests links and spans, so it runs to the row's end.
     const f = new Map<string, string>();
-    for (const m of html.matchAll(/<span class=["']label["']>([^<]{2,40}?):?\s*<\/span>\s*<span class=["']value["']>([\s\S]*?)<\/span>\s*<\/div>/gi)) {
+    for (const m of html.matchAll(/<span class=["']label["']>([^<>]{2,40}?):?\s{0,10}<\/span>\s{0,40}<span class=["']value["']>([\s\S]{0,1500}?)<\/span>\s{0,40}<\/div>/gi)) {
       // Hidden helper text (cup-size conversions) is not part of the value.
-      const shown = m[2].replace(/<small>[\s\S]*?<\/small>/gi, ' ').replace(/<span[^>]*display:\s*none[^>]*>[\s\S]*?<\/span>/gi, ' ');
+      const shown = m[2].replace(/<small>[\s\S]{0,600}?<\/small>/gi, ' ').replace(/<span\b[^<>]{0,200}display:\s{0,5}none[^<>]{0,200}>[\s\S]{0,600}?<\/span>/gi, ' ');
       const value = clean(stripTags(shown), 300)?.replace(/\s+,/g, ',') ?? null;
       const key = m[1].trim().toLowerCase();
       if (value && !f.has(key)) f.set(key, value);
@@ -631,10 +637,17 @@ const babepedia: WebSourceDef = {
     const acts = ['solo', 'girl/girl', 'boy/girl', 'special'].flatMap((k) => splitList(val(k), 20));
     putExtra(meta, 'activities', acts.length ? [...new Set(acts)].slice(0, 30).join(', ') : null);
     meta.aliases = splitList((val('aka') ?? val('also known as') ?? '').replace(/\s+\/\s+/g, ','), 20);
-    const about = /<p[^>]*id=["']?biotext["']?[^>]*>([\s\S]*?)<\/p>/i.exec(html);
-    meta.bio = about ? clean(stripTags(about[1].replace(/<br\s*\/?>/gi, ' ')), 2000) : null;
+    // The About text: found by its opening tag alone, then cut at the next
+    // </p> within a fixed window (a search, not a backtracking match).
+    const aboutTag = /<p\b[^<>]{0,200}\bid=["']?biotext["']?[^<>]{0,200}>/i.exec(html);
+    if (aboutTag) {
+      const from = aboutTag.index + aboutTag[0].length;
+      const window = html.slice(from, from + 8000);
+      const end = window.indexOf('</p>');
+      meta.bio = end >= 0 ? clean(stripTags(window.slice(0, end).replace(/<br\s{0,5}\/?>/gi, ' ')), 2000) : null;
+    }
     // Galleries: one tile per picture set.
-    for (const m of html.matchAll(/<div class=["']thumbshot["']>\s*<a href=["']([^"']+)["'][^>]*>\s*<img[^>]*?(?:data-src|src)=["']([^"']+)["'][^>]*>\s*<span class=["']thumbtext["']>([^<]*)<\/span>/gi)) {
+    for (const m of html.matchAll(/<div class=["']thumbshot["']>\s{0,40}<a href=["']([^"'<>]{1,400})["'][^<>]{0,200}>\s{0,40}<img\b[^<>]{0,400}?\b(?:data-src|src)=["']([^"'<>]{1,400})["'][^<>]{0,400}>\s{0,40}<span class=["']thumbtext["']>([^<>]{0,300})<\/span>/gi)) {
       const url = absUrl(m[1], ref.url);
       const title = clean(m[3], 120);
       const own = url ? new URL(url) : null;
@@ -644,15 +657,16 @@ const babepedia: WebSourceDef = {
     }
     // Photos: the profile's own pictures first, then the ones its users uploaded.
     const photos: string[] = [];
-    for (const m of html.matchAll(/<a\s+href=["'](\/(?:pics|user-uploads)\/[^"']+\.(?:jpe?g|png|webp))["']/gi)) {
+    for (const m of html.matchAll(/<a\s{1,10}href=["'](\/(?:pics|user-uploads)\/[^"'<>]{1,300}\.(?:jpe?g|png|webp))["']/gi)) {
       const url = absUrl(m[1], ref.url);
       if (url && !photos.includes(url)) photos.push(url);
+      if (photos.length >= 80) break;
     }
     photos.sort((a, b) => Number(b.includes('/pics/')) - Number(a.includes('/pics/')));
     meta.image_urls = photos;
     meta.image_url = photos[0] ?? null;
     // Links: the table of her pages elsewhere, newest first as printed.
-    for (const m of html.matchAll(/<a\s+class=["']?outlink["']?\s+href=["']([^"']+)["'][^>]*>([^<]*)<\/a>/gi)) {
+    for (const m of html.matchAll(/<a\s{1,10}class=["']?outlink["']?\s{1,10}href=["']([^"'<>]{1,600})["'][^<>]{0,200}>([^<>]{0,300})<\/a>/gi)) {
       const url = absUrl(m[1], ref.url);
       const title = clean(m[2], 90);
       if (!url || !title || meta.sites.some((x) => x.url === url)) continue;

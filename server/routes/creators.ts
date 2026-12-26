@@ -515,7 +515,28 @@ creators.get('/creators/:handle/posts', (req, res) => {
   const rows = db
     .prepare(`SELECT p.id, p.created_at ${POST_FROM} WHERE p.creator_id = ? AND ${visible(req)} ${only} AND ${cur.sql} ORDER BY p.created_at DESC, p.id DESC LIMIT ${limit}`)
     .all(c.id, ...cur.args) as any[];
-  res.json({ items: gridTiles(rows), next: nextCursor(rows, limit) });
+  const items = gridTiles(rows);
+  // An owned scene or movie is shown as its work, not as a bare file: the
+  // tile carries the matched title, year, studio and the work's picture
+  // (the wide still for a scene, the poster for a movie).
+  if (matches && (kind === 'scene' || kind === 'movie') && items.length) {
+    const works = db
+      .prepare(
+        `SELECT pw.post_id, pw.work_id, pw.kind, pw.title, w.date, w.site_name, w.poster_path, w.image_path, w.poster_url, w.image_url
+         FROM post_works pw LEFT JOIN creator_performer_works w ON w.creator_id = pw.creator_id AND w.source = pw.source AND w.work_id = pw.work_id
+         WHERE pw.creator_id = ? AND pw.post_id IN (${items.map(() => '?').join(',')})`,
+      )
+      .all(c.id, ...items.map((t: any) => t.id)) as any[];
+    const byPost = new Map(works.map((w) => [w.post_id, w]));
+    for (const t of items as any[]) {
+      const w = byPost.get(t.id);
+      if (!w) continue;
+      const wide = w.image_path ?? w.image_url ?? null;
+      const tall = w.poster_path ?? w.poster_url ?? null;
+      t.work = { work_id: w.work_id, kind: w.kind, title: w.title, year: typeof w.date === 'string' ? w.date.slice(0, 4) : null, site: w.site_name ?? null, cover: w.kind === 'movie' ? (tall ?? wide) : (wide ?? tall) };
+    }
+  }
+  res.json({ items, next: nextCursor(rows, limit) });
 });
 
 // Posts of other authors whose caption mentions this creator (Grabbit 3.0.3).
@@ -1739,6 +1760,24 @@ const workJson = (r: WorkRow) => ({
   tags: parseStringArray(r.tags),
 });
 
+/**
+ * The profile's posts that are matched to a work, by `<kind>:<work_id>`
+ * (the lowest post id when several posts are the same work). Matches are
+ * 18+ data of an 18+ profile: empty without 18+ unlocked.
+ */
+function ownedWorkPosts(req: Request, c: any): Map<string, number> {
+  if (!c.adult || !adultUnlocked(req)) return new Map();
+  const rows = db
+    .prepare(
+      `SELECT w.work_id, w.kind, MIN(p.id) AS post
+       ${POST_FROM} JOIN post_works w ON w.post_id = p.id AND w.creator_id = p.creator_id
+       WHERE p.creator_id = ? AND w.source = 'tpdb' AND ${visible(req)}
+       GROUP BY w.work_id, w.kind`,
+    )
+    .all(c.id) as { work_id: string; kind: string; post: number }[];
+  return new Map(rows.map((m) => [`${m.kind}:${m.work_id}`, m.post]));
+}
+
 function tpdbLinkRow(creatorId: number): { tpdb_id: string } | undefined {
   return db.prepare("SELECT tpdb_id FROM creator_performer_meta WHERE creator_id = ? AND source = 'tpdb'").get(creatorId) as any;
 }
@@ -1880,6 +1919,10 @@ creators.get(
     const perPage = Math.min(120, Math.max(1, Number(req.query.per_page) || 60));
     const type = req.query.type === 'movie' ? 'movie' : 'scene';
     const q = str(req.query.q ? String(req.query.q) : '', 120).trim();
+    // Each listed work says whether the library holds it: `post` is the
+    // matched post, or null.
+    const owned = ownedWorkPosts(req, c);
+    const listed = (w: WorkRow) => ({ ...workJson(w), post: owned.get(`${type}:${w.work_id}`) ?? null });
     if (hubWorks) {
       // The hub list is small enough to page in memory; ordering mirrors
       // the local query (newest first, undated last, then title).
@@ -1895,7 +1938,7 @@ creators.get(
       const hubCountOf = (t: string) => hubWorks.filter((w) => w.type === t).length;
       const fetchedAt = hubWorks.reduce((m, w) => Math.max(m, w.fetched_at), 0);
       res.json({
-        works: filtered.slice((page - 1) * perPage, page * perPage).map(workJson),
+        works: filtered.slice((page - 1) * perPage, page * perPage).map(listed),
         total: filtered.length,
         scenes: hubCountOf('scene'),
         movies: hubCountOf('movie'),
@@ -1919,7 +1962,7 @@ creators.get(
       .prepare(`SELECT * FROM creator_performer_works WHERE creator_id = ? AND source = 'tpdb' AND type = ?${like ? ' AND title LIKE ?' : ''} ORDER BY (date IS NULL), date DESC, title LIMIT ? OFFSET ?`)
       .all(...(like ? [c.id, type, like, perPage, (page - 1) * perPage] : [c.id, type, perPage, (page - 1) * perPage])) as WorkRow[];
     const fetchedAt = (db.prepare("SELECT MAX(fetched_at) AS f FROM creator_performer_works WHERE creator_id = ? AND source = 'tpdb'").get(c.id) as any).f as number | null;
-    res.json({ works: rows.map(workJson), total, scenes: countOf('scene'), movies: countOf('movie'), page, per_page: perPage, fetched_at: fetchedAt });
+    res.json({ works: rows.map(listed), total, scenes: countOf('scene'), movies: countOf('movie'), page, per_page: perPage, fetched_at: fetchedAt });
   }),
 );
 

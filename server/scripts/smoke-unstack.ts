@@ -223,6 +223,23 @@ expect('a post is matched to a scene; a post of another profile and an unknown i
 const asMovie = await ownWork({ creator: gia, ids: [gPic], work_id: 'm1' });
 expect('the kind follows the matched work', asMovie.status === 200 && asMovie.kind === 'movie');
 expect('Scenes and Movies list the matched posts', JSON.stringify(await giaPosts('scene')) === JSON.stringify([gVid]) && JSON.stringify(await giaPosts('movie')) === JSON.stringify([gPic]));
+// Owned works are shown as work cards: the tile names its work, and the
+// filmography list says which works the library holds.
+db.prepare("UPDATE creator_performer_works SET date = '2019-04-02', site_name = 'Studio One', image_url = 'https://cdn.theporndb.net/s1-wide.jpg', poster_url = 'https://cdn.theporndb.net/s1-tall.jpg' WHERE creator_id = ? AND work_id = 's1'").run(gia);
+db.prepare("UPDATE creator_performer_works SET poster_url = 'https://cdn.theporndb.net/m1-tall.jpg', image_url = 'https://cdn.theporndb.net/m1-wide.jpg' WHERE creator_id = ? AND work_id = 'm1'").run(gia);
+const giaTiles = async (kind: string, unlocked = true) =>
+  ((await (await fetch(`http://127.0.0.1:${port}/api/creators/own.works/posts?kind=${kind}`, { headers: unlocked ? { cookie: unlockCookie } : {} })).json()) as any).items as any[];
+const sceneTile = (await giaTiles('scene'))[0];
+const movieTile = (await giaTiles('movie'))[0];
+expect('an owned scene tile carries its work: title, year, studio and the wide still', sceneTile?.work?.title === 'First Scene' && sceneTile.work.kind === 'scene' && sceneTile.work.year === '2019' && sceneTile.work.site === 'Studio One' && sceneTile.work.cover === 'https://cdn.theporndb.net/s1-wide.jpg');
+expect('an owned movie tile carries the poster', movieTile?.work?.title === 'Big Movie' && movieTile.work.kind === 'movie' && movieTile.work.cover === 'https://cdn.theporndb.net/m1-tall.jpg');
+expect('tiles outside Scenes and Movies carry no work', (await giaTiles('image')).every((t) => t.work === undefined));
+const giaWorks = async (type: string, unlocked = true) =>
+  ((await (await fetch(`http://127.0.0.1:${port}/api/creators/${gia}/performer/tpdb/works?type=${type}`, { headers: unlocked ? { cookie: unlockCookie } : {} })).json()) as any).works as any[] | undefined;
+expect('the filmography list marks an owned scene with its post', (await giaWorks('scene'))?.find((w) => w.work_id === 's1')?.post === gVid);
+expect('the filmography list marks an owned movie with its post', (await giaWorks('movie'))?.find((w) => w.work_id === 'm1')?.post === gPic);
+insWork.run(gia, 's2', 'scene', 'Unowned Scene', NOW);
+expect('a work the library does not hold is listed with no post', (await giaWorks('scene'))?.find((w) => w.work_id === 's2')?.post === null);
 expect('a matched post leaves Photos and Videos', (await giaPosts('video')).length === 0 && JSON.stringify(await giaPosts('image')) === JSON.stringify([gFree]));
 db.prepare('UPDATE creators SET adult = 0 WHERE id = ?').run(gia);
 expect('on a profile no longer 18+ the matches do not exist: nothing under Scenes or Movies, the posts back under Photos and Videos', (await giaPosts('scene')).length === 0 && (await giaPosts('movie', false)).length === 0 && JSON.stringify(await giaPosts('video', false)) === JSON.stringify([gVid]) && (await giaPosts('image')).length === 2);
@@ -237,6 +254,7 @@ const rematch = await ownWork({ creator: gia, ids: [gVid], work_id: 'm1' });
 expect('matching again replaces the match', rematch.kind === 'movie' && (await giaPosts('scene')).length === 0 && (await giaPosts('movie')).length === 2);
 db.prepare("DELETE FROM creator_performer_works WHERE creator_id = ?").run(gia);
 expect('re-fetching the filmography does not drop what is owned', (await giaPosts('movie')).length === 2);
+expect('an owned tile keeps its matched title when the filmography row is gone', (await giaTiles('movie')).every((t) => t.work?.title === 'Big Movie' && t.work.cover === null));
 const cleared = await ownWork({ creator: gia, ids: [gVid, gPic, gFree], work_id: null });
 expect('removing the match puts the posts back', cleared.status === 200 && cleared.posts === 2 && (await giaPosts('movie')).length === 0 && JSON.stringify(await giaPosts('video')) === JSON.stringify([gVid]));
 
