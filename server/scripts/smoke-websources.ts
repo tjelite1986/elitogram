@@ -12,6 +12,9 @@
 import express from 'express';
 import cookieParser from 'cookie-parser';
 import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 let stubPort = 0;
 
@@ -371,6 +374,49 @@ await new Promise<void>((resolve) => stub.listen(0, '127.0.0.1', resolve));
 stubPort = (stub.address() as any).port;
 for (const key of ['IAFD', 'BOOBPEDIA', 'AFDB', 'EUROPORNSTAR', 'PORNTEENGIRL', 'EUROBABEINDEX', 'BABEPEDIA', 'PORNPICS', 'METART', 'METARTMAGAZINE', 'TIKTOK']) process.env[`WEBSRC_${key}_BASE`] = `http://127.0.0.1:${stubPort}`;
 
+// Instagram is read through gallery-dl with a session cookie: a stand-in
+// downloader answers from fixtures, and records the arguments it was given.
+const igDir = fs.mkdtempSync(path.join(process.env.T || os.tmpdir(), 'igdl-'));
+const igUser = (over: Record<string, unknown> = {}) => ({
+  username: 'Diana.G_official',
+  full_name: 'Diana G',
+  biography: 'Gymnast.\nCoach & referee.',
+  external_url: 'https://example.com/diana',
+  bio_links: [{ url: 'https://example.com/diana', title: 'Site' }, { url: 'linktr.ee/dianag' }, { url: 'javascript:alert(1)' }],
+  profile_pic_url: 'https://scontent-arn2-1.cdninstagram.com/v/t51/small.jpg?sig=1',
+  profile_pic_url_hd: 'https://scontent-arn2-1.cdninstagram.com/v/t51/large.jpg?sig=2',
+  is_verified: true,
+  category_name: 'Athlete',
+  edge_followed_by: { count: 12345 },
+  edge_owner_to_timeline_media: { count: 321, edges: [] },
+  ...over,
+});
+const igDump = (user: unknown) => JSON.stringify([[2, '', user]]);
+fs.writeFileSync(
+  path.join(igDir, 'answers.json'),
+  JSON.stringify({
+    'diana.g_official': { out: igDump(igUser()) },
+    'no.such.user': { out: JSON.stringify([[-1, { error: 'NotFoundError', message: 'Requested user could not be found' }]]) },
+    'refused.user': { out: '', err: '[instagram][error] HTTP redirect to login page (https://www.instagram.com/accounts/login/)', code: 1 },
+  }),
+);
+fs.writeFileSync(
+  path.join(igDir, 'gallery-dl'),
+  `#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(path.join(igDir, 'calls.log'))}, JSON.stringify(args) + '\\n');
+const handle = (/instagram\\.com\\/([^/]+)\\/info\\/$/.exec(args[args.length - 1]) || [])[1];
+const a = JSON.parse(fs.readFileSync(${JSON.stringify(path.join(igDir, 'answers.json'))}, 'utf8'))[handle] || { out: '', err: 'unexpected', code: 2 };
+if (a.err) process.stderr.write(a.err + '\\n');
+process.stdout.write(a.out);
+process.exit(a.code || 0);
+`,
+  { mode: 0o755 },
+);
+process.env.GALLERYDL_BIN = path.join(igDir, 'gallery-dl');
+
+
 const { db } = await import('../db/index.js');
 const { creators } = await import('../routes/creators.js');
 const { media } = await import('../routes/media.js');
@@ -684,6 +730,34 @@ expect('the new sources are listed in priority order under their profile URLs, w
 const ppMissing = await call('POST', `/api/creators/${dianaC}/performer/web/preview`, { adult: 1, body: { source: 'pornpics', url: 'https://www.pornpics.com/?q=zzqqxx' } });
 const maMissing = await call('POST', `/api/creators/${dianaC}/performer/web/preview`, { adult: 1, body: { source: 'metart', url: 'https://www.metart.com/model/no-such-model' } });
 expect('a PornPics search with no results and an unknown MetArt model are errors, not profiles', ppMissing.status >= 400 && ppMissing.status !== 409 && maMissing.status >= 400 && maMissing.status !== 409);
+// --- Instagram: read through gallery-dl with the session cookie -----------------
+const IG_URL = 'https://www.instagram.com/diana.g_official/';
+expect('Instagram: a profile URL validates, lowercased; posts, reels and site pages are refused', parseWebUrl('instagram', 'https://instagram.com/Diana.G_official')?.url === IG_URL && ['https://www.instagram.com/p/Cabc123/', 'https://www.instagram.com/reels/', 'https://www.instagram.com/explore/', 'https://www.instagram.com/accounts/login/', 'https://www.instagram.com/diana/tagged/', 'https://www.instagram.com/', 'https://www.instagram.com/.hidden/'].every((u) => parseWebUrl('instagram', u) === null));
+const igRef = parseWebUrl('instagram', IG_URL)!;
+const igParsed = WEB_SOURCES.instagram.parse(igDump(igUser()), igRef);
+expect('Instagram: name, bio and the larger picture on its own CDN', igParsed?.name === 'Diana G' && igParsed?.bio === 'Gymnast.\nCoach & referee.' && igParsed?.image_url === 'https://scontent-arn2-1.cdninstagram.com/v/t51/large.jpg?sig=2');
+expect('Instagram: followers, posts, verified and category', JSON.stringify(igParsed?.extras) === JSON.stringify({ followers: '12345', posts: '321', verified: 'Yes', category: 'Athlete' }));
+expect('Instagram: the profile links land in sites once each; a script link is dropped', JSON.stringify(igParsed?.sites) === JSON.stringify([{ name: 'example.com', url: 'https://example.com/diana' }, { name: 'linktr.ee', url: 'https://linktr.ee/dianag' }]));
+expect('Instagram: a picture that is not https on its CDN is not taken', WEB_SOURCES.instagram.parse(igDump(igUser({ profile_pic_url_hd: 'https://evil.example.com/x.jpg', profile_pic_url: 'http://scontent.cdninstagram.com/x.jpg' })), igRef)?.image_url === null && WEB_SOURCES.instagram.parse(igDump(igUser({ profile_pic_url_hd: 'https://cdninstagram.com.evil.example.com/x.jpg', profile_pic_url: null })), igRef)?.image_url === null);
+expect("Instagram: another user's record, an error answer and text that is not JSON are no profile", WEB_SOURCES.instagram.parse(igDump(igUser({ username: 'someone.else' })), igRef) === null && WEB_SOURCES.instagram.parse(JSON.stringify([[-1, { error: 'NotFoundError', username: 'diana.g_official' }]]), igRef) === null && WEB_SOURCES.instagram.parse('<html>', igRef) === null);
+
+const igC = seed('diana.ig', 1, '');
+const igNoCookie = await call('POST', `/api/creators/${igC}/performer/web/preview`, { adult: 1, body: { source: 'instagram', url: IG_URL } });
+expect('Instagram without a session cookie is an error that says so, and the downloader is not run', igNoCookie.status >= 400 && /cookie/i.test(String(igNoCookie.j?.error)) && !fs.existsSync(path.join(igDir, 'calls.log')));
+const { saveCookieFile } = await import('../sync/cookies.js');
+const igCookieId = saveCookieFile('smoke', '# Netscape HTTP Cookie File\n.instagram.com\tTRUE\t/\tTRUE\t0\tsessionid\tfixture\n');
+const igPreview = await call('POST', `/api/creators/${igC}/performer/web/preview`, { adult: 1, body: { source: 'instagram', url: 'https://www.instagram.com/Diana.G_official/' } });
+expect('an Instagram preview answers the candidate and stores nothing', igPreview.status === 200 && igPreview.j?.candidate?.name === 'Diana G' && rowsOf(igC).length === 0);
+const igCalls = fs.readFileSync(path.join(igDir, 'calls.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[]);
+expect('the downloader is given the cookie file and only the profile-info URL of the validated handle', igCalls.length === 1 && igCalls[0].length === 4 && igCalls[0][0] === '--cookies' && igCalls[0][2] === '--dump-json' && igCalls[0][3] === 'https://www.instagram.com/diana.g_official/info/');
+const igMissing = await call('POST', `/api/creators/${igC}/performer/web/preview`, { adult: 1, body: { source: 'instagram', url: 'https://www.instagram.com/no.such.user/' } });
+const cookieRow = () => db.prepare('SELECT cooldown_until, last_error FROM cookies WHERE id = ?').get(igCookieId) as any;
+expect('an Instagram handle that does not exist is an error, and does not pause the cookie', igMissing.status >= 400 && igMissing.status !== 409 && !cookieRow().cooldown_until);
+const igRefused = await call('POST', `/api/creators/${igC}/performer/web/preview`, { adult: 1, body: { source: 'instagram', url: 'https://www.instagram.com/refused.user/' } });
+expect('a refused session is an error and pauses the cookie, as the sync does', igRefused.status >= 400 && cookieRow().cooldown_until > Date.now() / 1000 - 5 && /login/.test(String(cookieRow().last_error)));
+const igPaused = await call('POST', `/api/creators/${igC}/performer/web/preview`, { adult: 1, body: { source: 'instagram', url: IG_URL } });
+expect('while the cookie is paused the downloader is not run again', igPaused.status >= 400 && fs.readFileSync(path.join(igDir, 'calls.log'), 'utf8').trim().split('\n').length === 3);
+
 const imgNewHosts = await Promise.all(['https://cdni.pornpics.com.evil.example.com/x.jpg', 'https://evilmetartnetwork.com/x.jpg'].map((u) => call('GET', `/api/performers/img?u=${encodeURIComponent(u)}`, { adult: 1 })));
 expect('the candidate image proxy refuses lookalikes of the new image hosts 400', imgNewHosts.every((r) => r.status === 400));
 

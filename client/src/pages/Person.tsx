@@ -49,6 +49,7 @@ const SOURCE_NAMES: Record<string, string> = {
   metart: 'MetArt',
   metartmagazine: 'MetArt Magazine',
   pornpics: 'PornPics',
+  instagram: 'Instagram',
   tiktok: 'TikTok',
 };
 const sourceNameOf = (source: string): string => SOURCE_NAMES[source] ?? source;
@@ -78,6 +79,7 @@ const LINK_SOURCES: { key: string; label: string; placeholder: string }[] = [
   { key: 'metart', label: 'MetArt', placeholder: 'https://www.metart.com/model/diana-g' },
   { key: 'metartmagazine', label: 'MetArt Magazine', placeholder: 'https://www.metartmagazine.com/models/diana-g/' },
   { key: 'pornpics', label: 'PornPics', placeholder: 'https://www.pornpics.com/pornstars/foxy-di/' },
+  { key: 'instagram', label: 'Instagram', placeholder: 'https://www.instagram.com/handle/' },
   { key: 'tiktok', label: 'TikTok', placeholder: 'https://www.tiktok.com/@handle' },
 ];
 
@@ -93,6 +95,7 @@ const SOURCE_HOSTS: Record<string, string> = {
   'metart.com': 'metart',
   'metartmagazine.com': 'metartmagazine',
   'pornpics.com': 'pornpics',
+  'instagram.com': 'instagram',
   'tiktok.com': 'tiktok',
 };
 
@@ -835,6 +838,8 @@ const INFO_ROWS: [string, string][] = [
   ['Magazines', 'magazines'],
   ['Photosets', 'photosets'],
   ['Videos', 'videos'],
+  ['Posts', 'posts'],
+  ['Category', 'category'],
   ['Professions', 'professions'],
   ['Sexuality', 'sexuality'],
   ['Followers', 'followers'],

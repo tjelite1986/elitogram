@@ -7,6 +7,7 @@ import { addMediaToPost, createCreator, createPost, currentPostAudience, findCre
 import { APP_DIRS, mediaAbs, validateHandle, moveFile, sha256File } from '../media/files.js';
 import { effectiveAudience } from '../audience.js';
 import { notifyFollowers } from '../notify.js';
+import { fetchPerformerImage } from '../media/performerImages.js';
 import { squareAvatar } from './maintenance.js';
 import type { JobContext } from './scheduler.js';
 
@@ -247,9 +248,8 @@ async function applyProfile(f: PendingFile, j: any, ctx: JobContext): Promise<bo
   if (!row.avatar_path && typeof j.profile_pic_url === 'string' && /^https:\/\/[^/]+\.(cdninstagram\.com|fbcdn\.net|tiktokcdn[\w-]*\.com)\//.test(j.profile_pic_url)) {
     const tmp = mediaAbs(`${APP_DIRS.tmp}/profile-${c.id}-${Date.now()}`);
     try {
-      const r = await fetch(j.profile_pic_url, { signal: AbortSignal.timeout(30_000) });
-      const buf = Buffer.from(await r.arrayBuffer());
-      if (!r.ok || !/^image\//.test(r.headers.get('content-type') ?? '') || buf.length > 10 * 1024 * 1024) throw new Error(`profile picture: HTTP ${r.status}`);
+      const buf = await fetchPerformerImage(j.profile_pic_url, { timeoutMs: 30_000 });
+      if (!buf) throw new Error('profile picture: not downloaded');
       await fsp.writeFile(tmp, buf);
       db.prepare("UPDATE creators SET avatar_path = ?, avatar_source = 'profile' WHERE id = ?").run(await squareAvatar(tmp, `c${c.id}`), c.id);
     } catch (err) {

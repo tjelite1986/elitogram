@@ -320,6 +320,11 @@ export interface WebSourceDef {
   fetchUrl?: (ref: WebRef) => string;
   /** Accept header for the fetch (default text/html). */
   accept?: string;
+  /**
+   * Set on a source that cannot be read with a plain request: gets the
+   * body `parse` reads by its own means, instead of fetching the page.
+   */
+  load?: (ref: WebRef) => Promise<string>;
 }
 
 function urlOf(raw: unknown, hosts: Set<string>): URL | null {
@@ -989,6 +994,106 @@ const tiktok: WebSourceDef = {
   },
 };
 
+// Instagram: https://www.instagram.com/<handle>/ -- the page says nothing
+// to a visitor who is not signed in, so the profile is read the way the
+// Instagram sync reads posts: gallery-dl with the configured session cookie.
+const IG_HOSTS = new Set(['www.instagram.com', 'instagram.com']);
+const IG_RESERVED = new Set(['p', 'reel', 'reels', 'tv', 'explore', 'accounts', 'stories', 'direct', 'about', 'developer', 'legal', 'web', 'api', 'graphql', 'challenge']);
+const IG_BLOCK_RE = /\b429\b|too many requests|login required|redirect(ed)? to login|checkpoint|challenge_required|please wait a few minutes|401 unauthorized|feedback_required/i;
+const igCount = (v: unknown): string | null => compact(typeof v === 'number' ? v : (v as any)?.count);
+const igPicture = (raw: unknown): string | null => {
+  if (typeof raw !== 'string' || raw.length > 2000) return null;
+  try {
+    const u = new URL(raw);
+    const host = u.hostname.toLowerCase();
+    return u.protocol === 'https:' && !u.port && !u.username && !u.password && (host.endsWith('.cdninstagram.com') || host.endsWith('.fbcdn.net')) ? u.toString() : null;
+  } catch {
+    return null;
+  }
+};
+const instagram: WebSourceDef = {
+  key: 'instagram',
+  label: 'Instagram',
+  hosts: IG_HOSTS,
+  parseUrl(raw) {
+    const u = urlOf(raw, IG_HOSTS);
+    if (!u) return null;
+    const m = /^\/([A-Za-z0-9._]{1,30})\/?$/.exec(u.pathname);
+    if (!m) return null;
+    const id = m[1].toLowerCase();
+    if (IG_RESERVED.has(id) || id.startsWith('.') || id.endsWith('.') || id.includes('..')) return null;
+    return { id, url: `https://www.instagram.com/${id}/` };
+  },
+  async load(ref) {
+    // Imported here so that parsing a page never needs the database.
+    const [{ cookieFor, markCookie }, { config }, { execFile }] = await Promise.all([import('./sync/cookies.js'), import('./config.js'), import('node:child_process')]);
+    const c = cookieFor(ref.id);
+    if (!c) throw new WebSourceError('blocked', 'Instagram needs a session cookie: add one under Settings > Sources');
+    if ('waiting' in c) throw new WebSourceError('rate-limited', `Instagram is paused: ${c.waiting}`);
+    const res = await new Promise<{ failed: boolean; stdout: string; stderr: string }>((resolve) => {
+      execFile(
+        config.galleryDlBin,
+        ['--cookies', c.path, '--dump-json', `https://www.instagram.com/${ref.id}/info/`],
+        { timeout: 60_000, maxBuffer: 4 * 1024 * 1024, encoding: 'utf8' },
+        (err, stdout, stderr) => resolve({ failed: !!err, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') }),
+      );
+    });
+    let reported = '';
+    try {
+      const first = (JSON.parse(res.stdout) as unknown[][])[0];
+      const err = first?.[0] === -1 ? (first.find((x) => x && typeof x === 'object') as any) : null;
+      if (err) reported = `${String(err.error ?? '')} ${String(err.message ?? '')}`;
+    } catch {
+      /* no JSON at all is handled below */
+    }
+    if (IG_BLOCK_RE.test(res.stderr) || IG_BLOCK_RE.test(reported)) {
+      // Same rule as the sync: a refused session rests before it is used again.
+      markCookie(c.cookie.id, (res.stderr || reported).slice(-500), 6);
+      throw new WebSourceError('rate-limited', 'Instagram refused the session; the cookie is paused for 6 h');
+    }
+    if (/NotFoundError|could not be found/i.test(reported)) throw new WebSourceError('http', `Instagram has no profile @${ref.id} that this session can see`);
+    if (res.failed || !res.stdout.trim()) throw new WebSourceError('network', 'Could not read the profile from Instagram');
+    markCookie(c.cookie.id, null);
+    return res.stdout;
+  },
+  parse(body, ref) {
+    // gallery-dl prints a list of messages; the profile is the one object
+    // among them that names a user.
+    let user: any = null;
+    try {
+      const msgs = JSON.parse(body);
+      for (const msg of Array.isArray(msgs) ? msgs.slice(0, 20) : []) {
+        if (!Array.isArray(msg) || msg[0] === -1) continue;
+        user = msg.find((x: unknown) => x && typeof x === 'object' && typeof (x as any).username === 'string') ?? user;
+      }
+    } catch {
+      return null;
+    }
+    if (!user || user.username.toLowerCase() !== ref.id) return null;
+    const meta = emptyMeta(ref, clean(user.full_name, 120) ?? user.username);
+    const bio = typeof user.biography === 'string' ? user.biography.trim().slice(0, 2000) : '';
+    meta.bio = bio || null;
+    // The picture URL is signed and expires, like TikTok's: it is only
+    // good for the download that follows this parse.
+    const picture = igPicture(user.profile_pic_url_hd) ?? igPicture(user.profile_pic_url);
+    if (picture) {
+      meta.image_url = picture;
+      meta.image_urls = [picture];
+    }
+    putExtra(meta, 'followers', igCount(user.edge_followed_by ?? user.follower_count));
+    putExtra(meta, 'posts', igCount(user.edge_owner_to_timeline_media ?? user.media_count));
+    if (user.is_verified === true) putExtra(meta, 'verified', 'Yes');
+    putExtra(meta, 'category', clean(user.category_name ?? user.category, 60));
+    const links: unknown[] = [user.external_url, ...(Array.isArray(user.bio_links) ? user.bio_links.slice(0, 10).map((l: any) => l?.url) : [])];
+    for (const raw of links) {
+      const link = typeof raw === 'string' ? raw.trim() : '';
+      const url = link && link.length <= 600 ? absUrl(/^https?:\/\//i.test(link) ? link : `https://${link}`, ref.url) : null;
+      if (url) pushSite(meta, new URL(url).hostname.replace(/^www\./, ''), url);
+    }
+    return meta;
+  },
+};
+
 // PornPics: https://www.pornpics.com/pornstars/<slug>/ -- a picture-gallery
 // index, not a database. A name it has no model page for is answered by
 // its search (/?q=<words>), and the model URL of such a name redirects
@@ -1154,6 +1259,7 @@ export const WEB_SOURCES: Record<string, WebSourceDef> = {
   pornpics,
   metart,
   metartmagazine,
+  instagram,
   tiktok,
 };
 
@@ -1217,7 +1323,7 @@ export async function getWebPerformer(source: string, rawUrl: string): Promise<W
   const ref = def.parseUrl(rawUrl);
   if (!ref) throw new WebSourceError('bad-url', `Paste a ${def.label} profile URL`);
   try {
-    const html = await fetchPage(def, ref);
+    const html = def.load ? await def.load(ref) : await fetchPage(def, ref);
     const meta = def.parse(html, ref);
     if (!meta) throw new WebSourceError('bad-response', `No performer profile was found on that ${def.label} page`);
     return meta;
@@ -1232,7 +1338,7 @@ export async function getWebPerformer(source: string, rawUrl: string): Promise<W
     const altRef = def.parseUrl(ref.url.replace(ref.id, altId));
     // A source whose URLs are lowercase by rule has no other spelling to try.
     if (!altRef || altRef.url === ref.url) throw e;
-    const html = await fetchPage(def, altRef);
+    const html = def.load ? await def.load(altRef) : await fetchPage(def, altRef);
     const meta = def.parse(html, altRef);
     if (!meta) throw e;
     return meta;
