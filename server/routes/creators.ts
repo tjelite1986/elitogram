@@ -131,7 +131,7 @@ function performerJson(m: any): Record<string, unknown> {
   };
 }
 
-const SOURCE_ORDER = "CASE source WHEN 'tpdb' THEN 0 WHEN 'iafd' THEN 1 WHEN 'boobpedia' THEN 2 WHEN 'thenude' THEN 3 WHEN 'afdb' THEN 4 WHEN 'europornstar' THEN 5 WHEN 'babepedia' THEN 6 WHEN 'tiktok' THEN 7 ELSE 8 END";
+const SOURCE_ORDER = "CASE source WHEN 'tpdb' THEN 0 WHEN 'iafd' THEN 1 WHEN 'boobpedia' THEN 2 WHEN 'thenude' THEN 3 WHEN 'afdb' THEN 4 WHEN 'europornstar' THEN 5 WHEN 'pornteengirl' THEN 6 WHEN 'eurobabeindex' THEN 7 WHEN 'babepedia' THEN 8 WHEN 'tiktok' THEN 9 ELSE 10 END";
 
 export function performerOf(creatorId: number): Record<string, unknown> | null {
   const m = db
@@ -1379,7 +1379,7 @@ async function loadFavourites(req: Request): Promise<ThenudeFavouriteRow[]> {
 // image before they are served, and the route needs the profiles
 // permission with 18+ unlocked, like every other performer read.
 
-const PREVIEW_IMG_HOSTS = ['theporndb.net', 'thenude.com', 'iafd.com', 'boobpedia.com', 'adultfilmdatabase.com', 'europornstar.com', 'babepedia.com', 'tiktokcdn.com', 'tiktokcdn-eu.com', 'tiktokcdn-us.com'];
+const PREVIEW_IMG_HOSTS = ['theporndb.net', 'thenude.com', 'iafd.com', 'boobpedia.com', 'adultfilmdatabase.com', 'europornstar.com', 'pornteengirl.com', 'eurobabeindex.com', 'babepedia.com', 'tiktokcdn.com', 'tiktokcdn-eu.com', 'tiktokcdn-us.com'];
 
 function previewImgUrl(raw: string): URL | null {
   let u: URL;

@@ -144,6 +144,117 @@ const epsGalleriesHtml = () => `<!doctype html><html><head><title>Mila Azul Nude
 <a href="http://galleries.payserve.com/1/24333/62037/index.html" rel="nofollow" target="_blank" class="model"> <img src="MA-cst.jpg" width="133" height="200" alt="y"> <span>Beautiful</span> </a>
 </div></div></body></html>`;
 
+// The second EuroPornstar shape: the profile is a page inside the folder.
+const epsFileHtml = () => `<!doctype html><html><head><title>July Saint Free Galleries at Europornstar.com</title></head><body>
+<img src="July-Saint.jpg" width="240" height="360" alt="July Saint">
+<div class="parameter-row"><span>Also Named:</span> <strong>Diana G, Mira</strong></div>
+<div class="parameter-row"><span>Nationality:</span> <strong>Latvian</strong></div>
+<div class="parameter-row"><span>Birth date:</span> <strong>05 May 1990</strong></div>
+<div class="list-pics"><a href="July-Saint1.jpg"><img src="t/July-Saint1.jpg" alt="x"></a></div>
+<div class="block-galleries"><div class="headline"><h2>Galleries</h2></div><div class="list-models">
+<a href="http://access.met-art.com/track/181.MA.1.2.5.73836.0/" rel="nofollow" target="_blank" class="model">
+ <img src="JS-Adestra.jpg" width="133" height="200" alt="x"> <span>Adestra</span> </a>
+</div></div>
+<div class="block-availables"><div class="headline"><h2>Available In The Web</h2></div><div class="list-availables">
+<a href="/XXX/M-A/" rel="nofollow" target="_blank"> <strong>Met-Art.com</strong> <span>as Diana G</span> <em>solo</em> </a>
+<a href="/XXX/KPC/" rel="nofollow" target="_blank"> <strong>KarupsPC.com</strong> <span>as July Saint</span> <em>solo, toys</em> </a>
+</div></div></body></html>`;
+
+const ptgHtml = () => `<!doctype html><html><head><title>July Saint from Latvia on PornTeenGirl.com</title></head><body>
+<ul><li><a href="https://join.example.com/track/other" target="_blank" class="screenshot guest" rel="/images/scenes/full_thumbs/202612/1.jpg"><img src="/images/scenes/full_thumbs/202612/1.jpg"></a>
+<div><span>2026-12-26</span> <span>someoneelse</span></div></li></ul>
+<div id="global"><section> <header>Details of July Saint</header> <div class="model-detail">
+<div class="model-detail-img guest"> <img src="/images/models/full/201108/02409.jpg" alt="July Saint"> <span>Copyrighted by karupspc</span> </div>
+<div class="model-detail-info">
+<span style="color:#506173;"><plop style="color:#000;">Origin: </plop>Latvia <img src="/images/countries/Latvia.gif" alt="From Latvia"></span>
+<span style="color:#506173;"><plop style="color:#000;">Debut year: </plop>2010</span>
+<span style="color:#506173;"><plop style="color:#000;">Breast: </plop>Small</span>
+<span style="color:#506173;"><plop style="color:#000;">Birthday: </plop>1990-?-?</span>
+<span style="color:#506173;"><plop style="color:#000;">Hair Color: </plop>Brown</span>
+<span>Agency: <a class="agency" href="https://julmodels.com/model/1/" title="Julmodels" target="_blank"><img src="/images/agencies/Julmodels.jpg" alt="Julmodels"/></a></span>
+<span style="color:#e0fcff;"><plop style="color:#000;">Tattoos:</plop> <div class="tattoo">
+<a href="/images/tattoos/july-saint/801.jpg" alt="Tattoo on upper back" title="Tattoo on upper back" class="highslide" onclick="return hs.expand(this)"><img src="/images/tattoos/july-saint/801.jpg"/></a></div></span>
+<span style="color:#506173;"><plop style="color:#000;">Piercings: </plop></span>
+<span style="color:#506173;"><plop style="color:#000;">Alias:</span>
+<div uk-dropdown>
+ ,Diana G,July
+Saint,Mira </div>
+<span style="color:#506173;"><plop style="color:#000;">Socials: </plop><a href="https://twitter.com/julysaint?aff=ABC" target="_blank"> <img src="/images/various/socials/twitter.png" alt="twitter" title="twitter"> </a></span>
+</div>
+<div class="model-detail-meter meter-BG"><span>SOLO / LESBIAN / BLOWJOB / BG / ANAL</span></div>
+<section class="model-detail-websites"> <header>Websites</header> <ul class="websites-list">
+<li> <a href="/out/metart" rel="nofollow noopener" target="_blank"><span style="color:#9d7f90;">metart</span></a> <span style="color:#3cb371;">Diana G</span> <span style="color:#0066CC;">Solo</span> </li>
+<li> <a href="/out/n-timate" rel="nofollow noopener" target="_blank"><span style="color:#9d7f90;">n-timate</span></a> <span style="color:#3cb371;">Mira</span> <span style="color:#0066CC;">Lez,BG</span> </li>
+<li> <a href="/out/showybeauty" rel="nofollow noopener" target="_blank"><span style="color:#9d7f90;">showybeauty</span></a> <span style="color:#3cb371;"></span> <span style="color:#0066CC;">Solo</span> </li>
+</ul> </section></div></section>
+<section> <header>July Saint scene list</header> <ul id="scenesContainer">
+<li> <a href="http://fhg.met-art.com/2015-06-04/ADESTRA/?PA=1" target="_blank" class="screenshot guest"
+ rel="/images/scenes/full_thumbs/201506/45329.jpg" loading="lazy"> <img src="/images/scenes/full_thumbs/201506/45329.jpg" alt="metart scene"> </a>
+<div class="badges"><span class="scene-models-list"><ul><li><a href="/model/july-saint.html" class="screenshot" rel="/images/models/faces/201108/02409.jpg">July Saint (Solo)</a></li></ul></span>
+<div> <span>2015-06-05</span> <span>metart</span> </div></div> </li>
+<li> <a href="http://fhg.example.com/undated/" target="_blank" class="screenshot guest" rel="/images/scenes/full_thumbs/201501/1.jpg"> <img src="/images/scenes/full_thumbs/201501/1.jpg"> </a> </li>
+<li> <a href="http://fhg.thelifeerotic.com/2014-12-30/X/?PA=1" target="_blank" class="screenshot guest" rel="/images/scenes/full_thumbs/201412/41626.jpg"> <img src="/images/scenes/full_thumbs/201412/41626.jpg"> </a>
+<div class="badges"><div> <span>2014-12-31</span> <span>thelifeerotic</span> </div></div> </li>
+</ul></section></div></body></html>`;
+
+const ebiHtml = () => `<!doctype html><html><head><title>Eurobabeindex - Diana G</title></head><body>
+<div id="banner"><h1>A l&aacute;ny sz&eacute;p!</h1></div>
+<div id="threecolumns"><div id="baberight"><div id="babeimg">
+<img src="/sbandoindex/girls/dianag_p2.jpg" name="babeimg" onClick="rotate(1)"></div>
+<div id="babegal"> <h1>GALLERIES</h1>
+<div class="tgpthumb"><a href="http://hosted.femjoy.com/galleries/115188/?affid=1" target="_blank"><img src="/tgp/shadows/gal10156.jpg"></a><br/><a href="http://hosted.femjoy.com/galleries/115188/?affid=1">femjoy</a></div>
+<div class="tgpthumb"><a href="http://fhg.met-art.com/2012-08-23/Tharos/?PA=1" target="_blank"><img src="/tgp/shadows/gal10158.jpg"></a><br/><a href="http://fhg.met-art.com/2012-08-23/Tharos/?PA=1">met-art</a></div>
+</div></div> <!-- baberight -->
+<div id="babeinfo"> <div class="babeheader"> <span class="babeid">
+<a href="/modules/search.py?what=Search%20Country&text=lv"><img src="/sbandoindex/tools/lv.gif" border="0" alt="Latvia" title="Latvia (click for more)"></a>
+2011
+</span> <span class="babename">DIANA G</span> </div>
+<h2>ALSO KNOWN AS</h2>
+<ul><li> Diala, July Saint, Mira B </li></ul>
+<h2>INFO</h2>
+<table>
+<tr><td> <a href="http://www.adultdvdempire.com/1/diana-g-pornstars.html?partner_id=13546389" target="_blank">Diana @ ADULTDVDEMPIRE</a> </td></tr>
+<tr><td> <a href="https://www.indexxx.com/m/diana-g" target="_blank">IndeXXX</a> </td></tr>
+</table>
+<h2>WEB</h2>
+<table>
+<tr><td>
+<a href="http://www.eurobabeindex.com/fclick/fclick.php?fid=met-art" target="_blank" class="tip weblink">met-art.com<span>as Diana G</span></a>
+(solo)
+</td></tr>
+<tr><td>
+n-timate.com
+(b/g)
+</td></tr>
+<tr><td>
+showybeauty.com
+</td></tr>
+<tr><td>
+x-art.com
+(solo, b/g)
+</td></tr>
+</table>
+<h2>VIDEOS</h2>
+<table>
+<tr><td> <a href="http://www.adultempire.com/1673681/?partner_id=1" target="_blank" class="tip">A Day In The Life<span>as Diana G</span></a> (Viv Thomas)
+(lez)
+</td></tr>
+<tr><td> Power Play (Viv Thomas) </td></tr>
+</table>
+<h2>MAGS</h2>
+<table>
+<tr><td>
+18Eighteen (Feb 2013)
+</td></tr>
+<tr><td>
+Naughty Neighbors (June 2013)
+</td></tr>
+</table>
+</div> <!-- babeinfo -->
+<div id="babeleft"><div class="neighbour"><a href="dianagold.html">Diana Gold</a></div></div>
+<div id="footer"><h2>LEGAL STUFF</h2><div class="box"><p>Footer text</p></div></div>
+</body></html>`;
+
 const stub = http.createServer((req, res) => {
   const url = new URL(req.url || '/', 'http://stub');
   res.setHeader('content-type', 'text/html');
@@ -152,6 +263,14 @@ const stub = http.createServer((req, res) => {
   if (url.pathname.startsWith('/actor/')) return res.end(afdbHtml());
   if (url.pathname === '/Veronica-Da-Souza/') return res.end(epsHtml());
   if (url.pathname === '/Mila-Azul/') return res.end(epsGalleriesHtml());
+  if (url.pathname === '/July-Saint/July.html') return res.end(epsFileHtml());
+  if (url.pathname === '/July-Saint/') {
+    // The real site refuses the bare folder of a profile filed as a page.
+    res.statusCode = 403;
+    return res.end('<title>403 Forbidden</title>');
+  }
+  if (url.pathname === '/model/july-saint.html') return res.end(ptgHtml());
+  if (url.pathname === '/sbandoindex/dianag.html') return res.end(ebiHtml());
   if (url.pathname === '/@miss_laurenlouise') return res.end(tiktokHtml());
   if (url.pathname.startsWith('/babe/')) {
     // The real site answers a server request with a bot challenge.
@@ -163,7 +282,7 @@ const stub = http.createServer((req, res) => {
 });
 await new Promise<void>((resolve) => stub.listen(0, '127.0.0.1', resolve));
 stubPort = (stub.address() as any).port;
-for (const key of ['IAFD', 'BOOBPEDIA', 'AFDB', 'EUROPORNSTAR', 'BABEPEDIA', 'TIKTOK']) process.env[`WEBSRC_${key}_BASE`] = `http://127.0.0.1:${stubPort}`;
+for (const key of ['IAFD', 'BOOBPEDIA', 'AFDB', 'EUROPORNSTAR', 'PORNTEENGIRL', 'EUROBABEINDEX', 'BABEPEDIA', 'TIKTOK']) process.env[`WEBSRC_${key}_BASE`] = `http://127.0.0.1:${stubPort}`;
 
 const { db } = await import('../db/index.js');
 const { creators } = await import('../routes/creators.js');
@@ -364,6 +483,55 @@ const milaView = await call('GET', `/api/creators/mila.w`, { adult: 1 });
 const milaP = milaView.j?.performers?.[0];
 expect('EuroPornstar: a "Nude Galleries" page parses and its galleries are stored', epsG.status === 200 && milaP?.name === 'Mila Azul' && milaP?.galleries?.length === 2 && milaP.galleries[0].url === 'https://www.europornstar.com/MAG/MA-SY/' && milaP.galleries[1].url === 'http://galleries.payserve.com/1/24333/62037/index.html');
 expect('EuroPornstar: a "?" field is not stored as a value', milaP?.aliases?.length === 0 && !milaP?.extras?.born_text);
+
+// --- Batch 3: EuroPornstar's second URL shape, PornTeenGirl, Eurobabeindex ---------
+const EPS_FILE_URL = 'https://www.europornstar.com/July-Saint/July.html';
+const PTG_URL = 'https://www.pornteengirl.com/model/july-saint.html';
+const EBI_URL = 'https://www.eurobabeindex.com/sbandoindex/dianag.html';
+const epsFileRef = parseWebUrl('europornstar', EPS_FILE_URL);
+expect('EuroPornstar: a profile filed as a page validates and keeps the file in its URL', epsFileRef?.id === 'july-saint' && epsFileRef?.url === EPS_FILE_URL);
+expect('EuroPornstar: a deeper path or another file type is refused', parseWebUrl('europornstar', 'https://www.europornstar.com/July-Saint/t/x.html') === null && parseWebUrl('europornstar', 'https://www.europornstar.com/July-Saint/July-Saint.jpg') === null && parseWebUrl('europornstar', 'https://www.europornstar.com/XXX/KPC/') === null);
+const epsFile = WEB_SOURCES.europornstar.parse(epsFileHtml(), epsFileRef!);
+expect('EuroPornstar: a "Free Galleries" page parses with its pictures resolved next to the file', epsFile?.name === 'July Saint' && epsFile?.born === '1990-05-05' && epsFile?.image_url === 'https://www.europornstar.com/July-Saint/July-Saint.jpg' && epsFile?.galleries.length === 1 && epsFile.galleries[0].thumb === 'https://www.europornstar.com/July-Saint/JS-Adestra.jpg');
+expect('EuroPornstar: "Available In The Web" lands in sites, linked directly with the name used there', JSON.stringify(epsFile?.sites) === JSON.stringify([{ name: 'Met-Art.com (as Diana G)', url: 'https://met-art.com/' }, { name: 'KarupsPC.com (as July Saint)', url: 'https://karupspc.com/' }]));
+
+expect('a PornTeenGirl model URL validates, lowercased', parseWebUrl('pornteengirl', 'https://pornteengirl.com/model/July-Saint.html')?.url === PTG_URL);
+expect('a PornTeenGirl list, forum or outbound URL is refused', parseWebUrl('pornteengirl', 'https://www.pornteengirl.com/list/models') === null && parseWebUrl('pornteengirl', 'https://www.pornteengirl.com/forum/viewtopic.php?f=4&t=7079') === null && parseWebUrl('pornteengirl', 'https://www.pornteengirl.com/out/metart') === null);
+const ptg = WEB_SOURCES.pornteengirl.parse(ptgHtml(), parseWebUrl('pornteengirl', PTG_URL)!);
+expect('the PornTeenGirl fixture parses', !!ptg);
+expect('PornTeenGirl: name, origin, picture; a year-only birthday stays text', ptg?.name === 'July Saint' && ptg?.nationality === 'Latvia' && ptg?.born === null && ptg?.extras.born_text === '1990' && ptg?.image_url === 'https://www.pornteengirl.com/images/models/full/201108/02409.jpg');
+expect('PornTeenGirl: debut year, breast size, hair, tattoo captions; an empty field is not stored', ptg?.extras.first_seen === '2010' && ptg?.extras.breast_size === 'Small' && ptg?.extras.hair === 'Brown' && ptg?.extras.tattoos === 'Upper back' && !('piercings' in (ptg?.extras ?? {})));
+expect('PornTeenGirl: aliases are rejoined across line breaks and drop her own name', JSON.stringify(ptg?.aliases) === JSON.stringify(['Diana G', 'Mira']));
+expect('PornTeenGirl: agency, socials (affiliate tag dropped) and websites land in sites', JSON.stringify(ptg?.sites) === JSON.stringify([{ name: 'Agency: Julmodels', url: 'https://julmodels.com/model/1/' }, { name: 'Twitter', url: 'https://twitter.com/julysaint' }, { name: 'metart (as Diana G)', url: 'https://www.pornteengirl.com/out/metart' }, { name: 'n-timate (as Mira)', url: 'https://www.pornteengirl.com/out/n-timate' }, { name: 'showybeauty', url: 'https://www.pornteengirl.com/out/showybeauty' }]));
+expect('PornTeenGirl: activities come from the website rows, not from the scale legend', ptg?.extras.activities === 'Solo, Lez, BG');
+expect("PornTeenGirl: only her own scene list is read; an undated tile is skipped and never borrows the next tile's date; the short list is not stored as a scene count", ptg?.counts.scenes === null && JSON.stringify(ptg?.galleries) === JSON.stringify([{ title: 'metart 2015-06-05', url: 'http://fhg.met-art.com/2015-06-04/ADESTRA/?PA=1', thumb: 'https://www.pornteengirl.com/images/scenes/full_thumbs/201506/45329.jpg' }, { title: 'thelifeerotic 2014-12-31', url: 'http://fhg.thelifeerotic.com/2014-12-30/X/?PA=1', thumb: 'https://www.pornteengirl.com/images/scenes/full_thumbs/201412/41626.jpg' }]));
+expect('PornTeenGirl: a page without a model block is no profile', WEB_SOURCES.pornteengirl.parse('<html><body><header>Latest scenes</header></body></html>', parseWebUrl('pornteengirl', PTG_URL)!) === null);
+
+expect('a Eurobabeindex profile URL validates', parseWebUrl('eurobabeindex', EBI_URL)?.id === 'dianag');
+expect("Eurobabeindex's own list pages and scripts are refused", parseWebUrl('eurobabeindex', 'https://www.eurobabeindex.com/sbandoindex/thumbs_a.html') === null && parseWebUrl('eurobabeindex', 'https://www.eurobabeindex.com/sbandoindex/appendix_2.html') === null && parseWebUrl('eurobabeindex', 'https://www.eurobabeindex.com/modules/search.py?text=lv') === null && parseWebUrl('eurobabeindex', 'https://www.eurobabeindex.com/sbandoindex/dianag.rss') === null);
+const ebi = WEB_SOURCES.eurobabeindex.parse(ebiHtml(), parseWebUrl('eurobabeindex', EBI_URL)!);
+expect('the Eurobabeindex fixture parses', !!ebi);
+expect('Eurobabeindex: the name as written, country, debut year, picture, aliases', ebi?.name === 'Diana G' && ebi?.nationality === 'Latvia' && ebi?.extras.first_seen === '2011' && ebi?.image_url === 'https://www.eurobabeindex.com/sbandoindex/girls/dianag_p2.jpg' && JSON.stringify(ebi?.aliases) === JSON.stringify(['Diala', 'July Saint', 'Mira B']));
+expect('Eurobabeindex: INFO links and WEB rows land in sites; linked and unlinked rows alike, click counters bypassed', JSON.stringify(ebi?.sites) === JSON.stringify([{ name: 'Diana @ ADULTDVDEMPIRE', url: 'http://www.adultdvdempire.com/1/diana-g-pornstars.html' }, { name: 'IndeXXX', url: 'https://www.indexxx.com/m/diana-g' }, { name: 'met-art.com (as Diana G)', url: 'https://met-art.com/' }, { name: 'n-timate.com', url: 'https://n-timate.com/' }, { name: 'showybeauty.com', url: 'https://showybeauty.com/' }, { name: 'x-art.com', url: 'https://x-art.com/' }]));
+expect('Eurobabeindex: activities, video count, studios and magazines; nothing leaks in from after the last table', ebi?.extras.activities === 'solo, b/g, lez' && ebi?.counts.movies === 2 && JSON.stringify(ebi?.studios) === JSON.stringify(['Viv Thomas']) && ebi?.extras.magazines === '18Eighteen (Feb 2013), Naughty Neighbors (June 2013)');
+expect('Eurobabeindex: galleries carry the site as title and the index thumbnail', JSON.stringify(ebi?.galleries) === JSON.stringify([{ title: 'femjoy', url: 'http://hosted.femjoy.com/galleries/115188/?affid=1', thumb: 'https://www.eurobabeindex.com/tgp/shadows/gal10156.jpg' }, { title: 'met-art', url: 'http://fhg.met-art.com/2012-08-23/Tharos/?PA=1', thumb: 'https://www.eurobabeindex.com/tgp/shadows/gal10158.jpg' }]));
+expect('Eurobabeindex: a list page is no profile', WEB_SOURCES.eurobabeindex.parse('<html><head><title>Eurobabeindex - Thumbnails</title></head><body><h2>INFO</h2></body></html>', parseWebUrl('eurobabeindex', EBI_URL)!) === null);
+
+const julyC = seed('july.w', 1, '');
+const epsFileAttach = await call('POST', `/api/creators/${julyC}/performer/web`, { adult: 1, body: { source: 'europornstar', url: EPS_FILE_URL } });
+const ptgPreview = await call('POST', `/api/creators/${julyC}/performer/web/preview`, { adult: 1, body: { source: 'pornteengirl', url: PTG_URL } });
+expect('a PornTeenGirl preview answers the candidate and stores nothing', ptgPreview.status === 200 && ptgPreview.j?.candidate?.name === 'July Saint' && rowsOf(julyC).length === 1);
+const ptgAttach = await call('POST', `/api/creators/${julyC}/performer/web`, { adult: 1, body: { source: 'pornteengirl', url: PTG_URL } });
+const ebiAttach = await call('POST', `/api/creators/${julyC}/performer/web`, { adult: 1, body: { source: 'eurobabeindex', url: EBI_URL } });
+expect('attaching the page-shaped EuroPornstar profile, PornTeenGirl and Eurobabeindex answers 200', epsFileAttach.status === 200 && ptgAttach.status === 200 && ebiAttach.status === 200 && rowsOf(julyC).length === 3);
+const julyView = await call('GET', `/api/creators/july.w`, { adult: 1 });
+const julyPs: any[] = julyView.j?.performers ?? [];
+expect('the three sources are listed in priority order', JSON.stringify(julyPs.map((p) => p.source)) === JSON.stringify(['europornstar', 'pornteengirl', 'eurobabeindex']));
+expect('the profile carries each source under its own URL, with its galleries and websites', julyPs[0]?.url === EPS_FILE_URL && julyPs[1]?.url === PTG_URL && julyPs[1]?.galleries?.length === 2 && julyPs[1]?.sites?.length === 5 && julyPs[2]?.url === EBI_URL && julyPs[2]?.galleries?.length === 2 && julyPs[2]?.sites?.length === 6);
+const epsFileRefresh = await call('POST', `/api/creators/${julyC}/performer/refresh`, { adult: 1, body: { source: 'europornstar' } });
+expect('refreshing the page-shaped EuroPornstar profile refetches the page, not the refused folder', epsFileRefresh.status === 200 && rowsOf(julyC).length === 3);
+const ptgMissing = await call('POST', `/api/creators/${julyC}/performer/web/preview`, { adult: 1, body: { source: 'pornteengirl', url: 'https://www.pornteengirl.com/model/no-such-model.html' } });
+expect('a PornTeenGirl model that does not exist is an error, not a profile', ptgMissing.status >= 400 && ptgMissing.status !== 409);
 
 const imgLocked = await call('GET', `/api/performers/img?u=${encodeURIComponent('https://www.iafd.com/graphics/headshots/x.jpg')}`);
 expect('the candidate image proxy refuses a locked session 403', imgLocked.status === 403);

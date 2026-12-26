@@ -1,7 +1,8 @@
 /**
  * Web performer sources: IAFD, Boobpedia, Adult Film Database,
- * EuroPornstar, Babepedia and TikTok -- performer profile pages the editor
- * links by pasting the profile URL, exactly like TheNude (server/thenude.ts).
+ * EuroPornstar, PornTeenGirl, Eurobabeindex, Babepedia and TikTok --
+ * performer profile pages the editor links by pasting the profile URL,
+ * exactly like TheNude (server/thenude.ts).
  *
  * None of these sites has an API: the server validates the pasted URL
  * strictly (https, the source's own hosts, the source's profile path
@@ -263,6 +264,28 @@ function putExtra(meta: WebMeta, key: string, value: string | null): void {
   if (value) meta.extras[key] = value;
 }
 
+/**
+ * "Met-Art.com" -> https://met-art.com/ when a page prints a site as a
+ * bare domain; null for anything else. Index sites link their site lists
+ * through their own click counters, so the site is linked directly.
+ */
+function domainUrl(name: string): string | null {
+  const d = name.trim().toLowerCase();
+  return d.length <= 80 && /^[a-z0-9][a-z0-9-]{0,62}(?:\.[a-z0-9-]{1,63}){0,2}\.[a-z]{2,24}$/.test(d) ? `https://${d}/` : null;
+}
+
+function pushSite(meta: WebMeta, name: string | null, url: string | null): void {
+  if (!name || !url || meta.sites.length >= MAX_SITES || meta.sites.some((x) => x.url === url)) return;
+  meta.sites.push({ name, url });
+}
+
+/** The scene kinds a site list states per row ("solo", "lez, b/g"), collected once each. */
+function addActs(into: string[], raw: string | null | undefined): void {
+  for (const a of splitList(raw ?? null, 12)) {
+    if (a.length <= 20 && a !== '?' && !into.some((x) => x.toLowerCase() === a.toLowerCase())) into.push(a);
+  }
+}
+
 // --- Source adapters -----------------------------------------------------------
 
 export interface WebSourceDef {
@@ -493,7 +516,9 @@ const afdb: WebSourceDef = {
   },
 };
 
-// EuroPornstar: https://www.europornstar.com/<Name-With-Dashes>/
+// EuroPornstar: https://www.europornstar.com/<Name-With-Dashes>/ or, for a
+// profile filed as a page inside that folder, /<Name-With-Dashes>/<File>.html
+// (there the bare folder answers 403, so the file stays part of the URL).
 const EPS_HOSTS = new Set(['www.europornstar.com', 'europornstar.com']);
 const europornstar: WebSourceDef = {
   key: 'europornstar',
@@ -502,13 +527,13 @@ const europornstar: WebSourceDef = {
   parseUrl(raw) {
     const u = urlOf(raw, EPS_HOSTS);
     if (!u) return null;
-    const m = /^\/([A-Za-z][A-Za-z0-9-]*)\/?$/.exec(u.pathname);
-    if (!m || /^(index|models|galleries|videos|search|contact|about)$/i.test(m[1])) return null;
-    return { id: m[1].toLowerCase(), url: `https://www.europornstar.com/${m[1]}/` };
+    const m = /^\/([A-Za-z][A-Za-z0-9-]{0,99})(?:\/([A-Za-z][A-Za-z0-9-]{0,99}\.html)?)?$/.exec(u.pathname);
+    if (!m || /^(index|models|galleries|videos|search|contact|about|images|xxx)$/i.test(m[1])) return null;
+    return { id: m[1].toLowerCase(), url: `https://www.europornstar.com/${m[1]}/${m[2] ?? ''}` };
   },
   parse(html, ref) {
-    // "<Name> Porn Galleries at …" or, for a softcore model, "<Name> Nude Galleries at …".
-    const title = /<title>([^<]+?)\s+(?:Porn|Nude) Galleries/i.exec(html);
+    // "<Name> Porn Galleries at …"; for a softcore model "Nude Galleries" or "Free Galleries".
+    const title = /<title>([^<]+?)\s+(?:Porn|Nude|Free) Galleries/i.exec(html);
     const name = title ? clean(title[1], 120) : null;
     if (!name) return null;
     const meta = emptyMeta(ref, name);
@@ -546,6 +571,221 @@ const europornstar: WebSourceDef = {
     const block = html.indexOf('block-galleries');
     if (block >= 0) {
       for (const m of html.slice(block).matchAll(/<a\s{1,10}href=["']([^"'<>]{1,400})["'][^<>]{0,200}class=["']model["'][^<>]{0,200}>\s{0,40}<img\b[^<>]{0,300}?\bsrc=["']([^"'<>]{1,400})["'][^<>]{0,300}>\s{0,40}<span>([^<>]{0,200})<\/span>/gi)) {
+        const url = absUrl(m[1], ref.url);
+        const title = clean(m[3], 120);
+        if (!url || !title || meta.galleries.some((g) => g.url === url)) continue;
+        meta.galleries.push({ title, url, thumb: absUrl(m[2], ref.url) });
+        if (meta.galleries.length >= MAX_GALLERIES) break;
+      }
+    }
+    // "Available In The Web": the sites she appears on and the name used there.
+    const web = html.indexOf('block-availables');
+    if (web >= 0) {
+      for (const m of html.slice(web, web + 60_000).matchAll(/<strong>([^<>]{1,80})<\/strong>\s{0,60}<span>([^<>]{0,80})<\/span>/gi)) {
+        const site = clean(m[1], 80);
+        const as = clean(m[2], 60);
+        if (site) pushSite(meta, as ? `${site} (${as})` : site, domainUrl(site));
+      }
+    }
+    return meta;
+  },
+};
+
+// PornTeenGirl: https://www.pornteengirl.com/model/<slug>.html
+const PTG_HOSTS = new Set(['www.pornteengirl.com', 'pornteengirl.com']);
+const pornteengirl: WebSourceDef = {
+  key: 'pornteengirl',
+  label: 'PornTeenGirl',
+  hosts: PTG_HOSTS,
+  parseUrl(raw) {
+    const u = urlOf(raw, PTG_HOSTS);
+    if (!u) return null;
+    const m = /^\/model\/([a-z0-9][a-z0-9-]{0,99})\.html$/i.exec(u.pathname);
+    if (!m) return null;
+    const id = m[1].toLowerCase();
+    return { id, url: `https://www.pornteengirl.com/model/${id}.html` };
+  },
+  parse(html, ref) {
+    const head = /<header>\s{0,40}Details of ([^<>]{1,120})<\/header>/i.exec(html);
+    const name = head ? clean(head[1], 120) : null;
+    if (!head || !name) return null;
+    const meta = emptyMeta(ref, name);
+    // The page opens with a strip of other models' latest scenes; her own
+    // block runs from the "Details of" header to her scene list.
+    const sceneAt = html.indexOf('scene list</header>', head.index);
+    const detail = html.slice(head.index, sceneAt >= 0 ? sceneAt : head.index + 80_000);
+    const f = new Map<string, string>();
+    for (const m of detail.matchAll(/<plop\b[^<>]{0,100}>\s{0,10}([^<>:]{2,30}):\s{0,10}<\/plop>([^<>]{0,200})/gi)) {
+      const value = clean(m[2], 120);
+      if (value && value !== '?') f.set(m[1].trim().toLowerCase(), value);
+    }
+    // "1990-?-?" states a year only: the unknown parts are dropped, never guessed.
+    const b = bornOf((f.get('birthday') ?? '').replace(/(?:-\?)+$/, '').replace(/^\?$/, '') || null);
+    meta.born = b.born;
+    putExtra(meta, 'born_text', b.born ? null : b.bornText);
+    meta.nationality = f.get('origin') ?? null;
+    putExtra(meta, 'first_seen', /^\d{4}$/.test(f.get('debut year') ?? '') ? f.get('debut year')! : null);
+    putExtra(meta, 'breast_size', f.get('breast') ?? null);
+    putExtra(meta, 'hair', f.get('hair color') ?? null);
+    putExtra(meta, 'piercings', f.get('piercings') ?? null);
+    // Tattoos are pictures; their captions say where ("Tattoo on upper back").
+    const tattoos: string[] = [];
+    for (const m of detail.matchAll(/<a\b[^<>]{0,300}\btitle=["']Tattoo on ([^"'<>]{1,80})["'][^<>]{0,200}>/gi)) {
+      const where = clean(m[1], 80);
+      if (where && !tattoos.includes(where) && tattoos.length < 12) tattoos.push(where);
+    }
+    putExtra(meta, 'tattoos', tattoos.length ? clean(tattoos.join(', ').replace(/^./, (c) => c.toUpperCase()), 300) : null);
+    const alias = /Alias:\s{0,10}<\/span>\s{0,80}<div\b[^<>]{0,80}>([^<>]{0,2000})<\/div>/i.exec(detail);
+    meta.aliases = splitList(clean(alias?.[1] ?? '', 2000), 40)
+      .filter((a) => a.toLowerCase() !== name.toLowerCase())
+      .slice(0, 20);
+    const img = /model-detail-img[^<>]{0,80}>\s{0,80}<img\b[^<>]{0,200}?\bsrc=["']([^"'<>]{1,300})["']/i.exec(detail);
+    const imgUrl = img ? absUrl(img[1], ref.url) : null;
+    if (imgUrl) {
+      meta.image_url = imgUrl;
+      meta.image_urls = [imgUrl];
+    }
+    const agency = /<a\s{1,10}class=["']agency["']\s{1,10}href=["']([^"'<>]{1,400})["'][^<>]{0,100}\btitle=["']([^"'<>]{1,80})["']/i.exec(detail);
+    if (agency) pushSite(meta, `Agency: ${clean(agency[2], 80) ?? 'agency'}`, absUrl(agency[1], ref.url));
+    const socialsAt = detail.indexOf('Socials:');
+    if (socialsAt >= 0) {
+      for (const m of detail.slice(socialsAt, socialsAt + 4000).matchAll(/<a\s{1,10}href=["']([^"'<>]{1,400})["'][^<>]{0,200}>\s{0,40}<img\b[^<>]{0,300}?\btitle=["']([^"'<>]{1,40})["']/gi)) {
+        const url = absUrl(m[1], ref.url);
+        if (!url) continue;
+        const u = new URL(url);
+        u.searchParams.delete('aff');
+        pushSite(meta, clean(m[2], 40)?.replace(/^./, (c) => c.toUpperCase()) ?? null, u.toString());
+      }
+    }
+    // Websites: the site, the name she uses there and the kind of scenes.
+    const acts: string[] = [];
+    const sitesAt = detail.indexOf('websites-list');
+    if (sitesAt >= 0) {
+      for (const m of detail.slice(sitesAt).matchAll(/<a\s{1,10}href=["'](\/out\/[^"'<>]{1,120})["'][^<>]{0,200}>\s{0,20}<span\b[^<>]{0,80}>([^<>]{1,80})<\/span>\s{0,20}<\/a>\s{0,20}<span\b[^<>]{0,80}>([^<>]{0,80})<\/span>\s{0,20}<span\b[^<>]{0,80}>([^<>]{0,80})<\/span>/gi)) {
+        const site = clean(m[2], 80);
+        const as = clean(m[3], 60);
+        addActs(acts, clean(m[4], 80));
+        if (site) pushSite(meta, as ? `${site} (as ${as})` : site, absUrl(m[1], ref.url));
+      }
+    }
+    putExtra(meta, 'activities', acts.length ? acts.join(', ') : null);
+    // Her scene list: a thumbnail linking to the scene, its date and its site.
+    // The page shows only her latest few, so their number is not a scene count.
+    if (sceneAt >= 0) {
+      const list = html.slice(sceneAt, sceneAt + 600_000);
+      const tiles = [...list.matchAll(/<a\s{1,10}href=["']([^"'<>]{1,600})["'][^<>]{0,200}class=["']screenshot guest["'][^<>]{0,80}\brel=["']([^"'<>]{1,300})["']/gi)];
+      for (let i = 0; i < tiles.length && meta.galleries.length < MAX_GALLERIES; i++) {
+        const t = tiles[i];
+        // Date and site are read from this tile only, never from the next one.
+        const tile = list.slice(t.index + t[0].length, tiles[i + 1]?.index ?? t.index + 3000);
+        const when = /<span>(\d{4}-\d{2}-\d{2})<\/span>\s{0,60}<span>([^<>]{0,80})<\/span>/.exec(tile);
+        const url = absUrl(t[1], ref.url);
+        const title = clean(when ? `${when[2]} ${when[1]}` : '', 120);
+        if (!url || !title || meta.galleries.some((g) => g.url === url)) continue;
+        meta.galleries.push({ title, url, thumb: absUrl(t[2], ref.url) });
+      }
+    }
+    return meta;
+  },
+};
+
+// Eurobabeindex: https://www.eurobabeindex.com/sbandoindex/<slug>.html
+const EBI_HOSTS = new Set(['www.eurobabeindex.com', 'eurobabeindex.com']);
+const eurobabeindex: WebSourceDef = {
+  key: 'eurobabeindex',
+  label: 'Eurobabeindex',
+  hosts: EBI_HOSTS,
+  parseUrl(raw) {
+    const u = urlOf(raw, EBI_HOSTS);
+    if (!u) return null;
+    const m = /^\/sbandoindex\/([a-z0-9][a-z0-9_-]{0,79})\.html$/i.exec(u.pathname);
+    // The same folder holds the index's own list pages.
+    if (!m || /^(thumbs_|appendix_|eurobabe_|new_babes$)/i.test(m[1])) return null;
+    const id = m[1].toLowerCase();
+    return { id, url: `https://www.eurobabeindex.com/sbandoindex/${id}.html` };
+  },
+  parse(html, ref) {
+    const shout = /<span class=["']babename["']>([^<>]{1,120})<\/span>/i.exec(html);
+    if (!shout) return null;
+    // The header prints the name in capitals; the page title has it as written.
+    const title = /<title>\s{0,10}Eurobabeindex\s{0,5}-\s{0,5}([^<>]{1,120})<\/title>/i.exec(html);
+    const name = clean(title?.[1] ?? '', 120) ?? clean(shout[1], 120);
+    if (!name) return null;
+    const meta = emptyMeta(ref, name);
+    const infoAt = html.indexOf('id="babeinfo"');
+    const leftAt = html.indexOf('id="babeleft"', Math.max(infoAt, 0));
+    const info = infoAt >= 0 ? html.slice(infoAt, leftAt >= 0 ? leftAt : infoAt + 200_000) : '';
+    // Header: the country's flag and the debut year.
+    const idAt = info.indexOf('class="babeid"');
+    if (idAt >= 0) {
+      const idBlock = info.slice(idAt, idAt + 800).split('</span>')[0];
+      meta.nationality = clean(/<img\b[^<>]{0,300}?\balt=["']([^"'<>]{1,60})["']/i.exec(idBlock)?.[1] ?? '', 60);
+      putExtra(meta, 'first_seen', /\b((?:19|20)\d{2})\s*$/.exec(stripTags(idBlock).trim())?.[1] ?? null);
+    }
+    const acts: string[] = [];
+    const mags: string[] = [];
+    let videos = 0;
+    for (const part of info.split(/<h2>/i).slice(1)) {
+      const cut = part.indexOf('</h2>');
+      if (cut < 0 || cut > 60) continue;
+      const heading = part.slice(0, cut).trim().toUpperCase();
+      // A section is its heading and one list or table; nothing after that belongs to it.
+      const body = part.slice(cut + 5).split(/<\/(?:table|ul)>/i)[0];
+      const rows = body.split(/<tr\b/i).slice(1, 400);
+      if (heading === 'ALSO KNOWN AS') {
+        meta.aliases = splitList(clean(stripTags(body), 2000), 20);
+      } else if (heading === 'INFO') {
+        // Her pages elsewhere (agency, other indexes), linked as the page links them.
+        for (const m of body.matchAll(/<a\s{1,10}href=["']([^"'<>]{1,600})["'][^<>]{0,200}>([^<>]{1,120})<\/a>/gi)) {
+          const url = absUrl(m[1], ref.url);
+          if (!url) continue;
+          const u = new URL(url);
+          u.searchParams.delete('partner_id');
+          pushSite(meta, clean(m[2], 90), u.toString());
+        }
+      } else if (heading === 'WEB') {
+        // One row per site: "<domain> as <name used there> (solo, lez)".
+        for (const row of rows) {
+          const as = clean(/<span>([^<>]{0,80})<\/span>/i.exec(row)?.[1] ?? '', 60);
+          const text = clean(stripTags(row.replace(/<span>[^<>]{0,80}<\/span>/gi, ' ').replace(/^[^<>]{0,200}>/, '')), 200) ?? '';
+          const m = /^(\S{1,80})(?:\s+\(([^()]{1,60})\))?$/.exec(text);
+          if (!m) continue;
+          addActs(acts, m[2]);
+          pushSite(meta, as ? `${m[1]} (${as})` : m[1], domainUrl(m[1]));
+        }
+      } else if (heading === 'VIDEOS') {
+        // "<Title> as <name> (<Studio>) (lez)": the studio is the capitalised bracket.
+        for (const row of rows) {
+          const text = clean(stripTags(row.replace(/<span>[^<>]{0,80}<\/span>/gi, ' ').replace(/^[^<>]{0,200}>/, '')), 300);
+          if (!text) continue;
+          videos++;
+          for (const m of text.matchAll(/\(([^()]{1,60})\)/g)) {
+            const inner = m[1].trim();
+            if (inner === inner.toLowerCase()) addActs(acts, inner);
+            else if (!meta.studios.includes(inner) && meta.studios.length < 40) meta.studios.push(inner);
+          }
+        }
+      } else if (heading === 'MAGS') {
+        for (const row of rows) {
+          const text = clean(stripTags(row.replace(/^[^<>]{0,200}>/, '')), 90);
+          if (text && !mags.includes(text) && mags.length < 30) mags.push(text);
+        }
+      }
+    }
+    meta.counts.movies = videos || null;
+    putExtra(meta, 'activities', acts.length ? acts.join(', ') : null);
+    putExtra(meta, 'magazines', mags.length ? clean(mags.join(', '), 600) : null);
+    const img = /id=["']babeimg["']>\s{0,60}<img\b[^<>]{0,200}?\bsrc=["']([^"'<>]{1,300})["']/i.exec(html);
+    const imgUrl = img ? absUrl(img[1], ref.url) : null;
+    if (imgUrl) {
+      meta.image_url = imgUrl;
+      meta.image_urls = [imgUrl];
+    }
+    // Galleries: one thumbnail per sample set, captioned with the site it is on.
+    const galAt = html.indexOf('id="babegal"');
+    if (galAt >= 0) {
+      const gal = html.slice(galAt, infoAt > galAt ? infoAt : galAt + 200_000);
+      for (const m of gal.matchAll(/<div class=["']tgpthumb["']>\s{0,40}<a\s{1,10}href=["']([^"'<>]{1,600})["'][^<>]{0,100}>\s{0,40}<img\b[^<>]{0,200}?\bsrc=["']([^"'<>]{1,300})["'][^<>]{0,200}>\s{0,40}<\/a>\s{0,40}<br\s{0,3}\/?>\s{0,40}<a\b[^<>]{0,700}>([^<>]{0,80})<\/a>/gi)) {
         const url = absUrl(m[1], ref.url);
         const title = clean(m[3], 120);
         if (!url || !title || meta.galleries.some((g) => g.url === url)) continue;
@@ -735,6 +975,8 @@ export const WEB_SOURCES: Record<string, WebSourceDef> = {
   boobpedia,
   afdb,
   europornstar,
+  pornteengirl,
+  eurobabeindex,
   babepedia,
   tiktok,
 };
@@ -811,7 +1053,8 @@ export async function getWebPerformer(source: string, rawUrl: string): Promise<W
     const altId = ref.id.replace(/(^|[_-])([a-z])/g, (_m, sep: string, ch: string) => sep + ch.toUpperCase());
     if (altId === ref.id) throw e;
     const altRef = def.parseUrl(ref.url.replace(ref.id, altId));
-    if (!altRef) throw e;
+    // A source whose URLs are lowercase by rule has no other spelling to try.
+    if (!altRef || altRef.url === ref.url) throw e;
     const html = await fetchPage(def, altRef);
     const meta = def.parse(html, altRef);
     if (!meta) throw e;
