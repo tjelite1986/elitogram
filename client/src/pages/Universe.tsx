@@ -56,6 +56,16 @@ const cover = (url: string) =>
 // Merge display values only. Keep the original data on each source card.
 function factValue(field: string, raw: string) {
   const value = raw.trim().replace(/\s+/g, ' ');
+  if (field === 'tattoos' && /^(?:no(?: tattoos?)?|none|inga(?: tatueringar)?|nej)\.?$/i.test(value)) return 'Inga';
+  if (field === 'piercings' && /^(?:no(?: piercings?)?|none|inga(?: piercingar)?|nej)\.?$/i.test(value)) return 'Inga';
+  if (field === 'measurements') {
+    return value
+      .toUpperCase()
+      .replace(/\s*[-–—]\s*/g, '-')
+      .replace(/\s*\/\s*/g, ' / ')
+      .replace(/~\s*/g, '~')
+      .replace(/\s*CM$/, ' cm');
+  }
   if (field === 'gender') {
     if (/^(female|woman|kvinna)$/i.test(value)) return 'Kvinna';
     if (/^(male|man)$/i.test(value)) return 'Man';
@@ -162,6 +172,22 @@ export function Universe({ c, sources, tab, kind, bust, change, edit, follow }: 
         k === 'birthplace' ? ([...group.keys()].find((x) => x.toLowerCase() === value.toLowerCase()) ?? value) : value;
       group.set(v, [...new Set([...(group.get(v) || []), p.source])]);
       fields.set(k, group);
+    }
+  }
+  // The number before a cup letter is a band size, not a bust circumference.
+  // Match the supplied primary triplet without converting or guessing the bust.
+  const measures = fields.get('measurements');
+  if (measures) {
+    for (const [full, from] of measures) {
+      const match = full.match(/^(\d{2,3}[A-Z]{0,4}-\d{2,3}-\d{2,3}) \/ ~?\d{2,3}-\d{2,3}-\d{2,3}(?: cm)?$/);
+      if (!match) continue;
+      const short = measures.get(match[1]);
+      if (!short) continue;
+      const variants = [...measures.keys()].filter((v) => v.startsWith(match[1] + ' / '));
+      if (variants.length === 1) {
+        measures.set(full, [...new Set([...short, ...from])]);
+        measures.delete(match[1]);
+      }
     }
   }
   // Country-only sources support the country, not a particular city.
