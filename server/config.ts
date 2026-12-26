@@ -72,5 +72,13 @@ export const config = {
   // parsed by server/thenude.ts). THENUDE_BASE exists so tests can point
   // the fetch at a local stub; production uses the default.
   thenudeBase: env('THENUDE_BASE', 'https://www.thenude.com').replace(/\/$/, ''),
+  // Metadata Hub (the shared metadata service on this Pi). HUB_READS=on
+  // serves performer/profile reads from the hub API (HUB_API_BASE) with
+  // the local tables as the per-field fallback; off, or when the hub does
+  // not answer within HUB_TIMEOUT_MS, reads are exactly the local
+  // behaviour. Read-only: no write path ever calls the hub (server/hub.ts).
+  hubReads: env('HUB_READS', 'off') === 'on',
+  hubApiBase: env('HUB_API_BASE', 'http://192.168.0.143:8091').replace(/\/$/, ''),
+  hubTimeoutMs: Number(env('HUB_TIMEOUT_MS', '2500')),
   staticDir: path.resolve(env('STATIC_DIR', './dist/client')),
 };

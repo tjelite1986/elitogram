@@ -18,6 +18,7 @@ import { squareAvatar } from '../jobs/maintenance.js';
 import { cachePerformerImages, removePerformerImageFiles, performerImageFile } from '../media/performerImages.js';
 import { startWorkImageCaching, removeWorkImageFiles, uniqueImageStamp } from '../media/workImages.js';
 import { getWebPerformer, isWebSource, parseWebUrl, WEB_SOURCES, WebSourceError, type WebMeta } from '../websources.js';
+import { hubMetaRows, hubPersonForCreator, hubWorkRows } from '../hub.js';
 
 export const creators = Router();
 
@@ -456,9 +457,29 @@ creators.post('/creators', refuseScoped, requirePerm('profiles'), (req, res) => 
   }
 });
 
-creators.get('/creators/:handle', (req, res) => {
-  res.json(creatorJson(req, loadCreator(req, req.params.handle, { allowLimited: true })));
-});
+creators.get(
+  '/creators/:handle',
+  ah(async (req, res) => {
+    const c = loadCreator(req, req.params.handle, { allowLimited: true });
+    const json = creatorJson(req, c) as any;
+    // Metadata Hub reads (HUB_READS): the performer block is rebuilt from
+    // the hub person, merged over the local meta rows, and rendered by the
+    // same performerJson mapping. Off, unlinked or hub-down, the response
+    // stays exactly the local one creatorJson produced.
+    if (c.adult && !c.limited && Array.isArray(json.performers)) {
+      const person = await hubPersonForCreator(c.id);
+      if (person) {
+        const localRows = db
+          .prepare(`SELECT * FROM creator_performer_meta WHERE creator_id = ? ORDER BY ${SOURCE_ORDER}`)
+          .all(c.id) as Record<string, unknown>[];
+        const merged = hubMetaRows(person, localRows).map(performerJson);
+        json.performers = merged;
+        json.performer = merged[0] ?? null;
+      }
+    }
+    res.json(json);
+  }),
+);
 
 creators.get('/creators/:handle/posts', (req, res) => {
   const c = loadCreator(req, req.params.handle, { allowLimited: true });
@@ -1806,6 +1827,11 @@ creators.get(
   requirePerm('profiles'),
   ah(async (req, res) => {
     const c = loadCreatorById(req, intParam(req.params.id));
+    // Metadata Hub reads (HUB_READS): a linked performer whose hub person
+    // carries credits serves its filmography from the hub; no hub credits
+    // (the common case today) or any hub failure keeps the local rows.
+    const hubPerson = await hubPersonForCreator(c.id);
+    const hubWorks = hubPerson ? await hubWorkRows(hubPerson) : null;
     if (req.query.overview === '1') {
       if (!c.adult || !adultUnlocked(req) || !tpdbLinkRow(c.id)) throw new HttpError(404, 'Profile not found');
       const matches = db.prepare(`SELECT w.work_id, w.kind, MIN(p.id) AS post
@@ -1813,8 +1839,10 @@ creators.get(
         WHERE p.creator_id = ? AND w.source = 'tpdb' AND ${visible(req)}
         GROUP BY w.work_id, w.kind`).all(c.id) as {work_id:string; kind:string; post:number}[];
       const local = new Map(matches.map(m => [m.kind + ':' + m.work_id, m.post]));
-      const works = db.prepare(`SELECT work_id,type,title,date,performers,poster_path,image_path,poster_url,image_url
-        FROM creator_performer_works WHERE creator_id = ? AND source = 'tpdb' ORDER BY date DESC, work_id`).all(c.id) as WorkRow[];
+      const works = hubWorks
+        ? [...hubWorks].sort((a, b) => (b.date ?? '').localeCompare(a.date ?? '') || a.work_id.localeCompare(b.work_id))
+        : (db.prepare(`SELECT work_id,type,title,date,performers,poster_path,image_path,poster_url,image_url
+        FROM creator_performer_works WHERE creator_id = ? AND source = 'tpdb' ORDER BY date DESC, work_id`).all(c.id) as WorkRow[]);
       res.set('Cache-Control', 'private, no-store').json({catalog: works.map(w => ({
         title:w.title, type:w.type, year:w.date?.slice(0,4), cast:parseStringArray(w.performers),
         cover:w.poster_path || w.image_path || w.poster_url || w.image_url, post:local.get(w.type + ':' + w.work_id)
@@ -1825,6 +1853,31 @@ creators.get(
     const perPage = Math.min(120, Math.max(1, Number(req.query.per_page) || 60));
     const type = req.query.type === 'movie' ? 'movie' : 'scene';
     const q = str(req.query.q ? String(req.query.q) : '', 120).trim();
+    if (hubWorks) {
+      // The hub list is small enough to page in memory; ordering mirrors
+      // the local query (newest first, undated last, then title).
+      const needle = q.toLowerCase();
+      const filtered = hubWorks
+        .filter((w) => w.type === type && (!needle || w.title.toLowerCase().includes(needle)))
+        .sort((a, b) => {
+          if (a.date === null && b.date === null) return a.title.localeCompare(b.title);
+          if (a.date === null) return 1;
+          if (b.date === null) return -1;
+          return b.date.localeCompare(a.date) || a.title.localeCompare(b.title);
+        });
+      const hubCountOf = (t: string) => hubWorks.filter((w) => w.type === t).length;
+      const fetchedAt = hubWorks.reduce((m, w) => Math.max(m, w.fetched_at), 0);
+      res.json({
+        works: filtered.slice((page - 1) * perPage, page * perPage).map(workJson),
+        total: filtered.length,
+        scenes: hubCountOf('scene'),
+        movies: hubCountOf('movie'),
+        page,
+        per_page: perPage,
+        fetched_at: fetchedAt,
+      });
+      return;
+    }
     const counts = db
       .prepare("SELECT type, COUNT(*) AS n FROM creator_performer_works WHERE creator_id = ? AND source = 'tpdb' GROUP BY type")
       .all(c.id) as { type: string; n: number }[];
