@@ -108,6 +108,7 @@ export function Universe({ c, sources, tab, kind, bust, change, edit, follow }: 
   const [expanded, expand] = useState(false);
   const [photos, setPhotos] = useState<Tile[]>([]);
   const [videos, setVideos] = useState<Tile[]>([]);
+  const [portraits, setPortraits] = useState<Map<string, string>>(new Map());
   const [works, setWorks] = useState<Work[]>([]);
   const [filter, setFilter] = useState('');
   const shelf = useRef<HTMLDivElement>(null);
@@ -151,6 +152,7 @@ export function Universe({ c, sources, tab, kind, bust, change, edit, follow }: 
       const [a, d] = await Promise.all([read(root + '/posts?kind=image'), worksAllowed ? read(catalog) : null]);
       if (ctrl.signal.aborted) return;
       setPhotos(a?.items?.filter((t: Tile) => t.kind === 'image').slice(0, 3) || []);
+      setPortraits(new Map(Object.entries(d?.portraits ?? {})));
       setWorks(d?.catalog || []);
     };
     void load();
@@ -514,22 +516,37 @@ export function Universe({ c, sources, tab, kind, bust, change, edit, follow }: 
             {cast.size > 0 && (
               <section className="uvPanel">
                 <h2>Medverkande tillsammans</h2>
-                {[...cast]
-                  .sort((a, b) => b[1] - a[1])
-                  .slice(0, 4)
-                  .map(([n, k]) => (
-                    <button
-                      className="uvCast"
-                      aria-pressed={filter === n}
-                      key={n}
-                      onClick={() => setFilter(filter === n ? '' : n)}
-                    >
-                      {n}
-                      <span>
-                        {k} {k === 1 ? 'titel' : 'titlar'}
-                      </span>
-                    </button>
-                  ))}
+                <div className="uvCoStars">
+                  {[...cast]
+                    .sort((a, b) => b[1] - a[1])
+                    .slice(0, 4)
+                    .map(([n, k]) => (
+                      <button
+                        className="uvCast"
+                        aria-pressed={filter === n}
+                        key={n}
+                        onClick={() => setFilter(filter === n ? '' : n)}
+                      >
+                        <span className="uvFace">
+                          {n.slice(0, 1).toUpperCase()}
+                          {portraits.has(n) && (
+                            <img
+                              loading="lazy"
+                              src={portraits.get(n)}
+                              alt=""
+                              onError={(e) => {
+                                e.currentTarget.hidden = true;
+                              }}
+                            />
+                          )}
+                        </span>
+                        <strong>{n}</strong>
+                        <span>
+                          {k} {k === 1 ? 'titel' : 'titlar'}
+                        </span>
+                      </button>
+                    ))}
+                </div>
               </section>
             )}
           </div>

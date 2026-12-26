@@ -716,4 +716,38 @@
   background: #1f9d55;
   color: #fff;
   font-size: 13px;
+.uvCoStars {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(88px, 100%), 1fr));
+  gap: 12px;
+}
+.uvCoStars .uvCast {
+  flex-direction: column;
+  justify-content: flex-start;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+  border: none !important;
+}
+.uvCoStars .uvFace {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 4/5;
+  width: 100%;
+  border-radius: 9px;
+  background: linear-gradient(145deg, #55314d, #2d203a);
+  font: 32px Georgia, serif;
+  color: #ebcaff;
+}
+.uvFace img {
+  position: absolute;
+  inset: 0;
+}
+.uvCast[aria-pressed='true'] .uvFace {
+  outline: 2px solid #d49aff;
+}
+.uvCoStars strong {
+  max-width: 100%;
+  color: var(--text);
 }
