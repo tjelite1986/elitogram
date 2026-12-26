@@ -255,6 +255,74 @@ Naughty Neighbors (June 2013)
 <div id="footer"><h2>LEGAL STUFF</h2><div class="box"><p>Footer text</p></div></div>
 </body></html>`;
 
+// --- Batch 4 fixtures: PornPics, MetArt (JSON), MetArt Magazine -----------------
+const ppTile = (href: string, title: string, img: string) =>
+  `<li class='thumbwook' style='aspect-ratio: 300/450;'><a class='rel-link' href='${href}' data-gid='1' data-tid="2" data-mid="1_2" title='${title}' ><img src='https://static.pornpics.com/style/img/1px.png' data-src='${img}' alt='${title}' width='300' height='450' /></a></li>`;
+const ppHtml = () => `<!doctype html><html><head><title>Diana G Porn Pics &amp; Naked Photos - PornPics.com</title></head><body>
+<a href="/pornstars/">Pornstars</a><h1>Diana G Porn Pics</h1><ul id="tiles">
+${ppTile('https://www.pornpics.com/galleries/model-diana-g-first-set-11111111/', 'Model Diana G first set', 'https://cdni.pornpics.com/460/1/91/11111111/11111111_015_d73f.jpg')}
+${ppTile('https://www.pornpics.com/galleries/model-diana-g-second-set-22222222/', 'Diana G &amp; a friend', 'https://evil.example.com/460/x.jpg')}
+${ppTile('https://www.pornpics.com/galleries/model-diana-g-first-set-11111111/', 'A repeat of the first set', 'https://cdni.pornpics.com/460/1/91/11111111/11111111_016_aaaa.jpg')}
+${ppTile('https://evil.example.com/galleries/off-site-33333333/', 'An off-site tile', 'https://cdni.pornpics.com/460/1/91/33333333/33333333_001_bbbb.jpg')}
+${ppTile('https://www.pornpics.com/tags/brunette/', 'Not a gallery', 'https://cdni.pornpics.com/460/1/91/44444444/44444444_001_cccc.jpg')}
+</ul></body></html>`;
+const ppEmptyHtml = () => `<!doctype html><html><body><h1>Zzqqxx Porn Pics</h1><ul id="tiles"></ul></body></html>`;
+const MA_SITE = 'E6B595104E3411DF98790800200C9A66';
+const MA_SET = 'B8264A59F556969419E53DEA8BB6FD2D';
+const maGallery = (over: Record<string, unknown> = {}) => ({
+  name: 'Adestra',
+  path: '/model/diana-g/gallery/20150303/ADESTRA',
+  publishedAt: '2015-03-03T08:00:00.000Z',
+  siteUUID: MA_SITE,
+  thumbnailCoverPath: `/media/${MA_SET}/t_cover_${MA_SET}.jpg`,
+  type: 'GALLERY',
+  ...over,
+});
+const maJson = (over: Record<string, unknown> = {}) =>
+  JSON.stringify({
+    age: 36,
+    biography: 'I am a professional gymnast.',
+    breasts: 'medium',
+    country: { UUID: 'X', name: 'Latvia', isoCode3: 'LVA' },
+    ethnicity: 'caucasian',
+    eyes: 'green',
+    debutYear: '2011',
+    gender: 'female',
+    galleriesCount: 27,
+    hair: 'brown',
+    headshotImagePath: '/media/headshots/diana-g.jpg',
+    height: 175,
+    moviesCount: 1,
+    name: 'Diana G',
+    path: '/model/diana-g',
+    pubicHair: 'shaved',
+    siteUUID: MA_SITE,
+    size: '89/61/89',
+    weight: 50,
+    latestGalleries: [
+      maGallery(),
+      maGallery({ name: 'Athena Movie', path: '/model/diana-g/movie/20130514/ATHENA MOVIE', type: 'MOVIE' }),
+      maGallery({ name: 'Diseno', path: '/model/diana-g/gallery/20120508/DISENO', publishedAt: 'soon', siteUUID: 'https://evil.example.com', thumbnailCoverPath: '/media/../../x.jpg' }),
+      maGallery({ name: 'Offsite', path: '//evil.example.com/model/x/gallery/20120508/X' }),
+    ],
+    ...over,
+  });
+const mamThumb = (slug: string, img: string, alt: string) => `<div>
+                <a href="/gallery/${slug}/" data-id="20105098100831" target="_blank">
+                	<img src="${img}" width="300" height="450" alt="${alt}">
+                </a>
+            </div>`;
+const mamHtml = () => `<!doctype html><html><head><title>Diana G Metart Galleries</title></head><body>
+<ul><li><a href="/models/diana-f/">Diana F</a></li><li><a href="/models/diana-g/">Diana G</a></li></ul>
+<div class="thumbs">${mamThumb('a-menu-teaser-that-is-not-hers', '/thumbs/01/001.jpg', 'A teaser above her block')}</div>
+<div class="button_models"><a href="/models/" target="_top">Show All Models</a></div>
+<h1>Diana G</h1>
+<div class="thumbs infinite">
+${mamThumb('dark-haired-chick-takes-off-her-skimpy-lingerie-to', '/thumbs/13/800.jpg', 'Dark-haired chick takes off her lingerie')}
+${mamThumb('fetching-brunette-with-round-ass-goes-on-all-fours', '/thumbs/16/873.jpg', 'Fetching brunette &amp; a round chair')}
+</div></body></html>`;
+
+const seenAccept: string[] = [];
 const stub = http.createServer((req, res) => {
   const url = new URL(req.url || '/', 'http://stub');
   res.setHeader('content-type', 'text/html');
@@ -270,6 +338,25 @@ const stub = http.createServer((req, res) => {
     return res.end('<title>403 Forbidden</title>');
   }
   if (url.pathname === '/model/july-saint.html') return res.end(ptgHtml());
+  // PornPics answers a name without a model page by redirecting to its search.
+  if (url.pathname === '/pornstars/diana-g/') {
+    res.writeHead(302, { location: '/?q=diana+g' });
+    return res.end();
+  }
+  if (url.pathname === '/' && url.searchParams.get('q') === 'diana g') return res.end(ppHtml());
+  if (url.pathname === '/pornstars/zzqqxx/') {
+    res.statusCode = 404;
+    return res.end(ppEmptyHtml());
+  }
+  if (url.pathname === '/api/model') {
+    seenAccept.push(String(req.headers.accept));
+    if (url.searchParams.get('name') !== 'diana-g') {
+      res.statusCode = 404;
+      return res.end('{"error":"Model url invalid"}');
+    }
+    return res.end(maJson());
+  }
+  if (url.pathname === '/models/diana-g/') return res.end(mamHtml());
   if (url.pathname === '/sbandoindex/dianag.html') return res.end(ebiHtml());
   if (url.pathname === '/@miss_laurenlouise') return res.end(tiktokHtml());
   if (url.pathname.startsWith('/babe/')) {
@@ -282,7 +369,7 @@ const stub = http.createServer((req, res) => {
 });
 await new Promise<void>((resolve) => stub.listen(0, '127.0.0.1', resolve));
 stubPort = (stub.address() as any).port;
-for (const key of ['IAFD', 'BOOBPEDIA', 'AFDB', 'EUROPORNSTAR', 'PORNTEENGIRL', 'EUROBABEINDEX', 'BABEPEDIA', 'TIKTOK']) process.env[`WEBSRC_${key}_BASE`] = `http://127.0.0.1:${stubPort}`;
+for (const key of ['IAFD', 'BOOBPEDIA', 'AFDB', 'EUROPORNSTAR', 'PORNTEENGIRL', 'EUROBABEINDEX', 'BABEPEDIA', 'PORNPICS', 'METART', 'METARTMAGAZINE', 'TIKTOK']) process.env[`WEBSRC_${key}_BASE`] = `http://127.0.0.1:${stubPort}`;
 
 const { db } = await import('../db/index.js');
 const { creators } = await import('../routes/creators.js');
@@ -534,6 +621,71 @@ const epsFileRefresh = await call('POST', `/api/creators/${julyC}/performer/refr
 expect('refreshing the page-shaped EuroPornstar profile refetches the page, not the refused folder', epsFileRefresh.status === 200 && rowsOf(julyC).length === 3);
 const ptgMissing = await call('POST', `/api/creators/${julyC}/performer/web/preview`, { adult: 1, body: { source: 'pornteengirl', url: 'https://www.pornteengirl.com/model/no-such-model.html' } });
 expect('a PornTeenGirl model that does not exist is an error, not a profile', ptgMissing.status >= 400 && ptgMissing.status !== 409);
+
+// --- Batch 4: PornPics, MetArt, MetArt Magazine -----------------------------------
+const PP_URL = 'https://www.pornpics.com/pornstars/diana-g/';
+const MA_URL = 'https://www.metart.com/model/diana-g';
+const MAM_URL = 'https://www.metartmagazine.com/models/diana-g/';
+expect('PornPics: a search URL and a model URL are the same profile', parseWebUrl('pornpics', 'https://www.pornpics.com/?q=Diana+G')?.url === PP_URL && parseWebUrl('pornpics', 'https://pornpics.com/pornstars/Diana-G')?.id === 'diana-g');
+expect('PornPics: a gallery, a tag page, an empty or an unreadable search is refused', ['https://www.pornpics.com/galleries/x-1/', 'https://www.pornpics.com/tags/brunette/', 'https://www.pornpics.com/', 'https://www.pornpics.com/?q=', 'https://www.pornpics.com/?q=%3Cscript%3E', 'https://www.pornpics.com/?q=../x'].every((u) => parseWebUrl('pornpics', u) === null));
+const pp = WEB_SOURCES.pornpics.parse(ppHtml(), parseWebUrl('pornpics', PP_URL)!);
+expect('PornPics: the name is the heading without its suffix; nothing else is claimed', pp?.name === 'Diana G' && pp?.image_url === null && pp?.bio === null && Object.keys(pp?.extras ?? {}).length === 0);
+expect(
+  'PornPics: galleries are its own gallery pages, once each; a thumbnail off its image host is dropped',
+  JSON.stringify(pp?.galleries) ===
+    JSON.stringify([
+      { title: 'Model Diana G first set', url: 'https://www.pornpics.com/galleries/model-diana-g-first-set-11111111/', thumb: 'https://cdni.pornpics.com/460/1/91/11111111/11111111_015_d73f.jpg' },
+      { title: 'Diana G & a friend', url: 'https://www.pornpics.com/galleries/model-diana-g-second-set-22222222/', thumb: null },
+    ]),
+);
+expect('PornPics: a search that found nothing is no profile', WEB_SOURCES.pornpics.parse(ppEmptyHtml(), parseWebUrl('pornpics', PP_URL)!) === null);
+
+expect("MetArt: a model URL and her tabs are one profile; other pages are refused", parseWebUrl('metart', 'https://www.metart.com/model/Diana-G/photos/latest')?.url === MA_URL && parseWebUrl('metart', 'https://metart.com/model/diana-g')?.id === 'diana-g' && parseWebUrl('metart', 'https://www.metart.com/models') === null && parseWebUrl('metart', 'https://www.metart.com/api/model?name=diana-g') === null);
+const maRef = parseWebUrl('metart', MA_URL)!;
+const ma = WEB_SOURCES.metart.parse(maJson(), maRef);
+expect('MetArt: name, bio, country, gender and the headshot on the network CDN', ma?.name === 'Diana G' && ma?.bio === 'I am a professional gymnast.' && ma?.nationality === 'Latvia' && ma?.gender === 'female' && ma?.image_url === `https://gccdn.metartnetwork.com/${MA_SITE}/media/headshots/diana-g.jpg`);
+expect(
+  'MetArt: body fields are stored under the shared keys; the age is not stored',
+  JSON.stringify(ma?.extras) === JSON.stringify({ ethnicity: 'Caucasian', eye: 'Green', hair: 'Brown', breast_size: 'Medium', pubic_hair: 'Shaved', height: '175 cm', weight: '50 kg', measurements: '89-61-89', first_seen: '2011' }) && ma?.born === null && ma?.counts.scenes === 1,
+);
+expect(
+  'MetArt: galleries carry name and date; a movie and an off-site path are skipped; a picture path that leaves the CDN folder is dropped',
+  JSON.stringify(ma?.galleries) ===
+    JSON.stringify([
+      { title: 'Adestra (2015-03-03)', url: 'https://www.metart.com/model/diana-g/gallery/20150303/ADESTRA', thumb: `https://gccdn.metartnetwork.com/${MA_SITE}/media/${MA_SET}/t_cover_${MA_SET}.jpg` },
+      { title: 'Diseno', url: 'https://www.metart.com/model/diana-g/gallery/20120508/DISENO', thumb: null },
+    ]),
+);
+expect('MetArt: a headshot path outside the headshot folder is not taken', WEB_SOURCES.metart.parse(maJson({ headshotImagePath: '/media/headshots/../../../x.jpg' }), maRef)?.image_url === null && WEB_SOURCES.metart.parse(maJson({ siteUUID: 'evil.example.com/x' }), maRef)?.image_url === null);
+expect("MetArt: another model's record, an error body and a page that is not JSON are no profile", WEB_SOURCES.metart.parse(maJson({ path: '/model/diana-f' }), maRef) === null && WEB_SOURCES.metart.parse('{"error":"Model url invalid"}', maRef) === null && WEB_SOURCES.metart.parse('<html></html>', maRef) === null && WEB_SOURCES.metart.parse('null', maRef) === null);
+
+expect('MetArt Magazine: a model URL validates; the model list and a gallery are refused', parseWebUrl('metartmagazine', 'https://metartmagazine.com/models/Diana-G')?.url === MAM_URL && parseWebUrl('metartmagazine', 'https://www.metartmagazine.com/models/') === null && parseWebUrl('metartmagazine', 'https://www.metartmagazine.com/gallery/x/') === null);
+const mam = WEB_SOURCES.metartmagazine.parse(mamHtml(), parseWebUrl('metartmagazine', MAM_URL)!);
+expect(
+  'MetArt Magazine: her name and only the sets under her own heading',
+  mam?.name === 'Diana G' &&
+    JSON.stringify(mam?.galleries) ===
+      JSON.stringify([
+        { title: 'Dark-haired chick takes off her lingerie', url: 'https://www.metartmagazine.com/gallery/dark-haired-chick-takes-off-her-skimpy-lingerie-to/', thumb: 'https://www.metartmagazine.com/thumbs/13/800.jpg' },
+        { title: 'Fetching brunette & a round chair', url: 'https://www.metartmagazine.com/gallery/fetching-brunette-with-round-ass-goes-on-all-fours/', thumb: 'https://www.metartmagazine.com/thumbs/16/873.jpg' },
+      ]),
+);
+expect('MetArt Magazine: a page without a model heading over a set list is no profile', WEB_SOURCES.metartmagazine.parse('<html><body><h1>Models</h1><ul><li>Diana G</li></ul></body></html>', parseWebUrl('metartmagazine', MAM_URL)!) === null);
+
+const dianaC = seed('diana.w', 1, '');
+const ppAttach = await call('POST', `/api/creators/${dianaC}/performer/web`, { adult: 1, body: { source: 'pornpics', url: 'https://www.pornpics.com/?q=diana+g' } });
+const mamAttach = await call('POST', `/api/creators/${dianaC}/performer/web`, { adult: 1, body: { source: 'metartmagazine', url: MAM_URL } });
+expect('attaching PornPics (through its redirect to the search) and MetArt Magazine answers 200', ppAttach.status === 200 && mamAttach.status === 200 && rowsOf(dianaC).length === 2);
+const maPreview = await call('POST', `/api/creators/${dianaC}/performer/web/preview`, { adult: 1, body: { source: 'metart', url: 'https://www.metart.com/model/diana-g/photos/latest' } });
+expect('a MetArt preview reads the JSON behind the page and stores nothing', maPreview.status === 200 && maPreview.j?.candidate?.name === 'Diana G' && rowsOf(dianaC).length === 2);
+expect('the MetArt data request asks for JSON', seenAccept.length > 0 && seenAccept.every((a) => a === 'application/json'));
+const dianaPs = ((await call('GET', `/api/creators/diana.w`, { adult: 1 })).j?.performers ?? []) as any[];
+expect('the new sources are listed in priority order under their profile URLs, with their galleries', JSON.stringify(dianaPs.map((p) => [p.source, p.url, p.galleries?.length])) === JSON.stringify([['metartmagazine', MAM_URL, 2], ['pornpics', PP_URL, 2]]));
+const ppMissing = await call('POST', `/api/creators/${dianaC}/performer/web/preview`, { adult: 1, body: { source: 'pornpics', url: 'https://www.pornpics.com/?q=zzqqxx' } });
+const maMissing = await call('POST', `/api/creators/${dianaC}/performer/web/preview`, { adult: 1, body: { source: 'metart', url: 'https://www.metart.com/model/no-such-model' } });
+expect('a PornPics search with no results and an unknown MetArt model are errors, not profiles', ppMissing.status >= 400 && ppMissing.status !== 409 && maMissing.status >= 400 && maMissing.status !== 409);
+const imgNewHosts = await Promise.all(['https://cdni.pornpics.com.evil.example.com/x.jpg', 'https://evilmetartnetwork.com/x.jpg'].map((u) => call('GET', `/api/performers/img?u=${encodeURIComponent(u)}`, { adult: 1 })));
+expect('the candidate image proxy refuses lookalikes of the new image hosts 400', imgNewHosts.every((r) => r.status === 400));
 
 const imgLocked = await call('GET', `/api/performers/img?u=${encodeURIComponent('https://www.iafd.com/graphics/headshots/x.jpg')}`);
 expect('the candidate image proxy refuses a locked session 403', imgLocked.status === 403);

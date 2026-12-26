@@ -131,7 +131,7 @@ function performerJson(m: any): Record<string, unknown> {
   };
 }
 
-const SOURCE_ORDER = "CASE source WHEN 'tpdb' THEN 0 WHEN 'iafd' THEN 1 WHEN 'boobpedia' THEN 2 WHEN 'thenude' THEN 3 WHEN 'afdb' THEN 4 WHEN 'europornstar' THEN 5 WHEN 'pornteengirl' THEN 6 WHEN 'eurobabeindex' THEN 7 WHEN 'babepedia' THEN 8 WHEN 'tiktok' THEN 9 ELSE 10 END";
+const SOURCE_ORDER = "CASE source WHEN 'tpdb' THEN 0 WHEN 'iafd' THEN 1 WHEN 'boobpedia' THEN 2 WHEN 'thenude' THEN 3 WHEN 'afdb' THEN 4 WHEN 'europornstar' THEN 5 WHEN 'pornteengirl' THEN 6 WHEN 'eurobabeindex' THEN 7 WHEN 'babepedia' THEN 8 WHEN 'metart' THEN 9 WHEN 'metartmagazine' THEN 10 WHEN 'pornpics' THEN 11 WHEN 'tiktok' THEN 12 ELSE 13 END";
 
 export function performerOf(creatorId: number): Record<string, unknown> | null {
   const m = db

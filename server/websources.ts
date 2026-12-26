@@ -313,6 +313,13 @@ export interface WebSourceDef {
    * their own browser: true when the saved page is this profile's page.
    */
   savedPageMatches?: (html: string, ref: WebRef) => boolean;
+  /**
+   * Set on a source whose profile page is an empty app shell: the URL the
+   * profile's data is read from instead (same hosts as the profile).
+   */
+  fetchUrl?: (ref: WebRef) => string;
+  /** Accept header for the fetch (default text/html). */
+  accept?: string;
 }
 
 function urlOf(raw: unknown, hosts: Set<string>): URL | null {
@@ -982,6 +989,160 @@ const tiktok: WebSourceDef = {
   },
 };
 
+// PornPics: https://www.pornpics.com/pornstars/<slug>/ -- a picture-gallery
+// index, not a database. A name it has no model page for is answered by
+// its search (/?q=<words>), and the model URL of such a name redirects
+// there, so both shapes are one profile: the slug, read from the model URL.
+const PP_HOSTS = new Set(['www.pornpics.com', 'pornpics.com']);
+const PP_IMG_HOSTS = new Set(['cdni.pornpics.com']);
+const pornpics: WebSourceDef = {
+  key: 'pornpics',
+  label: 'PornPics',
+  hosts: PP_HOSTS,
+  parseUrl(raw) {
+    const u = urlOf(raw, PP_HOSTS);
+    if (!u) return null;
+    let id: string | null = null;
+    const m = /^\/pornstars\/([a-z0-9][a-z0-9-]{0,99})\/?$/i.exec(u.pathname);
+    if (m) id = m[1].toLowerCase();
+    else if (u.pathname === '/' || u.pathname === '/search/') {
+      const words = (u.searchParams.get('q') ?? '').toLowerCase().trim().split(/[\s+_-]+/).filter(Boolean);
+      if (words.length && words.length <= 6 && words.every((w) => /^[a-z0-9]{1,40}$/.test(w))) id = words.join('-');
+    }
+    if (!id || id.length > 100) return null;
+    return { id, url: `https://www.pornpics.com/pornstars/${id}/` };
+  },
+  parse(html, ref) {
+    const h1 = h1Of(html);
+    const name = clean((h1 ?? '').replace(/\s+(?:porn|nude|naked)\s+pics$/i, ''), 120);
+    if (!name || name === h1) return null;
+    const meta = emptyMeta(ref, name);
+    for (const m of html.matchAll(/<a\s{1,10}class=['"]rel-link['"]\s{1,10}href=['"]([^'"<>]{1,400})['"][^<>]{0,300}?\btitle=(?:'([^'<>]{1,300})'|"([^"<>]{1,300})")\s{0,10}>\s{0,40}<img\b[^<>]{0,400}?\bdata-src=['"]([^'"<>]{1,300})['"]/gi)) {
+      if (meta.galleries.length >= MAX_GALLERIES) break;
+      const url = absUrl(m[1], ref.url);
+      const title = clean(m[2] ?? m[3], 200);
+      if (!url || !title) continue;
+      const u = new URL(url);
+      if (u.protocol !== 'https:' || !PP_HOSTS.has(u.hostname.toLowerCase()) || !u.pathname.startsWith('/galleries/')) continue;
+      if (meta.galleries.some((g) => g.url === url)) continue;
+      meta.galleries.push({ title, url, thumb: ownImageUrl(m[4], ref.url, PP_IMG_HOSTS) });
+    }
+    // A name with no galleries is a search that found nothing, not a profile.
+    return meta.galleries.length ? meta : null;
+  },
+};
+
+// MetArt: https://www.metart.com/model/<slug> -- the page is an empty app
+// shell; the profile is read from the JSON the site's own page loads.
+const MA_HOSTS = new Set(['www.metart.com', 'metart.com']);
+const MA_CDN = 'https://gccdn.metartnetwork.com';
+const maWord = (v: unknown, max = 60): string | null => clean(v, max)?.replace(/^./, (c) => c.toUpperCase()) ?? null;
+const maPicture = (site: unknown, path: unknown, shape: RegExp): string | null =>
+  typeof site === 'string' && /^[0-9A-F]{32}$/.test(site) && typeof path === 'string' && path.length <= 200 && shape.test(path) ? `${MA_CDN}/${site}${path}` : null;
+const metart: WebSourceDef = {
+  key: 'metart',
+  label: 'MetArt',
+  hosts: MA_HOSTS,
+  accept: 'application/json',
+  parseUrl(raw) {
+    const u = urlOf(raw, MA_HOSTS);
+    if (!u) return null;
+    // A model's tabs (/photos/latest, /movies/...) are all her one profile.
+    const m = /^\/model\/([a-z0-9][a-z0-9-]{0,99})(?:\/[a-z0-9/_-]{0,100})?$/i.exec(u.pathname);
+    if (!m) return null;
+    const id = m[1].toLowerCase();
+    return { id, url: `https://www.metart.com/model/${id}` };
+  },
+  fetchUrl: (ref) => `https://www.metart.com/api/model?name=${encodeURIComponent(ref.id)}`,
+  parse(body, ref) {
+    let j: any;
+    try {
+      j = JSON.parse(body);
+    } catch {
+      return null;
+    }
+    const name = clean(j?.name, 120);
+    // The answer must be this profile's own record, not another model's.
+    if (!j || typeof j !== 'object' || !name || String(j.path ?? '').toLowerCase() !== `/model/${ref.id}`) return null;
+    const meta = emptyMeta(ref, name);
+    meta.bio = clean(j.biography, 4000);
+    meta.nationality = clean(j.country?.name, 80);
+    meta.gender = clean(j.gender, 20);
+    putExtra(meta, 'ethnicity', maWord(j.ethnicity));
+    putExtra(meta, 'eye', maWord(j.eyes));
+    putExtra(meta, 'hair', maWord(j.hair));
+    putExtra(meta, 'breast_size', maWord(j.breasts));
+    putExtra(meta, 'pubic_hair', maWord(j.pubicHair));
+    // Numbers arrive as numbers or as digit strings, field by field.
+    const num = (v: unknown, lo: number, hi: number): number | null => {
+      const n = typeof v === 'number' ? v : typeof v === 'string' && /^\d{1,6}$/.test(v) ? Number(v) : NaN;
+      return Number.isInteger(n) && n >= lo && n <= hi ? n : null;
+    };
+    const height = num(j.height, 100, 230);
+    const weight = num(j.weight, 30, 200);
+    putExtra(meta, 'height', height ? `${height} cm` : null);
+    putExtra(meta, 'weight', weight ? `${weight} kg` : null);
+    const size = /^(\d{2,3})\/(\d{2,3})\/(\d{2,3})$/.exec(typeof j.size === 'string' ? j.size.trim() : '');
+    putExtra(meta, 'measurements', size ? `${size[1]}-${size[2]}-${size[3]}` : null);
+    const debut = num(j.debutYear, 1950, 2100);
+    putExtra(meta, 'first_seen', debut ? String(debut) : null);
+    meta.counts.scenes = num(j.moviesCount, 0, 100_000);
+    const head = maPicture(j.siteUUID, j.headshotImagePath, /^\/media\/headshots\/[A-Za-z0-9_.-]{1,120}$/);
+    if (head) {
+      meta.image_url = head;
+      meta.image_urls = [head];
+    }
+    for (const g of Array.isArray(j.latestGalleries) ? j.latestGalleries.slice(0, 200) : []) {
+      if (meta.galleries.length >= MAX_GALLERIES) break;
+      const title = clean(g?.name, 120);
+      const path = typeof g?.path === 'string' ? g.path : '';
+      if (!title || path.length > 200 || !/^\/model\/[a-z0-9-]{1,100}\/gallery\/\d{8}\/[A-Za-z0-9_.-]{1,100}$/i.test(path)) continue;
+      const url = `https://www.metart.com${path}`;
+      if (meta.galleries.some((x) => x.url === url)) continue;
+      const day = /^(\d{4}-\d{2}-\d{2})T/.exec(typeof g.publishedAt === 'string' ? g.publishedAt : '')?.[1];
+      meta.galleries.push({
+        title: day ? `${title} (${day})` : title,
+        url,
+        thumb: maPicture(g.siteUUID, g.thumbnailCoverPath, /^\/media\/[0-9A-F]{32}\/[A-Za-z0-9_.-]{1,120}$/),
+      });
+    }
+    return meta;
+  },
+};
+
+// MetArt Magazine: https://www.metartmagazine.com/models/<slug>/ -- a
+// gallery index per model: her name and her picture sets, nothing else.
+const MAM_HOSTS = new Set(['www.metartmagazine.com', 'metartmagazine.com']);
+const metartmagazine: WebSourceDef = {
+  key: 'metartmagazine',
+  label: 'MetArt Magazine',
+  hosts: MAM_HOSTS,
+  parseUrl(raw) {
+    const u = urlOf(raw, MAM_HOSTS);
+    if (!u) return null;
+    const m = /^\/models\/([a-z0-9][a-z0-9-]{0,99})\/?$/i.exec(u.pathname);
+    if (!m) return null;
+    const id = m[1].toLowerCase();
+    return { id, url: `https://www.metartmagazine.com/models/${id}/` };
+  },
+  parse(html, ref) {
+    // The page lists every model in its menu before her own block, which
+    // opens with her name as the heading, followed by her sets.
+    const h1 = /<h1[^<>]{0,100}>([^<>]{1,120})<\/h1>\s{0,200}<div\s{1,10}class="thumbs\b/i.exec(html);
+    const name = h1 ? clean(h1[1], 120) : null;
+    if (!h1 || !name) return null;
+    const meta = emptyMeta(ref, name);
+    for (const m of html.slice(h1.index).matchAll(/<a\s{1,10}href="(\/gallery\/[a-z0-9-]{1,200}\/)"[^<>]{0,200}>\s{0,80}<img\b[^<>]{0,100}?\bsrc="(\/thumbs\/[A-Za-z0-9/_.-]{1,100})"[^<>]{0,100}?\balt="([^"<>]{1,300})"/gi)) {
+      if (meta.galleries.length >= MAX_GALLERIES) break;
+      const url = absUrl(m[1], ref.url);
+      const title = clean(m[3], 200);
+      if (!url || !title || meta.galleries.some((g) => g.url === url)) continue;
+      meta.galleries.push({ title, url, thumb: ownImageUrl(m[2], ref.url, MAM_HOSTS) });
+    }
+    return meta;
+  },
+};
+
 export const WEB_SOURCES: Record<string, WebSourceDef> = {
   iafd,
   boobpedia,
@@ -990,6 +1151,9 @@ export const WEB_SOURCES: Record<string, WebSourceDef> = {
   pornteengirl,
   eurobabeindex,
   babepedia,
+  pornpics,
+  metart,
+  metartmagazine,
   tiktok,
 };
 
@@ -1013,14 +1177,15 @@ function baseOverride(source: string): string | null {
 
 async function fetchPage(def: WebSourceDef, ref: WebRef): Promise<string> {
   const override = baseOverride(def.key);
-  let url = override ? `${override}${new URL(ref.url).pathname}${new URL(ref.url).search}` : ref.url;
+  const target = new URL(def.fetchUrl ? def.fetchUrl(ref) : ref.url);
+  let url = override ? `${override}${target.pathname}${target.search}` : target.toString();
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     let res: Response;
     try {
       res = await fetch(url, {
         redirect: 'manual',
         signal: AbortSignal.timeout(TIMEOUT_MS),
-        headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html' },
+        headers: { 'User-Agent': BROWSER_UA, Accept: def.accept ?? 'text/html' },
       });
     } catch {
       throw new WebSourceError('network', `Could not reach ${def.label}`);

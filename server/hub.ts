@@ -140,7 +140,7 @@ export async function hubPersonForCreator(creatorId: number): Promise<HubPerson 
 // (mirrors SOURCE_ORDER in routes/creators.ts). Hub fact sources outside
 // this list (adflix-legacy, manual, ...) are not elitogram sources and
 // never become performer blocks.
-const META_SOURCES = ['tpdb', 'iafd', 'boobpedia', 'thenude', 'afdb', 'europornstar', 'pornteengirl', 'eurobabeindex', 'babepedia', 'tiktok'];
+const META_SOURCES = ['tpdb', 'iafd', 'boobpedia', 'thenude', 'afdb', 'europornstar', 'pornteengirl', 'eurobabeindex', 'babepedia', 'pornpics', 'metart', 'metartmagazine', 'tiktok'];
 const SOURCE_RANK = new Map(META_SOURCES.map((s, i) => [s, i]));
 // Facts that land on meta columns (or are rebuilt below) instead of being
 // copied into the extras bag verbatim.

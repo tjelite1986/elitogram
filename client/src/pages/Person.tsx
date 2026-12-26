@@ -46,6 +46,9 @@ const SOURCE_NAMES: Record<string, string> = {
   pornteengirl: 'PornTeenGirl',
   eurobabeindex: 'Eurobabeindex',
   babepedia: 'Babepedia',
+  metart: 'MetArt',
+  metartmagazine: 'MetArt Magazine',
+  pornpics: 'PornPics',
   tiktok: 'TikTok',
 };
 const sourceNameOf = (source: string): string => SOURCE_NAMES[source] ?? source;
@@ -72,6 +75,9 @@ const LINK_SOURCES: { key: string; label: string; placeholder: string }[] = [
   { key: 'pornteengirl', label: 'PornTeenGirl', placeholder: 'https://www.pornteengirl.com/model/july-saint.html' },
   { key: 'eurobabeindex', label: 'Eurobabeindex', placeholder: 'https://www.eurobabeindex.com/sbandoindex/dianag.html' },
   { key: 'babepedia', label: 'Babepedia', placeholder: 'https://www.babepedia.com/babe/Lauren_Louise' },
+  { key: 'metart', label: 'MetArt', placeholder: 'https://www.metart.com/model/diana-g' },
+  { key: 'metartmagazine', label: 'MetArt Magazine', placeholder: 'https://www.metartmagazine.com/models/diana-g/' },
+  { key: 'pornpics', label: 'PornPics', placeholder: 'https://www.pornpics.com/pornstars/foxy-di/' },
   { key: 'tiktok', label: 'TikTok', placeholder: 'https://www.tiktok.com/@handle' },
 ];
 
@@ -84,6 +90,9 @@ const SOURCE_HOSTS: Record<string, string> = {
   'eurobabeindex.com': 'eurobabeindex',
   'thenude.com': 'thenude',
   'babepedia.com': 'babepedia',
+  'metart.com': 'metart',
+  'metartmagazine.com': 'metartmagazine',
+  'pornpics.com': 'pornpics',
   'tiktok.com': 'tiktok',
 };
 
