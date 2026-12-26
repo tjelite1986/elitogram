@@ -233,6 +233,23 @@ async function fileMeta(f: PendingFile): Promise<FileMeta> {
   };
 }
 
+/**
+ * A sidecar's profile picture, kept only when it is https on an Instagram
+ * or TikTok CDN host. The host is read from the parsed URL, never matched
+ * in the raw text, where a query or fragment can spell an allowed name.
+ */
+export function profilePictureUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.length > 2000) return null;
+  try {
+    const u = new URL(raw);
+    const host = u.hostname.toLowerCase();
+    const ok = host.endsWith('.cdninstagram.com') || host.endsWith('.fbcdn.net') || /\.tiktokcdn[a-z0-9-]*\.com$/.test(host);
+    return u.protocol === 'https:' && !u.port && !u.username && !u.password && ok ? u.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Applies a "kind: profile" sidecar to its creator: fills empty fields and a missing avatar, never overwrites. */
 async function applyProfile(f: PendingFile, j: any, ctx: JobContext): Promise<boolean> {
   const parts = f.rel.split(path.sep);
@@ -245,10 +262,11 @@ async function applyProfile(f: PendingFile, j: any, ctx: JobContext): Promise<bo
   if (typeof j.bio === 'string' && j.bio && !row.bio) db.prepare('UPDATE creators SET bio = ? WHERE id = ?').run(j.bio.slice(0, 2000), c.id);
   const remote = String(j.username ?? '').toLowerCase();
   if (j.source === 'instagram' && !row.ig_handle && /^[a-z0-9._]{1,30}$/.test(remote)) db.prepare('UPDATE creators SET ig_handle = ? WHERE id = ?').run(remote, c.id);
-  if (!row.avatar_path && typeof j.profile_pic_url === 'string' && /^https:\/\/[^/]+\.(cdninstagram\.com|fbcdn\.net|tiktokcdn[\w-]*\.com)\//.test(j.profile_pic_url)) {
+  const picture = profilePictureUrl(j.profile_pic_url);
+  if (!row.avatar_path && picture) {
     const tmp = mediaAbs(`${APP_DIRS.tmp}/profile-${c.id}-${Date.now()}`);
     try {
-      const buf = await fetchPerformerImage(j.profile_pic_url, { timeoutMs: 30_000 });
+      const buf = await fetchPerformerImage(picture, { timeoutMs: 30_000 });
       if (!buf) throw new Error('profile picture: not downloaded');
       await fsp.writeFile(tmp, buf);
       db.prepare("UPDATE creators SET avatar_path = ?, avatar_source = 'profile' WHERE id = ?").run(await squareAvatar(tmp, `c${c.id}`), c.id);
