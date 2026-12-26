@@ -1,7 +1,8 @@
 import { Universe } from './Universe';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { del, get, patch, post, upload, type Tile } from '../api';
+import { ApiError, del, get, patch, post, upload, type Tile } from '../api';
+import { readSavedPage } from '../savedPage';
 import { Grid } from '../components/Grid';
 import { Modal, Switch, errorText, useConfirm, useInfinite, usePageTitle, useSession, useToast } from '../ui';
 
@@ -28,6 +29,10 @@ export interface PerformerMeta {
   counts: { scenes: number | null; movies: number | null };
   /** Locally cached gallery, served paths, poster first. Never a hotlink. */
   images: string[];
+  /** Picture sets the source page lists; thumbnails are remote URLs for the image proxy. */
+  galleries?: { title: string; url: string; thumb: string | null }[];
+  /** True when the source refuses server requests: a refresh needs a page saved in the browser. */
+  saved_page?: boolean;
   fetched_at: number | null;
 }
 
@@ -38,8 +43,17 @@ const SOURCE_NAMES: Record<string, string> = {
   boobpedia: 'Boobpedia',
   afdb: 'Adult Film Database',
   europornstar: 'EuroPornstar',
+  babepedia: 'Babepedia',
+  tiktok: 'TikTok',
 };
 const sourceNameOf = (source: string): string => SOURCE_NAMES[source] ?? source;
+const hostOf = (url: string): string => {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+};
 
 /** Candidate pictures are remote URLs on the sources' hosts; the app never
  * hotlinks (CSP), so the server proxies them (see /api/performers/img). */
@@ -53,6 +67,8 @@ const LINK_SOURCES: { key: string; label: string; placeholder: string }[] = [
   { key: 'boobpedia', label: 'Boobpedia', placeholder: 'https://www.boobpedia.com/boobs/Veronica_da_Souza' },
   { key: 'afdb', label: 'Adult Film Database', placeholder: 'https://www.adultfilmdatabase.com/actor/veronica-da-souza-34857/' },
   { key: 'europornstar', label: 'EuroPornstar', placeholder: 'https://www.europornstar.com/Veronica-Da-Souza/' },
+  { key: 'babepedia', label: 'Babepedia', placeholder: 'https://www.babepedia.com/babe/Lauren_Louise' },
+  { key: 'tiktok', label: 'TikTok', placeholder: 'https://www.tiktok.com/@handle' },
 ];
 
 const SOURCE_HOSTS: Record<string, string> = {
@@ -61,6 +77,8 @@ const SOURCE_HOSTS: Record<string, string> = {
   'adultfilmdatabase.com': 'afdb',
   'europornstar.com': 'europornstar',
   'thenude.com': 'thenude',
+  'babepedia.com': 'babepedia',
+  'tiktok.com': 'tiktok',
 };
 
 /** Which paste-a-link source a stored site URL belongs to, if any. */
@@ -797,6 +815,11 @@ const INFO_ROWS: [string, string][] = [
   ['Covers', 'covers'],
   ['Photosets', 'photosets'],
   ['Videos', 'videos'],
+  ['Professions', 'professions'],
+  ['Sexuality', 'sexuality'],
+  ['Followers', 'followers'],
+  ['Likes', 'likes'],
+  ['Verified', 'verified'],
 ];
 
 /**
@@ -1201,7 +1224,9 @@ function PerformerSection({ c, p, onUnlink, onChangeMatch, onReload }: { c: Crea
   const age = ageOf(p.born);
   const metaLine = [age != null ? `${age} years` : null, p.nationality, p.gender].filter(Boolean).join(' · ');
   const infoRows = INFO_ROWS.filter(([, key]) => p.extras[key]);
-  const hasInfo = infoRows.length > 0 || p.aliases.length > 0 || p.sites.length > 0 || p.studios.length > 0;
+  const hasInfo = infoRows.length > 0 || p.aliases.length > 0 || p.studios.length > 0;
+  const galleries = p.galleries ?? [];
+  const pageInput = useRef<HTMLInputElement>(null);
   const counts = [
     p.counts.scenes != null ? `${p.counts.scenes.toLocaleString('en-US')} scenes on ${sourceName}` : null,
     p.counts.movies != null ? `${p.counts.movies.toLocaleString('en-US')} movies on ${sourceName}` : null,
@@ -1219,10 +1244,13 @@ function PerformerSection({ c, p, onUnlink, onChangeMatch, onReload }: { c: Crea
     }
   };
 
-  const refresh = async () => {
+  // A source that refuses server requests is refreshed from a page the
+  // editor saved in their own browser; every other source is re-fetched.
+  const refresh = async (file?: File) => {
     setRefreshing(true);
     try {
-      await post(`/api/creators/${c.id}/performer/refresh`, { source: p.source });
+      const html = file ? await readSavedPage(file) : undefined;
+      await post(`/api/creators/${c.id}/performer/refresh`, { source: p.source, html });
       toast({ text: `Performer detail refreshed from ${sourceName}` });
       onReload();
     } catch (err) {
@@ -1264,6 +1292,34 @@ function PerformerSection({ c, p, onUnlink, onChangeMatch, onReload }: { c: Crea
         </a>
       </div>
       {p.source === 'thenude' && can('profiles') && <ThenudeCovers c={c} />}
+      {galleries.length > 0 && (
+        <section className="srcSection">
+          <h4>Galleries · {galleries.length}</h4>
+          <div className="srcGalleries">
+            {galleries.map((g) => (
+              <a key={g.url} href={g.url} target="_blank" rel="noreferrer noopener" title={g.title}>
+                {g.thumb && can('profiles') ? <img loading="lazy" src={previewImg(g.thumb)} alt="" onError={(e) => (e.currentTarget.style.visibility = 'hidden')} /> : <i />}
+                <span>{g.title}</span>
+              </a>
+            ))}
+          </div>
+        </section>
+      )}
+      {p.sites.length > 0 && (
+        <details className="srcSection" open={p.sites.length <= 8}>
+          <summary>Websites · {p.sites.length}</summary>
+          <ul className="srcSites">
+            {p.sites.map((s) => (
+              <li key={s.url}>
+                <a href={s.url} target="_blank" rel="noreferrer noopener">
+                  {s.name}
+                </a>
+                <small>{hostOf(s.url)}</small>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
       {hasInfo && (
         <details><summary>Alla uppgifter och länkar</summary>
           <div className="stack" style={{ gap: 6 }}>
@@ -1280,15 +1336,6 @@ function PerformerSection({ c, p, onUnlink, onChangeMatch, onReload }: { c: Crea
               </div>
             )}
           </div>
-          {p.sites.length > 0 && (
-            <div className="links" style={{ marginTop: 10 }}>
-              {p.sites.map((s) => (
-                <a key={s.url} href={s.url} target="_blank" rel="noreferrer noopener">
-                  {s.name}
-                </a>
-              ))}
-            </div>
-          )}
           {p.studios.length > 0 && (
             <div className="row wrap" style={{ marginTop: 10, gap: 6 }}>
               <span className="muted" style={{ fontSize: 13 }}>Studior</span>
@@ -1305,9 +1352,23 @@ function PerformerSection({ c, p, onUnlink, onChangeMatch, onReload }: { c: Crea
             Kopplad till {sourceName} som {p.name}.{p.fetched_at ? ` Hämtad ${new Date(p.fetched_at).toISOString().slice(0, 10)}.` : ''}
           </div>
           <div className="row wrap" style={{ marginTop: 8 }}>
-            <button className="btn secondary small" disabled={refreshing} onClick={refresh}>
+            <button className="btn secondary small" disabled={refreshing} onClick={() => (p.saved_page ? pageInput.current?.click() : void refresh())}>
               {refreshing ? 'Uppdaterar…' : `Uppdatera från ${sourceName}`}
             </button>
+            {p.saved_page && (
+              <input
+                ref={pageInput}
+                type="file"
+                accept=".html,.htm,.mhtml,.mht,text/html,multipart/related"
+                hidden
+                aria-label={`Saved ${sourceName} page`}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (file) void refresh(file);
+                }}
+              />
+            )}
             <button className="btn secondary small" onClick={onChangeMatch}>
               Byt koppling
             </button>
@@ -1374,6 +1435,10 @@ function PerformerDialog({ c, linked, initialSource, onClose, onDone }: { c: Cre
   const [favApplied, setFavApplied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // A source that refuses server requests answers 409: the dialog then
+  // asks for the page as saved in the editor's own browser.
+  const [needsPage, setNeedsPage] = useState(false);
+  const [savedHtml, setSavedHtml] = useState('');
   const toast = useToast();
 
   const search = async (e: React.FormEvent) => {
@@ -1408,17 +1473,21 @@ function PerformerDialog({ c, linked, initialSource, onClose, onDone }: { c: Cre
     }
   };
 
-  const runPreview = async (source: string, url: string) => {
+  const runPreview = async (source: string, url: string, html?: string) => {
     setBusy(true);
     setError('');
     setTnCandidate(null);
+    setTnPicked(null);
+    setSavedHtml(html ?? '');
+    if (!html) setNeedsPage(false);
     try {
       const r =
         source === 'thenude'
           ? await post<{ candidate: ThenudeCandidate }>(`/api/creators/${c.id}/performer/thenude/preview`, { url })
-          : await post<{ candidate: ThenudeCandidate }>(`/api/creators/${c.id}/performer/web/preview`, { source, url });
+          : await post<{ candidate: ThenudeCandidate }>(`/api/creators/${c.id}/performer/web/preview`, { source, url, html });
       setTnCandidate(r.candidate);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409 && !html) setNeedsPage(true);
       setError(errorText(err));
     } finally {
       setBusy(false);
@@ -1428,6 +1497,17 @@ function PerformerDialog({ c, linked, initialSource, onClose, onDone }: { c: Cre
   const previewThenude = async (e: React.FormEvent) => {
     e.preventDefault();
     await runPreview(linkSource, tnUrl);
+  };
+
+  const previewSavedPage = async (file: File) => {
+    let html: string;
+    try {
+      html = await readSavedPage(file);
+    } catch (err) {
+      setError(errorText(err));
+      return;
+    }
+    await runPreview(linkSource, tnUrl, html);
   };
 
   // Sources this profile is not linked to yet, whose URLs another linked
@@ -1458,7 +1538,7 @@ function PerformerDialog({ c, linked, initialSource, onClose, onDone }: { c: Cre
       if (linkSource === 'thenude') {
         await post(`/api/creators/${c.id}/performer/thenude`, { url: tnPicked.source_url });
       } else {
-        await post(`/api/creators/${c.id}/performer/web`, { source: linkSource, url: tnPicked.source_url });
+        await post(`/api/creators/${c.id}/performer/web`, { source: linkSource, url: tnPicked.source_url, html: savedHtml || undefined });
       }
       toast({ text: `Linked ${tnPicked.name} from ${sourceNameOf(linkSource)}` });
       onDone();
@@ -1584,6 +1664,8 @@ function PerformerDialog({ c, linked, initialSource, onClose, onDone }: { c: Cre
                       setTnCandidate(null);
                       setTnPicked(null);
                       setError('');
+                      setNeedsPage(false);
+                      setSavedHtml('');
                     }}
                   >
                     {LINK_SOURCES.map((ls) => (
@@ -1606,6 +1688,24 @@ function PerformerDialog({ c, linked, initialSource, onClose, onDone }: { c: Cre
               <p className="hint" style={{ marginTop: 8 }}>
                 For performers ThePornDB does not carry, or as an extra source next to it. The server fetches and parses the page; nothing is stored until you confirm. Each source is stored separately and never overwrites another source's values.
               </p>
+              {needsPage && (
+                <label style={{ marginTop: 12, display: 'block' }}>
+                  <span className="label">Saved {sourceNameOf(linkSource)} page (.html or .mhtml)</span>
+                  <input
+                    type="file"
+                    accept=".html,.htm,.mhtml,.mht,text/html,multipart/related"
+                    disabled={busy}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (file) void previewSavedPage(file);
+                    }}
+                  />
+                  <span className="hint" style={{ display: 'block', marginTop: 4 }}>
+                    {sourceNameOf(linkSource)} only answers a real browser. Open the profile URL above in your browser, save the page (Chrome: menu → Download page) and choose the saved file here.
+                  </span>
+                </label>
+              )}
               {tnCandidate && (
                 <button
                   type="button"

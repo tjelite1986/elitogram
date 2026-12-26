@@ -588,3 +588,67 @@
     float: none !important;
   }
 }
+
+/* Per-source sections on the Sources tab: galleries and websites. */
+.srcSection {
+  margin-top: 14px;
+}
+.srcSection h4,
+.srcSection summary {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.srcGalleries {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: 8px;
+}
+.srcGalleries a {
+  display: block;
+  min-width: 0;
+  color: inherit;
+  font-size: 11px;
+  line-height: 1.25;
+}
+.srcGalleries img,
+.srcGalleries i {
+  display: block;
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  object-fit: cover;
+  border-radius: 8px;
+  background: var(--border);
+}
+.srcGalleries span {
+  display: -webkit-box;
+  margin-top: 4px;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.srcSites {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.srcSites li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  min-height: 44px;
+  padding: 6px 0;
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+}
+.srcSites a {
+  flex: 1 1 200px;
+  min-width: 0;
+  color: var(--accent);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.srcSites small {
+  color: var(--muted);
+}

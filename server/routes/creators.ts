@@ -17,7 +17,7 @@ import { tpdbStatus } from './tpdb.js';
 import { squareAvatar } from '../jobs/maintenance.js';
 import { cachePerformerImages, removePerformerImageFiles, performerImageFile } from '../media/performerImages.js';
 import { startWorkImageCaching, removeWorkImageFiles, uniqueImageStamp } from '../media/workImages.js';
-import { getWebPerformer, isWebSource, parseWebUrl, WEB_SOURCES, WebSourceError, type WebMeta } from '../websources.js';
+import { acceptsSavedPage, getWebPerformer, isWebSource, MAX_GALLERIES, parseSavedPage, parseWebUrl, WEB_SOURCES, WebSourceError, type WebGallery, type WebMeta } from '../websources.js';
 import { hubMetaRows, hubPersonForCreator, hubWorkRows } from '../hub.js';
 
 export const creators = Router();
@@ -95,7 +95,7 @@ function performerJson(m: any): Record<string, unknown> {
   const countsRaw = rawExtras.counts && typeof rawExtras.counts === 'object' ? rawExtras.counts : {};
   return {
     tpdb_id: m.tpdb_id,
-    source: ['tpdb', 'thenude', 'iafd', 'boobpedia', 'afdb', 'europornstar'].includes(m.source) ? m.source : 'tpdb',
+    source: m.source === 'tpdb' || m.source === 'thenude' || isWebSource(m.source) ? m.source : 'tpdb',
     source_id: m.source_id ?? null,
     source_url: m.source_url ?? null,
     slug: m.slug,
@@ -117,13 +117,21 @@ function performerJson(m: any): Record<string, unknown> {
       scenes: Number.isInteger(countsRaw.scenes) ? countsRaw.scenes : null,
       movies: Number.isInteger(countsRaw.movies) ? countsRaw.movies : null,
     },
+    // Picture sets the source page lists: title, the set's page there, a
+    // remote thumbnail (shown through /api/performers/img, never hotlinked).
+    galleries: (Array.isArray(rawExtras.galleries) ? rawExtras.galleries : [])
+      .filter((g: any) => g && typeof g.title === 'string' && typeof g.url === 'string' && /^https?:\/\//.test(g.url))
+      .slice(0, MAX_GALLERIES)
+      .map((g: any) => ({ title: g.title, url: g.url, thumb: typeof g.thumb === 'string' && g.thumb.startsWith('https://') ? g.thumb : null })),
+    // Whether a refresh of this source needs a page saved in the browser.
+    saved_page: acceptsSavedPage(m.source),
     // Locally cached gallery (served paths, poster first) -- never a hotlink.
     images: parseStringArray(m.images),
     fetched_at: m.fetched_at ?? null,
   };
 }
 
-const SOURCE_ORDER = "CASE source WHEN 'tpdb' THEN 0 WHEN 'iafd' THEN 1 WHEN 'boobpedia' THEN 2 WHEN 'thenude' THEN 3 WHEN 'afdb' THEN 4 WHEN 'europornstar' THEN 5 ELSE 6 END";
+const SOURCE_ORDER = "CASE source WHEN 'tpdb' THEN 0 WHEN 'iafd' THEN 1 WHEN 'boobpedia' THEN 2 WHEN 'thenude' THEN 3 WHEN 'afdb' THEN 4 WHEN 'europornstar' THEN 5 WHEN 'babepedia' THEN 6 WHEN 'tiktok' THEN 7 ELSE 8 END";
 
 export function performerOf(creatorId: number): Record<string, unknown> | null {
   const m = db
@@ -752,10 +760,17 @@ function loadCreatorById(req: Request, id: number): any {
 const EXTRAS_MAX_JSON = 32_768;
 
 /** The extras column value for a fetched detail, size-bounded. */
-function extrasJsonOf(meta: PerformerMeta): string {
+function extrasJsonOf(meta: PerformerMeta & { galleries?: WebGallery[] }): string {
   const extras: Record<string, unknown> = { ...meta.extras, sites: meta.sites, studios: meta.studios, counts: meta.counts };
+  const galleries = (meta.galleries ?? []).slice(0, MAX_GALLERIES);
+  if (galleries.length) extras.galleries = galleries;
   let json = JSON.stringify(extras);
-  // Bound the column: studios go first, then sites; the fields stay.
+  // Bound the column: galleries go first, then studios, then sites; the fields stay.
+  while (json.length > EXTRAS_MAX_JSON && galleries.length) {
+    galleries.pop();
+    if (!galleries.length) delete extras.galleries;
+    json = JSON.stringify(extras);
+  }
   while (json.length > EXTRAS_MAX_JSON && (extras.studios as string[]).length) {
     (extras.studios as string[]).pop();
     json = JSON.stringify(extras);
@@ -777,6 +792,7 @@ interface StoredPerformer extends PerformerMeta {
   source: string;
   source_id: string;
   source_url: string | null;
+  galleries?: WebGallery[];
 }
 const tpdbStored = (meta: PerformerMeta): StoredPerformer => ({ ...meta, source: 'tpdb', source_id: meta.tpdb_id, source_url: null });
 const webStored = (source: string, meta: WebMeta): StoredPerformer => ({
@@ -796,6 +812,7 @@ const webStored = (source: string, meta: WebMeta): StoredPerformer => ({
   studios: meta.studios,
   counts: meta.counts,
   image_urls: meta.image_urls,
+  galleries: meta.galleries,
   source,
   source_id: meta.source_id,
   source_url: meta.source_url,
@@ -1071,7 +1088,27 @@ creators.post(
   }),
 );
 
-// --- Web performer sources (batch 1: IAFD, Boobpedia, AFDB, EuroPornstar) -------
+// --- Web performer sources (IAFD, Boobpedia, AFDB, EuroPornstar, Babepedia, TikTok) ---
+
+/**
+ * One web source profile: fetched from the source, or -- when the request
+ * carries `html` -- parsed from the page the editor saved in their own
+ * browser (only for a source that refuses server requests).
+ */
+async function loadWebMeta(source: string, url: string, html: unknown): Promise<WebMeta> {
+  try {
+    if (typeof html === 'string' && html) return parseSavedPage(source, url, html);
+    return await getWebPerformer(source, url);
+  } catch (e) {
+    if (e instanceof WebSourceError) {
+      // 409 tells the client this source wants a saved page, not a retry.
+      if (e.code === 'blocked' && acceptsSavedPage(source)) throw new HttpError(409, e.message);
+      throw new HttpError(webStatus(e), e.message);
+    }
+    throw e;
+  }
+}
+
 // The TheNude flow generalised: the editor picks a source and pastes a
 // profile URL, the server fetches and parses the page and answers a
 // preview; only the explicit attach stores anything. One stored row per
@@ -1088,13 +1125,7 @@ creators.post(
     if (!isWebSource(source)) throw new HttpError(400, 'Unknown performer source');
     const url = str(req.body?.url, 2048).trim();
     if (!parseWebUrl(source, url)) throw new HttpError(400, `Paste a ${WEB_SOURCES[source].label} profile URL`);
-    let meta: WebMeta;
-    try {
-      meta = await getWebPerformer(source, url);
-    } catch (e) {
-      if (e instanceof WebSourceError) throw new HttpError(webStatus(e), e.message);
-      throw e;
-    }
+    const meta = await loadWebMeta(source, url, req.body?.html);
     res.json({
       candidate: {
         source,
@@ -1109,6 +1140,8 @@ creators.post(
         extras: meta.extras,
         studios: meta.studios,
         image_urls: meta.image_urls,
+        galleries: meta.galleries.length,
+        sites: meta.sites.length,
       },
     });
   }),
@@ -1127,13 +1160,7 @@ creators.post(
     const ref = parseWebUrl(source, url);
     if (!ref) throw new HttpError(400, `Paste a ${WEB_SOURCES[source].label} profile URL`);
     refusePerformerTaken(c.id, source, ref.id, `${source}:${ref.id}`);
-    let meta: WebMeta;
-    try {
-      meta = await getWebPerformer(source, url);
-    } catch (e) {
-      if (e instanceof WebSourceError) throw new HttpError(webStatus(e), e.message);
-      throw e;
-    }
+    const meta = await loadWebMeta(source, url, req.body?.html);
     refusePerformerTaken(c.id, source, meta.source_id, `${source}:${meta.source_id}`);
     // Attaching over an existing link of the same source replaces it
     // (change-match); other sources' links are untouched.
@@ -1331,7 +1358,7 @@ async function loadFavourites(req: Request): Promise<ThenudeFavouriteRow[]> {
 // image before they are served, and the route needs the profiles
 // permission with 18+ unlocked, like every other performer read.
 
-const PREVIEW_IMG_HOSTS = ['theporndb.net', 'thenude.com', 'iafd.com', 'boobpedia.com', 'adultfilmdatabase.com', 'europornstar.com'];
+const PREVIEW_IMG_HOSTS = ['theporndb.net', 'thenude.com', 'iafd.com', 'boobpedia.com', 'adultfilmdatabase.com', 'europornstar.com', 'babepedia.com', 'tiktokcdn.com', 'tiktokcdn-eu.com', 'tiktokcdn-us.com'];
 
 function previewImgUrl(raw: string): URL | null {
   let u: URL;
@@ -1971,13 +1998,7 @@ creators.post(
     if (isWebSource(link.source)) {
       // Web-source refresh re-fetches the stored profile URL, as TheNude's.
       if (!link.source_url) throw new HttpError(404, 'The stored link has no source URL to refresh from');
-      let wmeta: WebMeta;
-      try {
-        wmeta = await getWebPerformer(link.source, link.source_url);
-      } catch (e) {
-        if (e instanceof WebSourceError) throw new HttpError(webStatus(e), e.message);
-        throw e;
-      }
+      const wmeta = await loadWebMeta(link.source, link.source_url, req.body?.html);
       await storePerformerMeta(c, webStored(link.source, wmeta), link);
       const freshW = db.prepare('SELECT * FROM creators WHERE id = ?').get(c.id) as any;
       res.json({ ok: true, performer: performerOf(c.id), creator: creatorJson(req, freshW) });

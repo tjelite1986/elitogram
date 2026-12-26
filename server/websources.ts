@@ -1,7 +1,7 @@
 /**
- * Web performer sources, batch 1: IAFD, Boobpedia, Adult Film Database
- * and EuroPornstar -- plain-HTML performer profile pages the editor links
- * by pasting the profile URL, exactly like TheNude (server/thenude.ts).
+ * Web performer sources: IAFD, Boobpedia, Adult Film Database,
+ * EuroPornstar, Babepedia and TikTok -- performer profile pages the editor
+ * links by pasting the profile URL, exactly like TheNude (server/thenude.ts).
  *
  * None of these sites has an API: the server validates the pasted URL
  * strictly (https, the source's own hosts, the source's profile path
@@ -19,6 +19,11 @@
  * sources. A 429 or a block stops the fetch; nothing is retried in a
  * loop. Redirects are followed only while they stay on the source's
  * hosts.
+ *
+ * Babepedia answers server requests with a bot challenge. That block is
+ * left alone: the fetch reports `blocked`, and the editor can instead hand
+ * over the page as saved from their own browser (parseSavedPage). The
+ * saved page must name the pasted profile as its canonical URL.
  *
  * WEBSRC_<KEY>_BASE exists so tests can point a source at a local stub,
  * the THENUDE_BASE pattern; it is never set in production.
@@ -63,7 +68,18 @@ export interface WebMeta {
   studios: string[];
   counts: { scenes: number | null; movies: number | null };
   image_urls: string[];
+  /** Picture sets the page lists: a title, the set's own page, a thumbnail. */
+  galleries: WebGallery[];
 }
+
+export interface WebGallery {
+  title: string;
+  url: string;
+  thumb: string | null;
+}
+
+export const MAX_GALLERIES = 40;
+export const MAX_SITES = 60;
 
 // --- HTML helpers (the thenude.ts set, kept local so that module stays untouched) ---
 
@@ -76,6 +92,12 @@ const ENTITIES: Record<string, string> = {
   '&nbsp;': ' ',
   '&raquo;': '»',
   '&laquo;': '«',
+  '&ndash;': '-',
+  '&mdash;': '-',
+  '&middot;': '·',
+  '&rsquo;': "'",
+  '&lsquo;': "'",
+  '&prime;': "'",
 };
 function decodeEntities(s: string): string {
   return s
@@ -223,7 +245,18 @@ function emptyMeta(ref: WebRef, name: string): WebMeta {
     studios: [],
     counts: { scenes: null, movies: null },
     image_urls: [],
+    galleries: [],
   };
+}
+
+/** An http(s) URL found on a page, made absolute against the profile; else null. */
+function absUrl(raw: string, base: string): string | null {
+  try {
+    const u = new URL(decodeEntities(raw).trim(), base);
+    return u.protocol === 'https:' || u.protocol === 'http:' ? u.toString() : null;
+  } catch {
+    return null;
+  }
 }
 
 function putExtra(meta: WebMeta, key: string, value: string | null): void {
@@ -238,6 +271,13 @@ export interface WebSourceDef {
   hosts: Set<string>;
   parseUrl: (raw: unknown) => WebRef | null;
   parse: (html: string, ref: WebRef) => WebMeta | null;
+  /** Largest page this source is read from (default MAX_PAGE_BYTES). */
+  maxPageBytes?: number;
+  /**
+   * Set on a source that can be read from a page the editor saved in
+   * their own browser: true when the saved page is this profile's page.
+   */
+  savedPageMatches?: (html: string, ref: WebRef) => boolean;
 }
 
 function urlOf(raw: unknown, hosts: Set<string>): URL | null {
@@ -467,13 +507,16 @@ const europornstar: WebSourceDef = {
     return { id: m[1].toLowerCase(), url: `https://www.europornstar.com/${m[1]}/` };
   },
   parse(html, ref) {
-    const title = /<title>([^<]+?)\s+Porn Galleries/i.exec(html);
+    // "<Name> Porn Galleries at …" or, for a softcore model, "<Name> Nude Galleries at …".
+    const title = /<title>([^<]+?)\s+(?:Porn|Nude) Galleries/i.exec(html);
     const name = title ? clean(title[1], 120) : null;
     if (!name) return null;
     const meta = emptyMeta(ref, name);
     const lines = textLines(html);
     const labels = ['Also Named', 'Nationality', 'Birth date', 'Natural Tits', 'Hardcore Scenes', 'Measurements', 'Model Status'];
     const f = labelledFields(lines, labels);
+    // The page prints "?" for a field it does not know; that is no value.
+    for (const [k, v] of f) f.set(k, v.filter((x) => x.trim() !== '?'));
     const b = bornOf(first(f, 'birth date'));
     meta.born = b.born;
     putExtra(meta, 'born_text', b.born ? null : b.bornText);
@@ -498,6 +541,176 @@ const europornstar: WebSourceDef = {
       meta.image_url = abs[0];
       meta.image_urls = abs;
     }
+    // The Galleries block: one tile per picture set, <a class="model">
+    // around a thumbnail and the set's title.
+    const block = html.indexOf('block-galleries');
+    if (block >= 0) {
+      for (const m of html.slice(block).matchAll(/<a\s+href=["']([^"']+)["'][^>]*class=["']model["'][^>]*>\s*<img[^>]+src=["']([^"']+)["'][^>]*>\s*<span>([^<]*)<\/span>/gi)) {
+        const url = absUrl(m[1], ref.url);
+        const title = clean(m[3], 120);
+        if (!url || !title || meta.galleries.some((g) => g.url === url)) continue;
+        meta.galleries.push({ title, url, thumb: absUrl(m[2], ref.url) });
+        if (meta.galleries.length >= MAX_GALLERIES) break;
+      }
+    }
+    return meta;
+  },
+};
+
+// Babepedia: https://www.babepedia.com/babe/<Name_With_Underscores>
+const BABE_HOSTS = new Set(['www.babepedia.com', 'babepedia.com']);
+/** "5'7\" (or 170 cm)" -> "170 cm": the metric half of a two-unit value. */
+const metricOf = (v: string | null, unit: string): string | null => {
+  if (!v) return null;
+  const m = new RegExp(`\\(or (\\d+(?:\\.\\d+)?) ${unit}\\)`).exec(v);
+  return m ? `${m[1]} ${unit}` : v;
+};
+const babepedia: WebSourceDef = {
+  key: 'babepedia',
+  label: 'Babepedia',
+  hosts: BABE_HOSTS,
+  parseUrl(raw) {
+    const u = urlOf(raw, BABE_HOSTS);
+    if (!u) return null;
+    let name: string;
+    try {
+      name = decodeURIComponent(u.pathname.replace(/^\/babe\//, ''));
+    } catch {
+      return null;
+    }
+    if (!u.pathname.startsWith('/babe/') || !/^[\p{L}0-9][\p{L}0-9_.'-]{0,99}$/u.test(name)) return null;
+    return { id: name, url: `https://www.babepedia.com/babe/${encodeURIComponent(name)}` };
+  },
+  savedPageMatches(html, ref) {
+    const canonical = /<link[^>]+rel=["']canonical["'][^>]*>/i.exec(html)?.[0] ?? /<link[^>]+href=[^>]+rel=["']canonical["'][^>]*>/i.exec(html)?.[0];
+    const href = canonical ? /href=["']([^"']+)["']/i.exec(canonical)?.[1] : null;
+    const own = href ? babepedia.parseUrl(href.replace(/^http:/, 'https:')) : null;
+    return !!own && own.id.toLowerCase() === ref.id.toLowerCase();
+  },
+  parse(html, ref) {
+    const h1 = /<h1[^>]*id=["']?babename["']?[^>]*>([\s\S]*?)<\/h1>/i.exec(html);
+    const name = h1 ? clean(stripTags(h1[1]), 120) : null;
+    if (!name) return null;
+    const meta = emptyMeta(ref, name);
+    // The Biography grid: <span class="label">Born:</span> <span class="value">…</span>
+    // per row. A value nests links and spans, so it runs to the row's end.
+    const f = new Map<string, string>();
+    for (const m of html.matchAll(/<span class=["']label["']>([^<]{2,40}?):?\s*<\/span>\s*<span class=["']value["']>([\s\S]*?)<\/span>\s*<\/div>/gi)) {
+      // Hidden helper text (cup-size conversions) is not part of the value.
+      const shown = m[2].replace(/<small>[\s\S]*?<\/small>/gi, ' ').replace(/<span[^>]*display:\s*none[^>]*>[\s\S]*?<\/span>/gi, ' ');
+      const value = clean(stripTags(shown), 300)?.replace(/\s+,/g, ',') ?? null;
+      const key = m[1].trim().toLowerCase();
+      if (value && !f.has(key)) f.set(key, value);
+    }
+    const val = (k: string): string | null => f.get(k) ?? null;
+    // "Wednesday 22nd of May 1996"; a page that states less stays text.
+    const bornRaw = val('born');
+    const full = bornRaw ? /(\d{1,2})(?:st|nd|rd|th)? of ([A-Za-z]+),? (\d{4})/.exec(bornRaw) : null;
+    const b = bornOf(full ? `${full[1]} ${full[2]} ${full[3]}` : bornRaw);
+    meta.born = b.born;
+    putExtra(meta, 'born_text', b.born ? null : b.bornText);
+    const place = val('birthplace')?.replace(/\s*\(#\d+\)\s*$/, '').replace(/\s+,/g, ',').trim();
+    meta.birthplace = place || null;
+    meta.nationality = val('nationality')?.replace(/^\(|\)$/g, '').trim() || null;
+    putExtra(meta, 'ethnicity', val('ethnicity'));
+    putExtra(meta, 'hair', val('hair color'));
+    putExtra(meta, 'eye', val('eye color'));
+    putExtra(meta, 'height', metricOf(val('height'), 'cm'));
+    putExtra(meta, 'weight', metricOf(val('weight'), 'kg'));
+    putExtra(meta, 'body_type', val('body type'));
+    const measures = /^\d{2}[A-Z]{0,3}\s*-\s*\d{2}\s*-\s*\d{2}/.exec(val('measurements') ?? '');
+    putExtra(meta, 'measurements', measures ? measures[0].replace(/\s+/g, '') : null);
+    putExtra(meta, 'cupsize', /^\d{2}[A-Z]{1,3}\b/.exec(val('bra/cup size') ?? '')?.[0] ?? null);
+    const boobs = val('boobs');
+    if (boobs) putExtra(meta, 'breasts', /fake|enhanced/i.test(boobs) ? 'Enhanced' : /real|natural/i.test(boobs) ? 'Natural' : boobs);
+    putExtra(meta, 'tattoos', val('tattoos'));
+    putExtra(meta, 'piercings', val('piercings'));
+    putExtra(meta, 'years_active', val('years active')?.replace(/\s*\([^)]*\)\s*$/, '') ?? null);
+    putExtra(meta, 'professions', val('professions'));
+    putExtra(meta, 'sexuality', val('sexuality'));
+    const acts = ['solo', 'girl/girl', 'boy/girl', 'special'].flatMap((k) => splitList(val(k), 20));
+    putExtra(meta, 'activities', acts.length ? [...new Set(acts)].slice(0, 30).join(', ') : null);
+    meta.aliases = splitList((val('aka') ?? val('also known as') ?? '').replace(/\s+\/\s+/g, ','), 20);
+    const about = /<p[^>]*id=["']?biotext["']?[^>]*>([\s\S]*?)<\/p>/i.exec(html);
+    meta.bio = about ? clean(stripTags(about[1].replace(/<br\s*\/?>/gi, ' ')), 2000) : null;
+    // Galleries: one tile per picture set.
+    for (const m of html.matchAll(/<div class=["']thumbshot["']>\s*<a href=["']([^"']+)["'][^>]*>\s*<img[^>]*?(?:data-src|src)=["']([^"']+)["'][^>]*>\s*<span class=["']thumbtext["']>([^<]*)<\/span>/gi)) {
+      const url = absUrl(m[1], ref.url);
+      const title = clean(m[3], 120);
+      const own = url ? new URL(url) : null;
+      if (!url || !own || !title || !BABE_HOSTS.has(own.hostname) || !own.pathname.startsWith('/gallery/') || meta.galleries.some((g) => g.url === url)) continue;
+      meta.galleries.push({ title, url, thumb: absUrl(m[2], ref.url) });
+      if (meta.galleries.length >= MAX_GALLERIES) break;
+    }
+    // Photos: the profile's own pictures first, then the ones its users uploaded.
+    const photos: string[] = [];
+    for (const m of html.matchAll(/<a\s+href=["'](\/(?:pics|user-uploads)\/[^"']+\.(?:jpe?g|png|webp))["']/gi)) {
+      const url = absUrl(m[1], ref.url);
+      if (url && !photos.includes(url)) photos.push(url);
+    }
+    photos.sort((a, b) => Number(b.includes('/pics/')) - Number(a.includes('/pics/')));
+    meta.image_urls = photos;
+    meta.image_url = photos[0] ?? null;
+    // Links: the table of her pages elsewhere, newest first as printed.
+    for (const m of html.matchAll(/<a\s+class=["']?outlink["']?\s+href=["']([^"']+)["'][^>]*>([^<]*)<\/a>/gi)) {
+      const url = absUrl(m[1], ref.url);
+      const title = clean(m[2], 90);
+      if (!url || !title || meta.sites.some((x) => x.url === url)) continue;
+      meta.sites.push({ name: title, url });
+      if (meta.sites.length >= MAX_SITES) break;
+    }
+    return meta;
+  },
+};
+
+// TikTok: https://www.tiktok.com/@<handle>
+const TIKTOK_HOSTS = new Set(['www.tiktok.com', 'tiktok.com', 'm.tiktok.com']);
+const compact = (n: unknown): string | null => (typeof n === 'number' && Number.isFinite(n) && n >= 0 ? String(Math.trunc(n)) : null);
+const tiktok: WebSourceDef = {
+  key: 'tiktok',
+  label: 'TikTok',
+  hosts: TIKTOK_HOSTS,
+  maxPageBytes: 4 * 1024 * 1024,
+  parseUrl(raw) {
+    const u = urlOf(raw, TIKTOK_HOSTS);
+    if (!u) return null;
+    const m = /^\/@([A-Za-z0-9_.]{2,24})\/?$/.exec(u.pathname);
+    if (!m) return null;
+    const id = m[1].toLowerCase();
+    return { id, url: `https://www.tiktok.com/@${id}` };
+  },
+  parse(html, ref) {
+    // The profile is server-rendered into one JSON island; nothing is
+    // read from the markup around it.
+    const island = /<script[^>]+id=["']__UNIVERSAL_DATA_FOR_REHYDRATION__["'][^>]*>([\s\S]*?)<\/script>/i.exec(html);
+    if (!island) return null;
+    let detail: any;
+    try {
+      detail = JSON.parse(island[1])?.__DEFAULT_SCOPE__?.['webapp.user-detail'];
+    } catch {
+      return null;
+    }
+    const user = detail?.userInfo?.user;
+    const stats = detail?.userInfo?.stats;
+    if (!user || typeof user.uniqueId !== 'string' || user.uniqueId.toLowerCase() !== ref.id) return null;
+    const name = (typeof user.nickname === 'string' && user.nickname.trim().slice(0, 120)) || user.uniqueId;
+    const meta = emptyMeta(ref, name);
+    const bio = typeof user.signature === 'string' ? user.signature.trim().slice(0, 2000) : '';
+    meta.bio = bio || null;
+    // The avatar URL is signed and expires: it is only good for the
+    // download that happens right after this parse.
+    const avatar = [user.avatarLarger, user.avatarMedium].find((a) => typeof a === 'string' && /^https:\/\//.test(a));
+    if (avatar) {
+      meta.image_url = avatar;
+      meta.image_urls = [avatar];
+    }
+    putExtra(meta, 'followers', compact(stats?.followerCount));
+    putExtra(meta, 'likes', compact(stats?.heartCount));
+    putExtra(meta, 'videos', compact(stats?.videoCount));
+    if (user.verified === true) putExtra(meta, 'verified', 'Yes');
+    const link = typeof user.bioLink?.link === 'string' ? user.bioLink.link.trim() : '';
+    const linkUrl = link ? absUrl(/^https?:\/\//i.test(link) ? link : `https://${link}`, ref.url) : null;
+    if (linkUrl) meta.sites.push({ name: new URL(linkUrl).hostname.replace(/^www\./, ''), url: linkUrl });
     return meta;
   },
 };
@@ -507,6 +720,8 @@ export const WEB_SOURCES: Record<string, WebSourceDef> = {
   boobpedia,
   afdb,
   europornstar,
+  babepedia,
+  tiktok,
 };
 
 export const WEB_SOURCE_KEYS = Object.keys(WEB_SOURCES);
@@ -542,7 +757,9 @@ async function fetchPage(def: WebSourceDef, ref: WebRef): Promise<string> {
       throw new WebSourceError('network', `Could not reach ${def.label}`);
     }
     if (res.status === 429) throw new WebSourceError('rate-limited', `${def.label} is rate-limiting requests; try again later`);
-    if (res.status === 403 || res.status === 401) throw new WebSourceError('blocked', `${def.label} refused the request`);
+    if (res.status === 403 || res.status === 401) {
+      throw new WebSourceError('blocked', def.savedPageMatches ? `${def.label} refused the request; open the profile in your browser, save the page and upload the saved file instead` : `${def.label} refused the request`);
+    }
     if (res.status >= 300 && res.status < 400) {
       const loc = res.headers.get('location');
       if (!loc || hop === MAX_REDIRECTS) throw new WebSourceError('http', `${def.label} answered HTTP ${res.status}`);
@@ -553,7 +770,7 @@ async function fetchPage(def: WebSourceDef, ref: WebRef): Promise<string> {
     }
     if (!res.ok) throw new WebSourceError('http', `${def.label} answered HTTP ${res.status}`);
     const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length > MAX_PAGE_BYTES) throw new WebSourceError('bad-response', `The ${def.label} page is unexpectedly large`);
+    if (buf.length > (def.maxPageBytes ?? MAX_PAGE_BYTES)) throw new WebSourceError('bad-response', `The ${def.label} page is unexpectedly large`);
     return buf.toString('utf8');
   }
   throw new WebSourceError('http', `${def.label} redirected too often`);
@@ -585,4 +802,29 @@ export async function getWebPerformer(source: string, rawUrl: string): Promise<W
     if (!meta) throw e;
     return meta;
   }
+}
+
+/** True when the source can be read from a page saved in the editor's browser. */
+export function acceptsSavedPage(source: string): boolean {
+  return !!WEB_SOURCES[source]?.savedPageMatches;
+}
+
+/**
+ * Parse a profile page the editor saved in their own browser, for a source
+ * that refuses server requests. Nothing is fetched here; the page must
+ * name the pasted profile as its own canonical URL, so a page saved from
+ * another profile is never stored under this one.
+ */
+export function parseSavedPage(source: string, rawUrl: string, html: unknown): WebMeta {
+  const def = WEB_SOURCES[source];
+  if (!def) throw new WebSourceError('bad-url', 'Unknown performer source');
+  if (!def.savedPageMatches) throw new WebSourceError('bad-url', `${def.label} is fetched directly; no saved page is needed`);
+  const ref = def.parseUrl(rawUrl);
+  if (!ref) throw new WebSourceError('bad-url', `Paste a ${def.label} profile URL`);
+  if (typeof html !== 'string' || !html.trim()) throw new WebSourceError('bad-response', 'The saved page is empty');
+  if (html.length > (def.maxPageBytes ?? MAX_PAGE_BYTES)) throw new WebSourceError('bad-response', 'The saved page is unexpectedly large');
+  if (!def.savedPageMatches(html, ref)) throw new WebSourceError('bad-response', `The saved page is not the ${def.label} page of that profile URL`);
+  const meta = def.parse(html, ref);
+  if (!meta) throw new WebSourceError('bad-response', `No performer profile was found on that ${def.label} page`);
+  return meta;
 }

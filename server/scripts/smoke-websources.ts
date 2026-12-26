@@ -93,6 +93,57 @@ const epsHtml = () => `<!doctype html><html><head><title>Veronica Da Souza Porn 
 <img src="Veronica-Da-Souza.jpg"><img src="t/Veronica-Da-Souza1.jpg"><img src="t/Veronica-Da-Souza2.jpg">
 </body></html>`;
 
+// Babepedia, modelled on the real Lauren Louise page (26 Dec 2026): the
+// Biography grid, About text, Galleries, Photos and the Links table.
+const babeHtml = (name = 'Lauren_Louise') => `<!doctype html><html><head><title>Lauren Louise - Babepedia</title>
+<link href='https://www.babepedia.com/babe/${name}' rel='canonical' /></head><body>
+<h2>Recommended</h2><h1 id="babename">Lauren Louise</h1>
+<div class="info-grid">
+<div class="info-item"><span class="label">Born:</span> <span class="value">Wednesday <a href='/birthdays/22-05'>22nd of May</a> <a href='/born-in-the-year/1996'>1996</a></span> </div>
+<div class="info-item"><span class="label">Years active:</span> <span class="value">2015-present (started around 19 years old; 11 years active)</span> </div>
+<div class="info-item"><span class="label">Birthplace:</span> <span class="value"><a href="/x">Derbyshire, England</a>, <a href="/y">United Kingdom</a> <a class="countryrank" href="/z">(#582)</a></span> </div>
+<div class="info-item"><span class="label">Nationality:</span> <span class="value"><span class="fi fi-gb"></span> (British)</span> </div>
+<div class="info-item"><span class="label">Professions:</span> <span class="value"><a href='/a'>Adult Model</a>, <a href='/b'>Glamour Model</a>, Influencer</span> </div>
+<div class="info-item"><span class="label">Height:</span> <span class="value">5'7" (or 170 cm)</span> </div>
+<div class="info-item"><span class="label">Weight:</span> <span class="value">128 lbs (or 58 kg)</span> </div>
+<div class="info-item"><span class="label">Measurements:</span> <span class="value">34&ndash;28&ndash;34 (<span title="Bust, waist, and hips in inches">B&ndash;W&ndash;H</span>) &middot; <span title="ratio">WHR</span> 0.82</span> </div>
+<div class="info-item"><span class="label">Bra/cup size:</span> <span class="value">34D <small><a href="#" id="showcupconversions">show conversions</a></small><span id="cupconversions" style="display:none"> - UK: 34D, EU: 75D</span></span> </div>
+<div class="info-item"><span class="label">Boobs:</span> <span class="value"><a href='/f'>Fake/Enhanced</a></span> </div>
+<div class="info-item"><span class="label">Piercings:</span> <span class="value">Navel</span> </div>
+</div>
+<h2>About Lauren Louise</h2> <p id="biotext">Lauren Louise from Derbyshire has posed for many sets.<br /> <br /> As of May 2024 she has 162,000 followers.</p>
+<h2>Lauren Louise Galleries</h2><div id="thumbs" class="thumbsblock">
+<div class="thumbshot"><a href="/gallery/Lauren_Louise/383958"><img alt="Set one" data-src="/galleries-thumbs/BIM-One/009.jpg" class="thumbimg lazy" width=200 height=300><span class="thumbtext">Set one on the sofa</span></a></div><div class="thumbshot"><a href="/gallery/Lauren_Louise/383670"><img alt="Set two" data-src="/galleries-thumbs/BIM-Two/002.jpg" class="thumbimg lazy" width=200 height=300><span class="thumbtext">Set two in the bedroom</span></a></div></div>
+<a href="/pics/Lauren%20Louise.jpg" class=img rel=gallery><img src="/pics/Lauren%20Louise_thumb.jpg"></a>
+<h2>Lauren Louise Photos <small>(Uploaded By Our Users)</small></h2><div class="gallery useruploads2"><div class="thumbnail"><a href="/user-uploads/Lauren Louise10.jpg" class="img" rel="gallery"><img data-src="/user-uploads-thumbs/Lauren%20Louise10_thumb.jpg" class="lazy"></a></div></div>
+<h2>Lauren Louise Links</h2> <div class="linkstable"><table><tbody>
+<tr><td class="firstcol"><img data-src="/badges/onlyallsites.png"></td><td class="secondcol"><a class=outlink href='https://www.oascash.com/fhg/one/?id=2036572' target=_blank rel='nofollow noopener'>Only-Secretaries Lauren Louise in a grey minidress</a></td><td class='fourthcol'>2026-07-30</td></tr>
+<tr class="alt"><td class="firstcol"><img data-src="/badges/art-lingerie.png"></td><td class="secondcol"><a class=outlink href='https://www.oascash.com/fhg/two/?id=2036572' target=_blank rel='nofollow noopener'>Art-Lingerie Lauren Louise teasing</a></td><td class='fourthcol'>2026-07-30</td></tr>
+</tbody></table></div>
+<h2>More Like Lauren Louise</h2><div class="thumbshot"><a href="/babe/Tamsin_K"> <img class="thumbimg lazy" data-src="/pics/Tamsin K_thumb3.jpg" alt="Tamsin K"></a> <span class="thumbtext"><a href="/babe/Tamsin_K">Tamsin K</a></span></div>
+</body></html>`;
+
+const tiktokHtml = () => `<!doctype html><html><head><title>TikTok</title></head><body>
+<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">${JSON.stringify({
+  __DEFAULT_SCOPE__: {
+    'webapp.user-detail': {
+      userInfo: {
+        user: { uniqueId: 'miss_laurenlouise', nickname: 'Lauren L', signature: 'Instagram @laurenlouise_model\nTwitter @laurenlouise228', verified: false, bioLink: { link: 'linktr.ee/laurenlouise' } },
+        stats: { followerCount: 4445, heartCount: 32000, videoCount: 140 },
+      },
+    },
+  },
+})}</script></body></html>`;
+
+const epsGalleriesHtml = () => `<!doctype html><html><head><title>Mila Azul Nude Galleries at Europornstar.com</title></head><body>
+<div class="parameter-row"><span>Also Named:</span> <strong>?</strong></div>
+<div class="parameter-row"><span>Nationality:</span> <strong>Ukrainian</strong></div>
+<div class="parameter-row"><span>Birth date:</span> <strong>?</strong></div>
+<div class="block-galleries"><div class="headline"><h2>Galleries</h2></div><div class="list-models">
+<a href="/MAG/MA-SY/" target="_blank" class="model"> <img src="/MAG/MA-SY/thumbs/MA-SY3.jpg" width="133" height="200" alt="x"> <span>Smoke eyes</span> </a>
+<a href="http://galleries.payserve.com/1/24333/62037/index.html" rel="nofollow" target="_blank" class="model"> <img src="MA-cst.jpg" width="133" height="200" alt="y"> <span>Beautiful</span> </a>
+</div></div></body></html>`;
+
 const stub = http.createServer((req, res) => {
   const url = new URL(req.url || '/', 'http://stub');
   res.setHeader('content-type', 'text/html');
@@ -100,18 +151,25 @@ const stub = http.createServer((req, res) => {
   if (url.pathname.startsWith('/boobs/')) return res.end(boobHtml());
   if (url.pathname.startsWith('/actor/')) return res.end(afdbHtml());
   if (url.pathname === '/Veronica-Da-Souza/') return res.end(epsHtml());
+  if (url.pathname === '/Mila-Azul/') return res.end(epsGalleriesHtml());
+  if (url.pathname === '/@miss_laurenlouise') return res.end(tiktokHtml());
+  if (url.pathname.startsWith('/babe/')) {
+    // The real site answers a server request with a bot challenge.
+    res.statusCode = 403;
+    return res.end('<title>Just a moment...</title>');
+  }
   res.statusCode = 404;
   res.end('nope');
 });
 await new Promise<void>((resolve) => stub.listen(0, '127.0.0.1', resolve));
 stubPort = (stub.address() as any).port;
-for (const key of ['IAFD', 'BOOBPEDIA', 'AFDB', 'EUROPORNSTAR']) process.env[`WEBSRC_${key}_BASE`] = `http://127.0.0.1:${stubPort}`;
+for (const key of ['IAFD', 'BOOBPEDIA', 'AFDB', 'EUROPORNSTAR', 'BABEPEDIA', 'TIKTOK']) process.env[`WEBSRC_${key}_BASE`] = `http://127.0.0.1:${stubPort}`;
 
 const { db } = await import('../db/index.js');
 const { creators } = await import('../routes/creators.js');
 const { media } = await import('../routes/media.js');
 const { setAdultUnlock } = await import('../auth.js');
-const { parseWebUrl, WEB_SOURCES } = await import('../websources.js');
+const { parseWebUrl, parseSavedPage, WEB_SOURCES } = await import('../websources.js');
 
 let failed = 0;
 let passed = 0;
@@ -246,6 +304,63 @@ const unlink = await call('DELETE', `/api/creators/${veronicaC}/performer?source
 expect('unlinking AFDB removes only its row', unlink.status === 200 && rowsOf(veronicaC).length === 3 && !rowsOf(veronicaC).some((r) => r.source === 'afdb'));
 const badRefresh = await call('POST', `/api/creators/${veronicaC}/performer/refresh`, { adult: 1, body: { source: 'afdb' } });
 expect('refreshing an unlinked source is refused 404', badRefresh.status === 404);
+
+// --- Babepedia (saved page), TikTok, galleries -----------------------------------
+const BABE_URL = 'https://www.babepedia.com/babe/Lauren_Louise';
+const TIKTOK_URL = 'https://www.tiktok.com/@Miss_laurenlouise';
+expect('a Babepedia URL validates', parseWebUrl('babepedia', BABE_URL)?.id === 'Lauren_Louise');
+expect('a Babepedia gallery URL is refused', parseWebUrl('babepedia', 'https://www.babepedia.com/gallery/Lauren_Louise/383958') === null);
+expect('a TikTok profile URL validates, lowercased', parseWebUrl('tiktok', TIKTOK_URL)?.url === 'https://www.tiktok.com/@miss_laurenlouise');
+expect('a TikTok video URL is refused', parseWebUrl('tiktok', 'https://www.tiktok.com/@miss_laurenlouise/video/123') === null);
+const babe = parseSavedPage('babepedia', BABE_URL, babeHtml());
+expect('Babepedia: name, exact birth date and birthplace', babe.name === 'Lauren Louise' && babe.born === '1996-05-22' && babe.birthplace === 'Derbyshire, England, United Kingdom' && babe.nationality === 'British');
+expect('Babepedia: body facts in metric and plain form', babe.extras.height === '170 cm' && babe.extras.weight === '58 kg' && babe.extras.measurements === '34-28-34' && babe.extras.cupsize === '34D' && babe.extras.breasts === 'Enhanced' && babe.extras.years_active === '2015-present' && babe.extras.professions === 'Adult Model, Glamour Model, Influencer');
+expect('Babepedia: biography text', !!babe.bio && babe.bio.startsWith('Lauren Louise from Derbyshire') && babe.bio.includes('162,000 followers'));
+expect('Babepedia: galleries are her picture sets only, with thumbnails', babe.galleries.length === 2 && babe.galleries[0].url === 'https://www.babepedia.com/gallery/Lauren_Louise/383958' && babe.galleries[0].title === 'Set one on the sofa' && babe.galleries[0].thumb === 'https://www.babepedia.com/galleries-thumbs/BIM-One/009.jpg');
+expect('Babepedia: photos list the profile picture first, then user uploads', JSON.stringify(babe.image_urls) === JSON.stringify(['https://www.babepedia.com/pics/Lauren%20Louise.jpg', 'https://www.babepedia.com/user-uploads/Lauren%20Louise10.jpg']));
+expect('Babepedia: websites come from the links table', babe.sites.length === 2 && babe.sites[1].name === 'Art-Lingerie Lauren Louise teasing' && babe.sites[1].url === 'https://www.oascash.com/fhg/two/?id=2036572');
+let otherPage = '';
+try {
+  parseSavedPage('babepedia', BABE_URL, babeHtml('Someone_Else'));
+} catch (e: any) {
+  otherPage = String(e?.message);
+}
+expect("a saved page of another profile is refused", /not the Babepedia page/.test(otherPage));
+let notSaved = '';
+try {
+  parseSavedPage('iafd', IAFD_URL, iafdHtml());
+} catch (e: any) {
+  notSaved = String(e?.message);
+}
+expect('a source that is fetched directly takes no saved page', /fetched directly/.test(notSaved));
+
+const laurenC = seed('lauren.w', 1, '');
+const babeBlocked = await call('POST', `/api/creators/${laurenC}/performer/web/preview`, { adult: 1, body: { source: 'babepedia', url: BABE_URL } });
+expect('a Babepedia preview without a saved page answers 409 and asks for one', babeBlocked.status === 409 && /save the page/.test(babeBlocked.j?.error ?? ''));
+const babePreview = await call('POST', `/api/creators/${laurenC}/performer/web/preview`, { adult: 1, body: { source: 'babepedia', url: BABE_URL, html: babeHtml() } });
+expect('a Babepedia preview from the saved page answers the candidate', babePreview.status === 200 && babePreview.j?.candidate?.name === 'Lauren Louise' && babePreview.j?.candidate?.galleries === 2 && babePreview.j?.candidate?.sites === 2 && rowsOf(laurenC).length === 0);
+const babeWrong = await call('POST', `/api/creators/${laurenC}/performer/web`, { adult: 1, body: { source: 'babepedia', url: BABE_URL, html: babeHtml('Someone_Else') } });
+expect("attaching another profile's saved page is refused and stores nothing", babeWrong.status === 502 && rowsOf(laurenC).length === 0);
+const babeAttach = await call('POST', `/api/creators/${laurenC}/performer/web`, { adult: 1, body: { source: 'babepedia', url: BABE_URL, html: babeHtml() } });
+expect('attaching Babepedia from the saved page answers 200', babeAttach.status === 200 && rowsOf(laurenC).length === 1 && rowsOf(laurenC)[0].source_id === 'Lauren_Louise' && rowsOf(laurenC)[0].born === '1996-05-22');
+const tiktokAttach = await call('POST', `/api/creators/${laurenC}/performer/web`, { adult: 1, body: { source: 'tiktok', url: TIKTOK_URL } });
+const tiktokRow = rowsOf(laurenC).find((r) => r.source === 'tiktok');
+expect('attaching TikTok stores the handle, bio and counts', tiktokAttach.status === 200 && tiktokRow?.source_id === 'miss_laurenlouise' && tiktokRow?.name === 'Lauren L' && String(tiktokRow?.bio).includes('@laurenlouise_model') && JSON.parse(tiktokRow.extras).followers === '4445');
+const laurenView = await call('GET', `/api/creators/lauren.w`, { adult: 1 });
+const babeP = (laurenView.j?.performers ?? []).find((p: any) => p.source === 'babepedia');
+const tiktokP = (laurenView.j?.performers ?? []).find((p: any) => p.source === 'tiktok');
+expect('the profile carries Babepedia galleries, websites and the saved-page flag', babeP?.galleries?.length === 2 && babeP?.sites?.length === 2 && babeP?.saved_page === true && babeP?.url === BABE_URL);
+expect('the profile carries TikTok as its own source with its bio link', tiktokP?.source === 'tiktok' && tiktokP?.saved_page === false && tiktokP?.sites?.[0]?.url === 'https://linktr.ee/laurenlouise' && tiktokP?.galleries?.length === 0);
+const babeRefreshBare = await call('POST', `/api/creators/${laurenC}/performer/refresh`, { adult: 1, body: { source: 'babepedia' } });
+expect('refreshing Babepedia without a saved page answers 409 and keeps the row', babeRefreshBare.status === 409 && rowsOf(laurenC).length === 2);
+const babeRefresh = await call('POST', `/api/creators/${laurenC}/performer/refresh`, { adult: 1, body: { source: 'babepedia', html: babeHtml() } });
+expect('refreshing Babepedia from a saved page answers 200', babeRefresh.status === 200 && rowsOf(laurenC).length === 2);
+const milaC = seed('mila.w', 1, '');
+const epsG = await call('POST', `/api/creators/${milaC}/performer/web`, { adult: 1, body: { source: 'europornstar', url: 'https://www.europornstar.com/Mila-Azul/' } });
+const milaView = await call('GET', `/api/creators/mila.w`, { adult: 1 });
+const milaP = milaView.j?.performers?.[0];
+expect('EuroPornstar: a "Nude Galleries" page parses and its galleries are stored', epsG.status === 200 && milaP?.name === 'Mila Azul' && milaP?.galleries?.length === 2 && milaP.galleries[0].url === 'https://www.europornstar.com/MAG/MA-SY/' && milaP.galleries[1].url === 'http://galleries.payserve.com/1/24333/62037/index.html');
+expect('EuroPornstar: a "?" field is not stored as a value', milaP?.aliases?.length === 0 && !milaP?.extras?.born_text);
 
 const imgLocked = await call('GET', `/api/performers/img?u=${encodeURIComponent('https://www.iafd.com/graphics/headshots/x.jpg')}`);
 expect('the candidate image proxy refuses a locked session 403', imgLocked.status === 403);

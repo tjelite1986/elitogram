@@ -49,6 +49,12 @@ const labels: Record<string, string> = {
   covers: 'Omslag',
   photosets: 'Bildserier',
   videos: 'Videor',
+  professions: 'Yrken',
+  sexuality: 'Sexualitet',
+  followers: 'Följare',
+  likes: 'Gillanden',
+  verified: 'Verifierad',
+  pubic_hair: 'Könshår',
 };
 const cover = (url: string) =>
   url.startsWith('/') && !url.startsWith('//') ? url : '/api/performers/img?u=' + encodeURIComponent(url);
