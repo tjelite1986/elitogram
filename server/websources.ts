@@ -260,6 +260,18 @@ function absUrl(raw: string, base: string): string | null {
   }
 }
 
+/**
+ * A picture URL found on a page, kept only when it is https on the
+ * source's own hosts: the server fetches these to cache them, so a page
+ * must not be able to point that fetch anywhere else.
+ */
+function ownImageUrl(raw: string, base: string, hosts: Set<string>): string | null {
+  const abs = absUrl(raw, base);
+  if (!abs) return null;
+  const u = new URL(abs);
+  return u.protocol === 'https:' && !u.port && !u.username && !u.password && hosts.has(u.hostname.toLowerCase()) ? abs : null;
+}
+
 function putExtra(meta: WebMeta, key: string, value: string | null): void {
   if (value) meta.extras[key] = value;
 }
@@ -640,7 +652,7 @@ const pornteengirl: WebSourceDef = {
       .filter((a) => a.toLowerCase() !== name.toLowerCase())
       .slice(0, 20);
     const img = /model-detail-img[^<>]{0,80}>\s{0,80}<img\b[^<>]{0,200}?\bsrc=["']([^"'<>]{1,300})["']/i.exec(detail);
-    const imgUrl = img ? absUrl(img[1], ref.url) : null;
+    const imgUrl = img ? ownImageUrl(img[1], ref.url, PTG_HOSTS) : null;
     if (imgUrl) {
       meta.image_url = imgUrl;
       meta.image_urls = [imgUrl];
@@ -776,7 +788,7 @@ const eurobabeindex: WebSourceDef = {
     putExtra(meta, 'activities', acts.length ? acts.join(', ') : null);
     putExtra(meta, 'magazines', mags.length ? clean(mags.join(', '), 600) : null);
     const img = /id=["']babeimg["']>\s{0,60}<img\b[^<>]{0,200}?\bsrc=["']([^"'<>]{1,300})["']/i.exec(html);
-    const imgUrl = img ? absUrl(img[1], ref.url) : null;
+    const imgUrl = img ? ownImageUrl(img[1], ref.url, EBI_HOSTS) : null;
     if (imgUrl) {
       meta.image_url = imgUrl;
       meta.image_urls = [imgUrl];
