@@ -2,7 +2,7 @@ import { Universe } from './Universe';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ApiError, del, get, patch, post, upload, type Tile } from '../api';
-import { readSavedPage } from '../savedPage';
+import { readSavedPage, type SavedPage } from '../savedPage';
 import { Grid } from '../components/Grid';
 import { Modal, Sentinel, Switch, errorText, useConfirm, useInfinite, usePageTitle, useSession, useToast } from '../ui';
 
@@ -46,6 +46,7 @@ const SOURCE_NAMES: Record<string, string> = {
   pornteengirl: 'PornTeenGirl',
   eurobabeindex: 'Eurobabeindex',
   babepedia: 'Babepedia',
+  indexxx: 'Indexxx',
   metart: 'MetArt',
   metartmagazine: 'MetArt Magazine',
   pornpics: 'PornPics',
@@ -76,12 +77,17 @@ const LINK_SOURCES: { key: string; label: string; placeholder: string }[] = [
   { key: 'pornteengirl', label: 'PornTeenGirl', placeholder: 'https://www.pornteengirl.com/model/july-saint.html' },
   { key: 'eurobabeindex', label: 'Eurobabeindex', placeholder: 'https://www.eurobabeindex.com/sbandoindex/dianag.html' },
   { key: 'babepedia', label: 'Babepedia', placeholder: 'https://www.babepedia.com/babe/Lauren_Louise' },
+  { key: 'indexxx', label: 'Indexxx', placeholder: 'https://www.indexxx.com/m/lauren-louise' },
   { key: 'metart', label: 'MetArt', placeholder: 'https://www.metart.com/model/diana-g' },
   { key: 'metartmagazine', label: 'MetArt Magazine', placeholder: 'https://www.metartmagazine.com/models/diana-g/' },
   { key: 'pornpics', label: 'PornPics', placeholder: 'https://www.pornpics.com/pornstars/foxy-di/' },
   { key: 'instagram', label: 'Instagram', placeholder: 'https://www.instagram.com/handle/' },
   { key: 'tiktok', label: 'TikTok', placeholder: 'https://www.tiktok.com/@handle' },
 ];
+
+/** Sources whose pictures the server cannot fetch: they travel with the saved page. */
+const SAVED_IMAGE_SOURCES = new Set(['indexxx']);
+const savedImagesFor = (source: string, page?: SavedPage | null) => (page && SAVED_IMAGE_SOURCES.has(source) ? page.images : undefined);
 
 const SOURCE_HOSTS: Record<string, string> = {
   'iafd.com': 'iafd',
@@ -92,6 +98,7 @@ const SOURCE_HOSTS: Record<string, string> = {
   'eurobabeindex.com': 'eurobabeindex',
   'thenude.com': 'thenude',
   'babepedia.com': 'babepedia',
+  'indexxx.com': 'indexxx',
   'metart.com': 'metart',
   'metartmagazine.com': 'metartmagazine',
   'pornpics.com': 'pornpics',
@@ -1333,8 +1340,8 @@ function PerformerSection({ c, p, onUnlink, onChangeMatch, onReload }: { c: Crea
   const refresh = async (file?: File) => {
     setRefreshing(true);
     try {
-      const html = file ? await readSavedPage(file) : undefined;
-      await post(`/api/creators/${c.id}/performer/refresh`, { source: p.source, html });
+      const page = file ? await readSavedPage(file) : undefined;
+      await post(`/api/creators/${c.id}/performer/refresh`, { source: p.source, html: page?.html, images: savedImagesFor(p.source, page) });
       toast({ text: `Performer detail refreshed from ${sourceName}` });
       onReload();
     } catch (err) {
@@ -1522,7 +1529,7 @@ function PerformerDialog({ c, linked, initialSource, onClose, onDone }: { c: Cre
   // A source that refuses server requests answers 409: the dialog then
   // asks for the page as saved in the editor's own browser.
   const [needsPage, setNeedsPage] = useState(false);
-  const [savedHtml, setSavedHtml] = useState('');
+  const [savedPage, setSavedPage] = useState<SavedPage | null>(null);
   const toast = useToast();
 
   const search = async (e: React.FormEvent) => {
@@ -1557,12 +1564,13 @@ function PerformerDialog({ c, linked, initialSource, onClose, onDone }: { c: Cre
     }
   };
 
-  const runPreview = async (source: string, url: string, html?: string) => {
+  const runPreview = async (source: string, url: string, page?: SavedPage) => {
+    const html = page?.html;
     setBusy(true);
     setError('');
     setTnCandidate(null);
     setTnPicked(null);
-    setSavedHtml(html ?? '');
+    setSavedPage(page ?? null);
     if (!html) setNeedsPage(false);
     try {
       const r =
@@ -1584,14 +1592,14 @@ function PerformerDialog({ c, linked, initialSource, onClose, onDone }: { c: Cre
   };
 
   const previewSavedPage = async (file: File) => {
-    let html: string;
+    let page: SavedPage;
     try {
-      html = await readSavedPage(file);
+      page = await readSavedPage(file);
     } catch (err) {
       setError(errorText(err));
       return;
     }
-    await runPreview(linkSource, tnUrl, html);
+    await runPreview(linkSource, tnUrl, page);
   };
 
   // Sources this profile is not linked to yet, whose URLs another linked
@@ -1622,7 +1630,7 @@ function PerformerDialog({ c, linked, initialSource, onClose, onDone }: { c: Cre
       if (linkSource === 'thenude') {
         await post(`/api/creators/${c.id}/performer/thenude`, { url: tnPicked.source_url });
       } else {
-        await post(`/api/creators/${c.id}/performer/web`, { source: linkSource, url: tnPicked.source_url, html: savedHtml || undefined });
+        await post(`/api/creators/${c.id}/performer/web`, { source: linkSource, url: tnPicked.source_url, html: savedPage?.html, images: savedImagesFor(linkSource, savedPage) });
       }
       toast({ text: `Linked ${tnPicked.name} from ${sourceNameOf(linkSource)}` });
       onDone();
@@ -1749,7 +1757,7 @@ function PerformerDialog({ c, linked, initialSource, onClose, onDone }: { c: Cre
                       setTnPicked(null);
                       setError('');
                       setNeedsPage(false);
-                      setSavedHtml('');
+                      setSavedPage(null);
                     }}
                   >
                     {LINK_SOURCES.map((ls) => (

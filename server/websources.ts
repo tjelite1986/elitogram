@@ -1,6 +1,6 @@
 /**
  * Web performer sources: IAFD, Boobpedia, Adult Film Database,
- * EuroPornstar, PornTeenGirl, Eurobabeindex, Babepedia and TikTok --
+ * EuroPornstar, PornTeenGirl, Eurobabeindex, Babepedia, Indexxx and TikTok --
  * performer profile pages the editor links by pasting the profile URL,
  * exactly like TheNude (server/thenude.ts).
  *
@@ -21,7 +21,7 @@
  * loop. Redirects are followed only while they stay on the source's
  * hosts.
  *
- * Babepedia answers server requests with a bot challenge. That block is
+ * Babepedia and Indexxx answer server requests with a bot challenge. That block is
  * left alone: the fetch reports `blocked`, and the editor can instead hand
  * over the page as saved from their own browser (parseSavedPage). The
  * saved page must name the pasted profile as its canonical URL.
@@ -313,6 +313,11 @@ export interface WebSourceDef {
    * their own browser: true when the saved page is this profile's page.
    */
   savedPageMatches?: (html: string, ref: WebRef) => boolean;
+  /**
+   * Set on a saved-page source whose pictures refuse server requests too:
+   * the pictures are taken from the saved file instead of downloaded.
+   */
+  savedImages?: boolean;
   /**
    * Set on a source whose profile page is an empty app shell: the URL the
    * profile's data is read from instead (same hosts as the profile).
@@ -821,6 +826,15 @@ const eurobabeindex: WebSourceDef = {
   },
 };
 
+/** The page's <link rel="canonical"> address, read with bounded patterns only. */
+function canonicalHref(html: string): string | null {
+  for (const tag of html.matchAll(/<link\b[^<>]{1,600}>/gi)) {
+    if (!/\brel=["']?canonical["']?/i.test(tag[0])) continue;
+    return /\bhref=["']([^"'<>]{1,400})["']/i.exec(tag[0])?.[1] ?? null;
+  }
+  return null;
+}
+
 // Babepedia: https://www.babepedia.com/babe/<Name_With_Underscores>
 const BABE_HOSTS = new Set(['www.babepedia.com', 'babepedia.com']);
 /** "5'7\" (or 170 cm)" -> "170 cm": the metric half of a two-unit value. */
@@ -848,12 +862,7 @@ const babepedia: WebSourceDef = {
   savedPageMatches(html, ref) {
     // Every pattern run over a saved page is length-bounded and never
     // crosses a tag boundary, so a hostile upload cannot make it backtrack.
-    let href: string | null = null;
-    for (const tag of html.matchAll(/<link\b[^<>]{1,600}>/gi)) {
-      if (!/\brel=["']?canonical["']?/i.test(tag[0])) continue;
-      href = /\bhref=["']([^"'<>]{1,400})["']/i.exec(tag[0])?.[1] ?? null;
-      break;
-    }
+    const href = canonicalHref(html);
     const own = href ? babepedia.parseUrl(href.replace(/^http:/, 'https:')) : null;
     return !!own && own.id.toLowerCase() === ref.id.toLowerCase();
   },
@@ -937,6 +946,97 @@ const babepedia: WebSourceDef = {
       if (!url || !title || meta.sites.some((x) => x.url === url)) continue;
       meta.sites.push({ name: title, url });
       if (meta.sites.length >= MAX_SITES) break;
+    }
+    return meta;
+  },
+};
+
+// Indexxx: https://www.indexxx.com/m/<slug>. The site refuses server
+// requests for its pages and for its pictures alike, so the profile is
+// read from a saved page and its picture from the same saved file.
+const IDX_HOSTS = new Set(['www.indexxx.com', 'indexxx.com']);
+const IDX_IMG_HOSTS = new Set(['img.indexxx.com']);
+const indexxx: WebSourceDef = {
+  key: 'indexxx',
+  label: 'Indexxx',
+  hosts: IDX_HOSTS,
+  savedImages: true,
+  parseUrl(raw) {
+    const u = urlOf(raw, IDX_HOSTS);
+    if (!u) return null;
+    const m = /^\/m\/([a-z0-9][a-z0-9-]{0,99})\/?$/i.exec(u.pathname);
+    if (!m) return null;
+    const id = m[1].toLowerCase();
+    return { id, url: `https://www.indexxx.com/m/${id}` };
+  },
+  savedPageMatches(html, ref) {
+    const href = canonicalHref(html);
+    const own = href ? indexxx.parseUrl(href.replace(/^http:/, 'https:')) : null;
+    return !!own && own.id === ref.id;
+  },
+  parse(html, ref) {
+    // Every pattern here is length-bounded and stays inside one tag or one
+    // text run: the input is an upload.
+    const h1 = /<h1\b[^<>]{0,200}\bid=["']model-name["'][^<>]{0,200}>([^<>]{1,200})<\/h1>/i.exec(html);
+    const name = h1 ? clean(h1[1], 120) : null;
+    if (!name) return null;
+    const meta = emptyMeta(ref, name);
+    // The country is the flag next to the name.
+    const titleAt = html.indexOf('id="modelTitleSection"');
+    if (titleAt >= 0) {
+      const flag = /class=["']flag-badge[^"'<>]{0,40}["']\s{1,10}title=["']([^"'<>]{1,60})["']/i.exec(html.slice(titleAt, titleAt + 1500));
+      meta.nationality = flag ? clean(flag[1], 60) : null;
+    }
+    const img = /<img\b[^<>]{0,200}\bclass=["'][^"'<>]{0,80}\bmodel-img\b[^<>]{0,600}?\bsrc=["']([^"'<>]{1,300})["']/i.exec(html);
+    const imgUrl = img ? ownImageUrl(img[1], ref.url, IDX_IMG_HOSTS) : null;
+    if (imgUrl) {
+      meta.image_url = imgUrl;
+      meta.image_urls = [imgUrl];
+    }
+    // Websites: one row per site, with the name(s) she uses there and
+    // either the scene kinds ("solo, lez") or her handles on that site.
+    const sitesAt = html.indexOf('id="model-websites-box"');
+    const sitesEnd = sitesAt >= 0 ? html.indexOf('id="comments-box"', sitesAt) : -1;
+    const box = sitesAt >= 0 ? html.slice(sitesAt, sitesEnd >= 0 ? sitesEnd : sitesAt + 300_000) : '';
+    const acts: string[] = [];
+    const lower = name.toLowerCase();
+    for (const row of box.split(/class=["']websiteLink["']>/i).slice(1, 400)) {
+      const domain = clean(/^([^<>]{1,80})<\/a>/.exec(row)?.[1] ?? '', 80);
+      if (!domain) continue;
+      const used: string[] = [];
+      for (const m of row.matchAll(/<span class=["']alias["']>([^<>]{1,80})<\/span>/gi)) {
+        const alias = clean(m[1], 60);
+        if (!alias) continue;
+        if (!used.includes(alias) && used.length < 3) used.push(alias);
+        if (alias.toLowerCase() !== lower && meta.aliases.length < 20 && !meta.aliases.some((a) => a.toLowerCase() === alias.toLowerCase())) meta.aliases.push(alias);
+      }
+      for (const m of row.matchAll(/<span class=["']descr["']>([^<>]{1,200})<\/span>/gi)) {
+        if (!m[1].includes('@')) addActs(acts, clean(m[1], 100));
+      }
+      pushSite(meta, used.length ? `${domain} (${used.join(' / ')})` : domain, domainUrl(domain));
+    }
+    putExtra(meta, 'activities', acts.length ? acts.join(', ') : null);
+    // Tags: the few that state a fact ("birth.year=1996", "breast.size=34d").
+    const tagsAt = html.indexOf('id="tagBox"');
+    if (tagsAt >= 0) {
+      const tags = [...html.slice(tagsAt, tagsAt + 20_000).split(/<\/ul>/i)[0].matchAll(/<a\s{1,10}href=["'][^"'<>]{1,300}["']>([^<>]{1,60})<\/a>/gi)].map((m) => m[1].trim().toLowerCase());
+      const tag = (re: RegExp): string | null => tags.map((t) => re.exec(t)?.[1] ?? null).find((v) => v) ?? null;
+      putExtra(meta, 'born_text', tag(/^birth\.year=((?:19|20)\d{2})$/));
+      putExtra(meta, 'cupsize', tag(/^breast\.size=(\d{2}[a-z]{1,3})$/)?.toUpperCase() ?? null);
+      const eye = tag(/^([a-z]{3,10})\.eyes$/);
+      putExtra(meta, 'eye', eye ? eye[0].toUpperCase() + eye.slice(1) : null);
+    }
+    // Portfolio: one tile per set, named by its site and date. The tile's
+    // picture is not kept: the server cannot fetch it later.
+    for (const tile of html.split(/<div class=["']pset card\b/i).slice(1, 400)) {
+      const part = tile.slice(0, 3000);
+      const site = clean(/itemprop=["']provider["'][^<>]{0,400}>([^<>]{1,80})<\/a>/i.exec(part)?.[1] ?? '', 80);
+      const link = /<a\s{1,10}href=["']([^"'<>]{1,400})["']\s{1,10}itemprop=["']url["']>\s{0,20}<time\b[^<>]{0,100}>(\d{4}-\d{2}-\d{2})<\/time>/i.exec(part);
+      const url = link ? absUrl(link[1], ref.url) : null;
+      const own = url ? new URL(url) : null;
+      if (!site || !link || !url || !own || !IDX_HOSTS.has(own.hostname) || !own.pathname.startsWith('/set/') || meta.galleries.some((g) => g.url === url)) continue;
+      meta.galleries.push({ title: `${site} ${link[2]}`, url, thumb: null });
+      if (meta.galleries.length >= MAX_GALLERIES) break;
     }
     return meta;
   },
@@ -1256,6 +1356,7 @@ export const WEB_SOURCES: Record<string, WebSourceDef> = {
   pornteengirl,
   eurobabeindex,
   babepedia,
+  indexxx,
   pornpics,
   metart,
   metartmagazine,
@@ -1346,6 +1447,11 @@ export async function getWebPerformer(source: string, rawUrl: string): Promise<W
 }
 
 /** True when the source can be read from a page saved in the editor's browser. */
+/** True for a saved-page source whose pictures come out of the saved file. */
+export function takesSavedImages(source: string): boolean {
+  return !!WEB_SOURCES[source]?.savedPageMatches && !!WEB_SOURCES[source]?.savedImages;
+}
+
 export function acceptsSavedPage(source: string): boolean {
   return !!WEB_SOURCES[source]?.savedPageMatches;
 }

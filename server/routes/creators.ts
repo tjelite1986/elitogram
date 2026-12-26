@@ -17,7 +17,7 @@ import { tpdbStatus } from './tpdb.js';
 import { squareAvatar } from '../jobs/maintenance.js';
 import { cachePerformerImages, fetchPerformerImage, onPerformerImgHost, removePerformerImageFiles, performerImageFile } from '../media/performerImages.js';
 import { startWorkImageCaching, removeWorkImageFiles, uniqueImageStamp } from '../media/workImages.js';
-import { acceptsSavedPage, getWebPerformer, isWebSource, MAX_GALLERIES, parseSavedPage, parseWebUrl, WEB_SOURCES, WebSourceError, type WebGallery, type WebMeta } from '../websources.js';
+import { acceptsSavedPage, takesSavedImages, getWebPerformer, isWebSource, MAX_GALLERIES, parseSavedPage, parseWebUrl, WEB_SOURCES, WebSourceError, type WebGallery, type WebMeta } from '../websources.js';
 import { hubMetaRows, hubPersonForCreator, hubWorkRows } from '../hub.js';
 
 export const creators = Router();
@@ -131,7 +131,7 @@ function performerJson(m: any): Record<string, unknown> {
   };
 }
 
-const SOURCE_ORDER = "CASE source WHEN 'tpdb' THEN 0 WHEN 'iafd' THEN 1 WHEN 'boobpedia' THEN 2 WHEN 'thenude' THEN 3 WHEN 'afdb' THEN 4 WHEN 'europornstar' THEN 5 WHEN 'pornteengirl' THEN 6 WHEN 'eurobabeindex' THEN 7 WHEN 'babepedia' THEN 8 WHEN 'metart' THEN 9 WHEN 'metartmagazine' THEN 10 WHEN 'pornpics' THEN 11 WHEN 'instagram' THEN 12 WHEN 'tiktok' THEN 13 ELSE 14 END";
+const SOURCE_ORDER = "CASE source WHEN 'tpdb' THEN 0 WHEN 'iafd' THEN 1 WHEN 'boobpedia' THEN 2 WHEN 'thenude' THEN 3 WHEN 'afdb' THEN 4 WHEN 'europornstar' THEN 5 WHEN 'pornteengirl' THEN 6 WHEN 'eurobabeindex' THEN 7 WHEN 'babepedia' THEN 8 WHEN 'indexxx' THEN 9 WHEN 'metart' THEN 10 WHEN 'metartmagazine' THEN 11 WHEN 'pornpics' THEN 12 WHEN 'instagram' THEN 13 WHEN 'tiktok' THEN 14 ELSE 15 END";
 
 export function performerOf(creatorId: number): Record<string, unknown> | null {
   const m = db
@@ -814,6 +814,8 @@ interface StoredPerformer extends PerformerMeta {
   source_id: string;
   source_url: string | null;
   galleries?: WebGallery[];
+  /** Pictures handed over with a saved page, by URL; used instead of a download. */
+  image_bytes?: Map<string, Buffer>;
 }
 const tpdbStored = (meta: PerformerMeta): StoredPerformer => ({ ...meta, source: 'tpdb', source_id: meta.tpdb_id, source_url: null });
 const webStored = (source: string, meta: WebMeta): StoredPerformer => ({
@@ -927,7 +929,7 @@ async function storePerformerMetaNow(c: any, meta: StoredPerformer, basedOn?: Li
   const fetchedAt = now();
   // The stamp names the files; unique, so two sources stored in the same
   // millisecond never write the same names.
-  const images = await cachePerformerImages(c.id, meta.image_urls, uniqueImageStamp());
+  const images = await cachePerformerImages(c.id, meta.image_urls, uniqueImageStamp(), fetch, meta.image_bytes);
   let replaced: string[] = [];
   let staleWorks: { poster_path: string | null; image_path: string | null }[] = [];
   const store = db.transaction(() => {
@@ -1129,6 +1131,22 @@ async function loadWebMeta(source: string, url: string, html: unknown): Promise<
   }
 }
 
+/**
+ * The pictures a request carries next to a saved page (`images`: a list of
+ * { url, data } with base64 data), for a source whose pictures the server
+ * cannot fetch. Undefined for every other source and for a fetched page,
+ * so those keep downloading.
+ */
+function savedImagesOf(source: string, body: any): Map<string, Buffer> | undefined {
+  if (!takesSavedImages(source) || typeof body?.html !== 'string' || !body.html) return undefined;
+  const out = new Map<string, Buffer>();
+  for (const it of Array.isArray(body.images) ? body.images.slice(0, 40) : []) {
+    if (typeof it?.url !== 'string' || it.url.length > 600 || typeof it?.data !== 'string' || !/^[A-Za-z0-9+/]{1,800000}={0,2}$/.test(it.data)) continue;
+    out.set(it.url, Buffer.from(it.data, 'base64'));
+  }
+  return out;
+}
+
 // The TheNude flow generalised: the editor picks a source and pastes a
 // profile URL, the server fetches and parses the page and answers a
 // preview; only the explicit attach stores anything. One stored row per
@@ -1184,7 +1202,7 @@ creators.post(
     refusePerformerTaken(c.id, source, meta.source_id, `${source}:${meta.source_id}`);
     // Attaching over an existing link of the same source replaces it
     // (change-match); other sources' links are untouched.
-    await storePerformerMeta(c, webStored(source, meta));
+    await storePerformerMeta(c, { ...webStored(source, meta), image_bytes: savedImagesOf(source, req.body) });
     const fresh = db.prepare('SELECT * FROM creators WHERE id = ?').get(c.id) as any;
     res.json({ ok: true, performer: performerOf(c.id), creator: creatorJson(req, fresh) });
   }),
@@ -2035,7 +2053,7 @@ creators.post(
       // Web-source refresh re-fetches the stored profile URL, as TheNude's.
       if (!link.source_url) throw new HttpError(404, 'The stored link has no source URL to refresh from');
       const wmeta = await loadWebMeta(link.source, link.source_url, req.body?.html);
-      await storePerformerMeta(c, webStored(link.source, wmeta), link);
+      await storePerformerMeta(c, { ...webStored(link.source, wmeta), image_bytes: savedImagesOf(link.source, req.body) }, link);
       const freshW = db.prepare('SELECT * FROM creators WHERE id = ?').get(c.id) as any;
       res.json({ ok: true, performer: performerOf(c.id), creator: creatorJson(req, freshW) });
       return;

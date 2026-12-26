@@ -15,6 +15,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import sharp from 'sharp';
 
 let stubPort = 0;
 
@@ -362,7 +363,7 @@ const stub = http.createServer((req, res) => {
   if (url.pathname === '/models/diana-g/') return res.end(mamHtml());
   if (url.pathname === '/sbandoindex/dianag.html') return res.end(ebiHtml());
   if (url.pathname === '/@miss_laurenlouise') return res.end(tiktokHtml());
-  if (url.pathname.startsWith('/babe/')) {
+  if (url.pathname.startsWith('/babe/') || url.pathname.startsWith('/m/')) {
     // The real site answers a server request with a bot challenge.
     res.statusCode = 403;
     return res.end('<title>Just a moment...</title>');
@@ -372,7 +373,7 @@ const stub = http.createServer((req, res) => {
 });
 await new Promise<void>((resolve) => stub.listen(0, '127.0.0.1', resolve));
 stubPort = (stub.address() as any).port;
-for (const key of ['IAFD', 'BOOBPEDIA', 'AFDB', 'EUROPORNSTAR', 'PORNTEENGIRL', 'EUROBABEINDEX', 'BABEPEDIA', 'PORNPICS', 'METART', 'METARTMAGAZINE', 'TIKTOK']) process.env[`WEBSRC_${key}_BASE`] = `http://127.0.0.1:${stubPort}`;
+for (const key of ['IAFD', 'BOOBPEDIA', 'AFDB', 'EUROPORNSTAR', 'PORNTEENGIRL', 'EUROBABEINDEX', 'BABEPEDIA', 'INDEXXX', 'PORNPICS', 'METART', 'METARTMAGAZINE', 'TIKTOK']) process.env[`WEBSRC_${key}_BASE`] = `http://127.0.0.1:${stubPort}`;
 
 // Instagram is read through gallery-dl with a session cookie: a stand-in
 // downloader answers from fixtures, and records the arguments it was given.
@@ -767,6 +768,114 @@ const imgBadHost = await call('GET', `/api/performers/img?u=${encodeURIComponent
 expect('the candidate image proxy refuses other hosts 400', imgBadHost.status === 400);
 const imgHttp = await call('GET', `/api/performers/img?u=${encodeURIComponent('http://www.iafd.com/graphics/headshots/x.jpg')}`, { adult: 1 });
 expect('the candidate image proxy refuses http 400', imgHttp.status === 400);
+
+// --- Indexxx (saved page, pictures out of the saved file) ------------------------
+// Modelled on the real Lauren Louise page as Chrome on Android saved it
+// (26 Dec 2026): absolute links, double-quoted attributes.
+const idxHtml = (slug = 'lauren-louise') => `<!DOCTYPE html><html lang="en"><head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<link rel="canonical" href="https://www.indexxx.com/m/${slug}"></head><body>
+<div id="modelTitleSection" class="d-flex flex-row align-items-center">
+ <h1 id="model-name" class="pe-2" itemprop="name">Lauren Louise</h1>
+ <div class="pe-2 h2"><span class="flag-badge me-1" title="United Kingdom"><img alt="United Kingdom" src="https://www.indexxx.com/static/flagicons-7.5.0/4x3/gb.svg" width="31" height="23"></span></div>
+</div>
+<div id="model-header"><img class="model-img modelImg" itemprop="image" style="display:table" alt="Lauren Louise" src="https://img.indexxx.com/images/models/lauren-louise-1288374.jpg"></div>
+<div id="model-websites-box" hx-swap-oob="true"><div class="box-title">Websites</div><div class="box-body"><ul>
+ <li class="mt-1 mt-md-0"> <a href="https://www.indexxx.com/out/website/7434-bentbox.co/" rel="nofollow noopener" target="_blank" class="websiteLink">bentbox.co</a> <a href="https://www.indexxx.com/websites/7434/bentbox.co/" class="internalWebsiteLink" title="website models/sets overview">i</a>
+ <ul>
+ <li class="mt-1 mt-md-0"> <span><span class="alias">Lauren</span> <span class="descr">@asnphoto, @cashmerecuties</span></span></li>
+ <li class="mt-1 mt-md-0"> <span><span class="alias">Lauren Louise</span> <span class="descr">@artofboudoir</span></span></li>
+ </ul>
+ </li>
+ <li class="mt-1 mt-md-0"> <a href="https://www.indexxx.com/out/website/523-bodyinmind.com/" rel="nofollow noopener" target="_blank" class="websiteLink">bodyinmind.com</a> <a href="https://www.indexxx.com/websites/523/bodyinmind.com/" class="internalWebsiteLink">i</a> <span class="alias">Lauren Louise</span> <span class="descr">solo</span></li>
+ <li class="mt-1 mt-md-0"> <a href="https://www.indexxx.com/out/website/1-downblouseloving.com/" rel="nofollow noopener" target="_blank" class="websiteLink">downblouseloving.com</a> <a href="https://www.indexxx.com/websites/1/downblouseloving.com/" class="internalWebsiteLink">i</a> <span class="alias">Eleanor</span> <span class="descr">solo, lesbian</span></li>
+ <li class="mt-1 mt-md-0"> <a href="https://www.indexxx.com/out/website/2-fetishvilla.com/" rel="nofollow noopener" target="_blank" class="websiteLink">fetishvilla.com</a> <a href="https://www.indexxx.com/websites/2/fetishvilla.com/" class="internalWebsiteLink">i</a></li>
+</ul></div></div>
+<div id="comments-box"><div class="box-title">Comments <span>(1)</span></div><span class="alias">Not An Alias</span>
+ <a href="https://evil.example/" class="websiteLink">evil.example</a></div>
+<div id="tagBox" class="tagsPanel" hx-swap-oob="true"><div class="box-title">Tags</div><div class="box-body"><ul class="list-inline my-auto tagList">
+ <li class="list-inline-item"><a href="https://www.indexxx.com/tags/3092/34d/">34d</a></li>
+ <li class="list-inline-item"><a href="https://www.indexxx.com/tags/12005/birth-year-1996/">birth.year=1996</a></li>
+ <li class="list-inline-item"><a href="https://www.indexxx.com/tags/1/breast-size-34d/">breast.size=34d</a></li>
+ <li class="list-inline-item"><a href="https://www.indexxx.com/tags/2/brown-eyes/">brown.eyes</a></li>
+</ul><ul><li><a href="https://www.indexxx.com/tags/9/x/">birth.year=1901</a></li></ul></div></div>
+<h2 class="title3">Portfolio:</h2>
+<div class="floatingElementsContainer d-flex flex-wrap">
+ <div class="pset card text-center border-0 smaller mb-3 mb-md-0" itemscope="itemscope" itemtype="http://schema.org/Photograph">
+ <div class="photoSection card-img-top"><div><img class="psetImg" src="https://img.indexxx.com/images/thumbs/160x181/sets/1004965-onlysilkandsatin.jpg" alt="Lauren Louise in at onlysilkandsatin.com" loading="lazy"></div></div>
+ <div class="psetInfo">
+ <div class="psWebsite card-link"><a target="_blank" itemprop="provider" rel="noopener nofollow" href="https://www.indexxx.com/out/website/593-onlysilkandsatin/" title="Go to: Only Silk and Satin">onlysilkandsatin.com</a></div>
+ <div class="my-2"><a href="https://www.indexxx.com/set/1004965/only-silk-and-satin-lauren-louise/" itemprop="url"><time class="date" itemprop="datePublished">2020-05-15</time></a></div>
+ </div></div>
+ <div class="pset card text-center border-0 smaller mb-3 mb-md-0" itemscope="itemscope">
+ <div class="psetInfo">
+ <div class="psWebsite card-link"><a target="_blank" itemprop="provider" rel="noopener nofollow" href="https://www.indexxx.com/out/website/9-onlytease/" title="Go to: Only Tease">onlytease.com</a></div>
+ <div class="my-2"><a href="https://evil.example/set/1/x/" itemprop="url"><time class="date" itemprop="datePublished">2020-06-01</time></a></div>
+ </div></div>
+</div></body></html>`;
+const IDX_URL = 'https://www.indexxx.com/m/lauren-louise';
+const IDX_IMG = 'https://img.indexxx.com/images/models/lauren-louise-1288374.jpg';
+expect('an Indexxx URL validates, in any case and with a trailing slash', parseWebUrl('indexxx', 'https://www.indexxx.com/m/Lauren-Louise/')?.id === 'lauren-louise');
+expect('an Indexxx set or site URL is refused', parseWebUrl('indexxx', 'https://www.indexxx.com/set/1004965/x/') === null && parseWebUrl('indexxx', 'https://www.indexxx.com/websites/523/bodyinmind.com/') === null);
+const idx = parseSavedPage('indexxx', IDX_URL, idxHtml());
+expect('Indexxx: name, country from the flag, profile picture', idx.name === 'Lauren Louise' && idx.nationality === 'United Kingdom' && idx.image_url === IDX_IMG && idx.image_urls.length === 1);
+expect('Indexxx: websites carry the names used there and link the site itself', idx.sites.length === 4 && idx.sites[0].name === 'bentbox.co (Lauren / Lauren Louise)' && idx.sites[0].url === 'https://bentbox.co/' && idx.sites[3].name === 'fetishvilla.com');
+expect('Indexxx: nothing outside the websites box is read as a site or alias', !idx.sites.some((x) => x.url.includes('evil')) && JSON.stringify(idx.aliases) === JSON.stringify(['Lauren', 'Eleanor']));
+expect('Indexxx: scene kinds are collected, handles are not', idx.extras.activities === 'solo, lesbian');
+expect('Indexxx: facts stated by tags, a birth year stays text', idx.born === null && idx.extras.born_text === '1996' && idx.extras.cupsize === '34D' && idx.extras.eye === 'Brown');
+expect('Indexxx: the portfolio lists her sets on Indexxx only, without a remote thumbnail', idx.galleries.length === 1 && idx.galleries[0].title === 'onlysilkandsatin.com 2020-05-15' && idx.galleries[0].url === 'https://www.indexxx.com/set/1004965/only-silk-and-satin-lauren-louise/' && idx.galleries[0].thumb === null);
+expect('Indexxx: a profile picture on another host is dropped', parseSavedPage('indexxx', IDX_URL, idxHtml().replace('https://img.indexxx.com/images/models/', 'https://img.indexxx.com.evil.example/')).image_url === null);
+let idxOther = '';
+try {
+  parseSavedPage('indexxx', IDX_URL, idxHtml('someone-else'));
+} catch (e: any) {
+  idxOther = String(e?.message);
+}
+expect("Indexxx: a saved page of another profile is refused", /not the Indexxx page/.test(idxOther));
+
+const idxC = seed('lauren.idx', 1, '');
+const idxBlocked = await call('POST', `/api/creators/${idxC}/performer/web/preview`, { adult: 1, body: { source: 'indexxx', url: IDX_URL } });
+expect('an Indexxx preview without a saved page answers 409 and asks for one', idxBlocked.status === 409 && /save the page/.test(idxBlocked.j?.error ?? ''));
+const idxPng = (await sharp({ create: { width: 8, height: 8, channels: 3, background: '#a33' } }).png().toBuffer()).toString('base64');
+const idxNoPic = await call('POST', `/api/creators/${idxC}/performer/web`, { adult: 1, body: { source: 'indexxx', url: IDX_URL, html: idxHtml(), images: [{ url: 'https://img.indexxx.com/images/models/other.jpg', data: idxPng }, { url: IDX_IMG, data: Buffer.from('<html>not a picture</html>').toString('base64') }, { url: IDX_IMG, data: '!!!' }, 7] } });
+expect('Indexxx: pictures for other URLs or that are not pictures are not stored', idxNoPic.status === 200 && rowsOf(idxC).length === 1 && JSON.parse(rowsOf(idxC)[0].images).length === 0);
+const idxAttach = await call('POST', `/api/creators/${idxC}/performer/refresh`, { adult: 1, body: { source: 'indexxx', html: idxHtml(), images: [{ url: IDX_IMG, data: idxPng }] } });
+const idxImages: string[] = idxAttach.status === 200 ? JSON.parse(rowsOf(idxC)[0].images) : [];
+expect('Indexxx: the profile picture comes out of the saved file', idxImages.length === 1 && /^\/m\/pf\/p\d+_\d+_0\.png$/.test(idxImages[0]) && fs.readFileSync(path.join(process.env.MEDIA_ROOT!, '_performers', path.basename(idxImages[0]))).toString('base64') === idxPng);
+const idxRefreshBare = await call('POST', `/api/creators/${idxC}/performer/refresh`, { adult: 1, body: { source: 'indexxx' } });
+expect('an Indexxx refresh without a saved page answers 409 and keeps the stored picture', idxRefreshBare.status === 409 && JSON.parse(rowsOf(idxC)[0].images).length === 1);
+// Pictures sent along for a source that downloads its own are ignored.
+const babeC2 = seed('lauren.b2', 1, '');
+const babeWithImages = await call('POST', `/api/creators/${babeC2}/performer/web`, { adult: 1, body: { source: 'babepedia', url: BABE_URL, html: babeHtml(), images: [{ url: 'https://www.babepedia.com/pics/Lauren%20Louise.jpg', data: idxPng }] } });
+expect('pictures sent with a Babepedia page are ignored: that source downloads', babeWithImages.status !== 200 || JSON.parse(rowsOf(babeC2)[0].images).length === 0);
+
+// The dialog's reader for a saved file (client/src/savedPage.ts). Chrome on
+// Android writes every part "binary": the page as raw UTF-8, a picture as
+// raw bytes, including 0x80-0x9F, which a windows-1252 decoder would remap.
+// Loaded by a computed path: the client is outside the server's rootDir.
+const savedPagePath = new URL('../../client/src/savedPage.ts', import.meta.url).href;
+const { byteString, htmlFromMhtml, imagesFromMhtml } = (await import(savedPagePath)) as {
+  byteString: (bytes: Uint8Array) => string;
+  htmlFromMhtml: (raw: string) => string | null;
+  imagesFromMhtml: (raw: string, html: string, budget: number) => { url: string; data: string }[];
+};
+const rawPicture = Buffer.from(Array.from({ length: 256 }, (_, i) => i));
+const mhtPage = `<html><body><h1>Zoë – »</h1><img src="${IDX_IMG}"><img src="https://img.indexxx.com/b.png"></body></html>`;
+const mhtPart = (type: string, location: string, body: Buffer) => Buffer.concat([Buffer.from(`------B\r\nContent-Type: ${type}\r\nContent-Transfer-Encoding: binary\r\nContent-Location: ${location}\r\n\r\n`), body, Buffer.from('\r\n')]);
+const mht = Buffer.concat([
+  Buffer.from('From: <Saved by Blink>\r\nContent-Type: multipart/related;\r\n\ttype="text/html";\r\n\tboundary="----B"\r\n\r\n'),
+  mhtPart('text/html', IDX_URL, Buffer.from(mhtPage, 'utf8')),
+  mhtPart('image/jpeg', IDX_IMG, rawPicture),
+  mhtPart('image/png', 'https://img.indexxx.com/b.png', Buffer.from('small')),
+  mhtPart('image/png', 'https://img.indexxx.com/not-on-the-page.png', rawPicture),
+  mhtPart('image/svg+xml', 'https://img.indexxx.com/c.svg', Buffer.from('<svg/>')),
+  Buffer.from('------B--\r\n'),
+]);
+const mhtRaw = byteString(new Uint8Array(mht));
+expect('a saved file is read one character per byte', mhtRaw.length === mht.length && mhtRaw.charCodeAt(mht.indexOf(rawPicture) + 0x85) === 0x85);
+expect('a binary-encoded saved page keeps its non-ASCII text', htmlFromMhtml(mhtRaw)?.trim() === mhtPage);
+const mhtImages = imagesFromMhtml(mhtRaw, mhtPage, 100_000);
+expect('pictures of a saved file: those the page shows, byte for byte, largest first', mhtImages.length === 2 && mhtImages[0].url === IDX_IMG && Buffer.from(mhtImages[0].data, 'base64').equals(rawPicture) && Buffer.from(mhtImages[1].data, 'base64').toString() === 'small');
+expect('pictures of a saved file stop at the size budget', imagesFromMhtml(mhtRaw, mhtPage, 100).length === 1 && imagesFromMhtml(mhtRaw, mhtPage, 100)[0].url === 'https://img.indexxx.com/b.png');
 
 console.log(`\n${passed} PASS, ${failed} FAIL`);
 srv.close();
