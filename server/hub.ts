@@ -37,6 +37,13 @@ export interface HubExternalId {
 }
 
 export interface HubCredit {
+  release_date?: string | null;
+  filmography?: {
+    uuid: string | null;
+    cast: string[] | null;
+    tags: string[] | null;
+    meta?: { poster?: string; image?: string; studio?: string; names?: string[]; tags?: string[] } | null;
+  };
   work_id: string;
   role: string | null;
   ord: number | null;
@@ -83,14 +90,13 @@ export interface HubWorkRow {
 }
 
 const CACHE_TTL_MS = 60_000;
-const personCache = new Map<number, { person: HubPerson; at: number }>();
+const personCache = new Map<number, { uuid: string; person: HubPerson; at: number }>();
 const worksCache = new Map<string, { rows: HubWorkRow[]; at: number }>();
 const lastFallbackLog = new Map<number, number>();
 
 function tpdbUuidOf(creatorId: number): string | null {
   const row = db.prepare("SELECT tpdb_id FROM creator_performer_meta WHERE creator_id = ? AND source = 'tpdb'").get(creatorId) as
-    | { tpdb_id: string }
-    | undefined;
+    { tpdb_id: string } | undefined;
   return row?.tpdb_id ?? null;
 }
 
@@ -101,10 +107,10 @@ function logFallback(creatorId: number, why: string): void {
   console.warn(`[hub] reads falling back to local data for creator ${creatorId}: ${why}`);
 }
 
-async function fetchJson(path: string): Promise<unknown> {
+async function fetchJson(path: string, signal = AbortSignal.timeout(config.hubTimeoutMs)): Promise<unknown> {
   const res = await fetch(`${config.hubApiBase}${path}`, {
-    signal: AbortSignal.timeout(config.hubTimeoutMs),
-    headers: { accept: 'application/json' },
+    signal,
+    headers: { accept: 'application/json', 'x-elitogram-filmography': '1' },
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
@@ -122,13 +128,22 @@ export async function hubPersonForCreator(creatorId: number): Promise<HubPerson 
   const uuid = tpdbUuidOf(creatorId);
   if (!uuid) return null;
   const hit = personCache.get(creatorId);
-  if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.person;
+  if (hit && hit.uuid === uuid && Date.now() - hit.at < CACHE_TTL_MS) return hit.person;
   try {
     const person = (await fetchJson(`/api/persons/by-external/tpdb/${encodeURIComponent(uuid)}`)) as HubPerson;
-    if (!person || typeof person !== 'object' || !person.person || typeof person.facts !== 'object') {
+    if (
+      !person ||
+      typeof person !== 'object' ||
+      !person.person?.id ||
+      !Array.isArray(person.credits) ||
+      !Array.isArray(person.external_ids) ||
+      !person.facts ||
+      typeof person.facts !== 'object'
+    ) {
       throw new Error('unexpected response shape');
     }
-    personCache.set(creatorId, { person, at: Date.now() });
+    if (tpdbUuidOf(creatorId) !== uuid) return null;
+    personCache.set(creatorId, { uuid, person, at: Date.now() });
     return person;
   } catch (e) {
     logFallback(creatorId, (e as Error).message);
@@ -233,7 +248,10 @@ function mergeMetaRow(
   const sites = byField.get('sites');
   if (Array.isArray(sites)) {
     extras.sites = sites
-      .filter((s): s is { name: string; url: string } => !!s && typeof s === 'object' && typeof (s as { name?: unknown }).name === 'string' && typeof (s as { url?: unknown }).url === 'string')
+      .filter(
+        (s): s is { name: string; url: string } =>
+          !!s && typeof s === 'object' && typeof (s as { name?: unknown }).name === 'string' && typeof (s as { url?: unknown }).url === 'string',
+      )
       .map((s) => ({ name: s.name, url: s.url }));
   }
   const studios = byField.get('studios');
@@ -287,53 +305,141 @@ export function hubMetaRows(person: HubPerson, localRows: Record<string, unknown
     );
 }
 
-/**
- * The hub person's filmography as creator_performer_works-shaped rows, or
- * null when the hub holds no credits for the person (the caller then
- * serves the local rows). Cast and tags come from each work's hub detail;
- * a work whose detail does not answer keeps its credit-summary fields.
- * Posters stay null: the hub's assets are not this app's served paths.
- * If every detail fetch fails the whole answer is null — a hub that
- * cannot answer its own work endpoints is treated as down.
- */
+// One shared pool per server process, with a single deadline per catalogue.
+// Concurrent overview and filmography requests share the same pending result.
+const parallel = 6;
+let active = 0;
+const waiting = new Set<() => void>();
+const inFlight = new Map<string, Promise<HubWorkRow[] | null>>();
+
+async function slot(signal: AbortSignal): Promise<boolean> {
+  while (active >= parallel && !signal.aborted) {
+    await new Promise<void>((resolve) => {
+      const wake = () => {
+        waiting.delete(wake);
+        signal.removeEventListener('abort', wake);
+        resolve();
+      };
+      waiting.add(wake);
+      signal.addEventListener('abort', wake, { once: true });
+    });
+  }
+  if (signal.aborted) return false;
+  active++;
+  return true;
+}
+
+function packedImage(url?: string) {
+  return typeof url === 'string' && /^https:\/\/cdn\.theporndb\.net\/[a-zA-Z0-9./_%~-]{1,2048}$/.test(url) ? url : null;
+}
+
+async function loadCredits(person: HubPerson): Promise<HubWorkRow[] | null> {
+  const credits = [
+    ...new Map(
+      person.credits.filter((c) => typeof c?.work_id === 'string' && c.work_id && (c.kind === 'movie' || c.kind === 'scene')).map((c) => [c.work_id, c]),
+    ).values(),
+  ];
+  if (!credits.length) return null;
+  const signal = AbortSignal.timeout(config.hubTimeoutMs);
+  const rows: HubWorkRow[] = [];
+  let cursor = 0,
+    successes = 0;
+  async function worker() {
+    while (cursor < credits.length && (await slot(signal))) {
+      try {
+        const c = credits[cursor++];
+        if (!c || signal.aborted) return;
+        let id = c.work_id,
+          cast: string[] = [],
+          tags: string[] = [];
+        const pack = c.filmography;
+        const meta = pack?.meta;
+        if (pack) {
+          id = pack.uuid || id;
+          cast = [...new Set([...(pack.cast ?? []), ...(meta?.names ?? [])])];
+          tags = [...new Set([...(pack.tags ?? []), ...(meta?.tags ?? [])])];
+          successes++;
+        } else try {
+          const detail = (await fetchJson('/api/works/' + encodeURIComponent(id), signal)) as HubWorkDetail;
+          if (detail.work?.id !== id) continue;
+          const external = detail.external_ids?.find((e) => e.source === 'tpdb' && e.id_type === 'uuid')?.external_id;
+          if (typeof external === 'string' && external) id = external;
+          cast = (detail.cast ?? []).map((x) => x.display_name).filter((x) => typeof x === 'string' && !!x);
+          tags = (detail.tags ?? []).map((x) => x.label).filter((x) => typeof x === 'string' && !!x);
+          successes++;
+        } catch {
+          // A single missing detail should not hide a credit summary.
+        }
+        rows.push({
+          work_id: id,
+          type: c.kind!,
+          title: typeof c.title === 'string' ? c.title : '',
+          date: c.release_date ?? (typeof c.date === 'string' ? c.date.slice(0, 10) : null),
+          site_name: c.studio || meta?.studio || null,
+          duration: c.duration_s ?? null,
+          url: null,
+          poster_path: null,
+          image_path: null,
+          poster_url: packedImage(meta?.poster),
+          image_url: packedImage(meta?.image),
+          rating: null,
+          performers: JSON.stringify(cast),
+          tags: JSON.stringify(tags),
+          fetched_at: Date.now(),
+        });
+      } finally {
+        active--;
+        waiting.values().next().value?.();
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(parallel, credits.length) }, worker));
+  // Do not publish a truncated catalogue or cache transient failures.
+  if (!successes || signal.aborted) return null;
+  if (successes === credits.length) {
+    if (worksCache.size >= 64) worksCache.delete(worksCache.keys().next().value!);
+    worksCache.set(person.person.id, { rows, at: Date.now() });
+  }
+  return rows;
+}
+
 export async function hubWorkRows(person: HubPerson): Promise<HubWorkRow[] | null> {
   if (!person.credits.length) return null;
-  const hit = worksCache.get(person.person.id);
+  const key = person.person.id;
+  const hit = worksCache.get(key);
   if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.rows;
-  let detailFailures = 0;
-  const rows = await Promise.all(
-    person.credits.map(async (c): Promise<HubWorkRow> => {
-      let cast: string[] = [];
-      let tags: string[] = [];
-      let tpdbWorkId: string | null = null;
-      try {
-        const w = (await fetchJson(`/api/works/${encodeURIComponent(c.work_id)}`)) as HubWorkDetail;
-        cast = (w.cast ?? []).map((x) => x.display_name).filter((x): x is string => typeof x === 'string' && x !== '');
-        tags = (w.tags ?? []).map((x) => x.label).filter((x): x is string => typeof x === 'string' && x !== '');
-        tpdbWorkId = w.external_ids?.find((e) => e.source === 'tpdb' && e.id_type === 'uuid')?.external_id ?? null;
-      } catch {
-        detailFailures++;
-      }
-      return {
-        work_id: tpdbWorkId ?? c.work_id,
-        type: c.kind ?? 'scene',
-        title: c.title ?? '',
-        date: c.date ? c.date.slice(0, 10) : null,
-        site_name: c.studio,
-        url: null,
-        poster_path: null,
-        image_path: null,
-        poster_url: null,
-        image_url: null,
-        duration: c.duration_s,
-        rating: null,
-        performers: JSON.stringify(cast),
-        tags: JSON.stringify(tags),
-        fetched_at: Date.now(),
-      };
-    }),
-  );
-  if (detailFailures === person.credits.length) return null;
-  worksCache.set(person.person.id, { rows, at: Date.now() });
-  return rows;
+  const current = inFlight.get(key);
+  if (current) return current;
+  const job = loadCredits(person)
+    .catch(() => null)
+    .finally(() => inFlight.delete(key));
+  inFlight.set(key, job);
+  return job;
+}
+
+// Never cache local rows with a hub person. Ownership, posters and links
+// are specific to this creator and may change between requests.
+export function mergeWorks(local: HubWorkRow[], hub: HubWorkRow[]): HubWorkRow[] {
+  const key = (w: HubWorkRow) => w.type + ':' + w.work_id;
+  const rows = new Map(local.map((w) => [key(w), w]));
+  for (const w of hub) {
+    const own = rows.get(key(w));
+    rows.set(
+      key(w),
+      own
+        ? {
+            ...own,
+            title: w.title || own.title,
+            date: w.date ?? own.date,
+            site_name: w.site_name || own.site_name,
+            duration: w.duration ?? own.duration,
+            poster_url: own.poster_url || w.poster_url,
+            image_url: own.image_url || w.image_url,
+            performers: own.performers === '[]' ? w.performers : own.performers,
+            tags: w.tags === '[]' ? own.tags : w.tags,
+          }
+        : w,
+    );
+  }
+  return [...rows.values()];
 }

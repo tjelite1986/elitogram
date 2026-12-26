@@ -64,6 +64,7 @@ const WORK_1 = {
   tags: [{ label: 'Hubtag' }],
   assets: [],
 };
+let activeDetails = 0, peakDetails = 0, fetches = 0;
 const stub = http.createServer((req, res) => {
   const url = req.url || '';
   const send = (code: number, body: unknown) => {
@@ -72,6 +73,16 @@ const stub = http.createServer((req, res) => {
   };
   if (url === '/api/persons/by-external/tpdb/uuid-hub-jane') return send(200, JANE_PERSON);
   if (url === '/api/persons/by-external/tpdb/uuid-hub-film') return send(200, FILM_PERSON);
+  if (url.startsWith('/api/works/bulk-')) {
+    fetches++;
+    peakDetails = Math.max(peakDetails, ++activeDetails);
+    const id = url.split('/').pop()!;
+    setTimeout(() => {
+      activeDetails--;
+      send(200, {work:{id}, cast:[], tags:[], external_ids:[{source:'tpdb',id_type:'uuid',external_id:'external-'+id}]});
+    }, 1);
+    return;
+  }
   if (url === '/api/works/hub-work-1') return send(200, WORK_1);
   return send(404, { error: 'not found' });
 });
@@ -231,6 +242,53 @@ const fm = await call('GET', `/api/creators/${film}/performer/tpdb/works?type=mo
 expect('a work whose detail is missing still maps from its credit summary', fm.j?.total === 1 && fm.j?.works?.[0]?.title === 'Hub Movie' && fm.j?.works?.[0]?.work_id === 'hub-work-2');
 const fcat = await call('GET', `/api/creators/${film}/performer/tpdb/works?overview=1`, { adult: 1 });
 expect('the overview catalog serves hub works newest first', fcat.j?.catalog?.length === 2 && fcat.j?.catalog?.[0]?.title === 'Hub Movie' && fcat.j?.catalog?.[1]?.title === 'Hub Scene');
+
+// Partial catalogue, overlaps and local-only artwork.
+const addWork = db.prepare(`INSERT INTO creator_performer_works
+  (creator_id,source,work_id,type,title,poster_path,fetched_at) VALUES (?,'tpdb',?,'scene',?,?,2000)`);
+addWork.run(film,'tpdb-work-1','Old title','/m/work/poster.jpg');
+addWork.run(film,'extra','Local exclusive',null);
+const co = seedCreator('costar');
+seedMeta(co,{source:'tpdb',name:'Co Star',tpdb_id:'co-uuid'});
+db.prepare("UPDATE creators SET avatar_path='profile.jpg' WHERE id=?").run(co);
+const base = '/api/creators/'+film+'/performer/tpdb/works?';
+const mixed = await call('GET',base+'overview=1',{adult:1});
+expect('union keeps both exclusive titles and one overlap',mixed.j?.catalog?.length===3 &&
+  mixed.j.catalog.some((w:any)=>w.title==='Local exclusive') && mixed.j.catalog.some((w:any)=>w.title==='Hub Movie'));
+expect('local poster survives the hub overlay', mixed.j.catalog.find((w:any)=>w.title==='Hub Scene')?.cover==='/m/work/poster.jpg');
+expect('unique co-star has a local avatar',mixed.j.portraits?.['Co Star']==='/m/ca/'+co);
+const page = await call('GET',base+'type=scene&q=exclusive&per_page=1',{adult:1});
+expect('search and totals use merged works',page.j.total===1 && page.j.scenes===2 && page.j.movies===1 && page.j.works[0].work_id==='extra');
+const poster = await call('GET',base+'type=scene&q=Hub',{adult:1});
+expect('paged list retains local artwork',poster.j.works[0].poster_url==='/m/work/poster.jpg');
+seedMeta(seedCreator('another'),{source:'tpdb',name:'Co Star',tpdb_id:'other-uuid'});
+expect('ambiguous name has no portrait',!(await call('GET',base+'overview=1',{adult:1})).j.portraits['Co Star']);
+expect('locked profile never returns portraits',(await call('GET',base+'overview=1')).status===404);
+expect('locked list stays locked',(await call('GET',base+'type=scene')).status===404);
+db.prepare("UPDATE creator_performer_meta SET tpdb_id='new-id' WHERE creator_id=?").run(film);
+const relinked = await call('GET',base+'overview=1',{adult:1});
+expect('changing TPDB link bypasses stale person cache',relinked.j.catalog.length===2 && relinked.j.catalog.some((w:any)=>w.title==='Old title'));
+
+const {hubWorkRows} = await import('../hub.js');
+const bulk = (prefix:string,n:number)=>({...FILM_PERSON,person:{id:prefix,display_name:prefix},
+  credits:Array.from({length:n},(_,i)=>({...FILM_PERSON.credits[0],work_id:'bulk-'+prefix+i}))});
+const large = bulk('large',1000);
+const started = Date.now();
+const [first,second,other] = await Promise.all([hubWorkRows(large),hubWorkRows(large),hubWorkRows(bulk('small',20))]);
+console.log('Bulk test', {fetches,peakDetails,elapsed:Date.now()-started});
+expect('1000 unique credits returned',first?.length===1000 && new Set(first.map(w=>w.work_id)).size===1000);
+expect('shared promise and second profile',first===second && other?.length===20 && fetches===1020);
+expect('at most six simultaneous work lookups globally',peakDetails>0 && peakDetails<=6);
+await hubWorkRows(large);
+expect('warm cache makes no detail calls',fetches===1020);
+
+const packed = bulk('packed',1000);
+const before = fetches;
+const fast = await hubWorkRows({...packed, credits: packed.credits.map((c,i)=>({...c,filmography:{
+  uuid:'packed-'+i,cast:['A'],tags:null,meta:{names:['A','B'],tags:['T'],poster:'https://cdn.theporndb.net/test.jpg',image:'https://wrong.example/test.jpg'}
+}}))});
+expect('packed catalogue avoids all work requests',fast?.length===1000 && before===fetches);
+expect('packed poster allowlist and metadata',fast?.[0].poster_url==='https://cdn.theporndb.net/test.jpg' && fast[0].image_url===null && fast[0].performers==='["A","B"]' && fast[0].tags==='["T"]');
 
 // --- No link: pure local path ----------------------------------------------------
 const nl = await call('GET', '/api/creators/nolink', { adult: 1 });

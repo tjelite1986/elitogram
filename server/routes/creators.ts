@@ -18,7 +18,7 @@ import { squareAvatar } from '../jobs/maintenance.js';
 import { cachePerformerImages, fetchPerformerImage, onPerformerImgHost, removePerformerImageFiles, performerImageFile } from '../media/performerImages.js';
 import { startWorkImageCaching, removeWorkImageFiles, uniqueImageStamp } from '../media/workImages.js';
 import { acceptsSavedPage, getWebPerformer, isWebSource, MAX_GALLERIES, parseSavedPage, parseWebUrl, WEB_SOURCES, WebSourceError, type WebGallery, type WebMeta } from '../websources.js';
-import { hubMetaRows, hubPersonForCreator, hubWorkRows } from '../hub.js';
+import { hubMetaRows, hubPersonForCreator, hubWorkRows, mergeWorks } from '../hub.js';
 
 export const creators = Router();
 
@@ -477,6 +477,8 @@ creators.get(
     if (c.adult && !c.limited && Array.isArray(json.performers)) {
       const person = await hubPersonForCreator(c.id);
       if (person) {
+        const current = loadCreator(req, req.params.handle);
+        if (!current.adult || current.id !== c.id) throw new HttpError(409, 'Profile changed');
         const localRows = db
           .prepare(`SELECT * FROM creator_performer_meta WHERE creator_id = ? ORDER BY ${SOURCE_ORDER}`)
           .all(c.id) as Record<string, unknown>[];
@@ -1889,13 +1891,17 @@ creators.get(
   requirePerm('profiles'),
   ah(async (req, res) => {
     const c = loadCreatorById(req, intParam(req.params.id));
-    // Metadata Hub reads (HUB_READS): a linked performer whose hub person
-    // carries credits serves its filmography from the hub; no hub credits
-    // (the common case today) or any hub failure keeps the local rows.
+    const link = tpdbLinkRow(c.id);
+    if (!c.adult || !adultUnlocked(req) || (req.query.overview === '1' && !link)) throw new HttpError(404, 'Profile not found');
     const hubPerson = await hubPersonForCreator(c.id);
-    const hubWorks = hubPerson ? await hubWorkRows(hubPerson) : null;
+    const remote = hubPerson ? await hubWorkRows(hubPerson) : null;
+    // A profile may have been relinked while the remote requests were pending.
+    if (!loadCreatorById(req, c.id).adult || tpdbLinkRow(c.id)?.tpdb_id !== link?.tpdb_id)
+      throw new HttpError(409, 'Profile link changed');
+    const hubWorks = remote ? mergeWorks(db.prepare(
+      "SELECT * FROM creator_performer_works WHERE creator_id = ? AND source = 'tpdb' ORDER BY work_id"
+    ).all(c.id) as WorkRow[], remote) : null;
     if (req.query.overview === '1') {
-      if (!c.adult || !adultUnlocked(req) || !tpdbLinkRow(c.id)) throw new HttpError(404, 'Profile not found');
       const matches = db.prepare(`SELECT w.work_id, w.kind, MIN(p.id) AS post
         ${POST_FROM} JOIN post_works w ON w.post_id = p.id AND w.creator_id = p.creator_id
         WHERE p.creator_id = ? AND w.source = 'tpdb' AND ${visible(req)}
@@ -1905,10 +1911,26 @@ creators.get(
         ? [...hubWorks].sort((a, b) => (b.date ?? '').localeCompare(a.date ?? '') || a.work_id.localeCompare(b.work_id))
         : (db.prepare(`SELECT work_id,type,title,date,performers,poster_path,image_path,poster_url,image_url
         FROM creator_performer_works WHERE creator_id = ? AND source = 'tpdb' ORDER BY date DESC, work_id`).all(c.id) as WorkRow[]);
-      res.set('Cache-Control', 'private, no-store').json({catalog: works.map(w => ({
-        title:w.title, type:w.type, year:w.date?.slice(0,4), cast:parseStringArray(w.performers),
-        cover:w.poster_path || w.image_path || w.poster_url || w.image_url, post:local.get(w.type + ':' + w.work_id)
-      }))});
+      const names = new Set<string>();
+      const catalog = works.map(w => {
+        const cast = parseStringArray(w.performers);
+        for (const n of cast) names.add(n);
+        return {
+          title:w.title, type:w.type, year:w.date?.slice(0,4), cast,
+          cover:w.poster_path || w.image_path || w.poster_url || w.image_url, post:local.get(w.type + ':' + w.work_id)
+        };
+      });
+      // Only local, unlocked profiles with a unique, exact TPDB display name.
+      // No automatic identity links are created from names.
+      const portraits = new Map<string, string>();
+      if (names.size) {
+        const matches = db.prepare(`SELECT m.name, MIN(c.id) AS id
+          FROM creator_performer_meta m JOIN creators c ON c.id=m.creator_id
+          WHERE m.source='tpdb' AND c.deleted=0 AND c.adult=1
+          GROUP BY m.name HAVING COUNT(*)=1 AND MIN(c.id)<>? AND MIN(c.avatar_path) IS NOT NULL`).all(c.id) as {name:string;id:number}[];
+        for (const row of matches) if (names.has(row.name)) portraits.set(row.name, '/m/ca/' + row.id);
+      }
+      res.set('Cache-Control', 'private, no-store').json({catalog, portraits:Object.fromEntries(portraits)});
       return;
     }
     const page = Math.max(1, intParam(req.query.page ? String(req.query.page) : '1'));
