@@ -15,7 +15,7 @@ import { tpdb, tpdbPerformerUrl, TpdbError, type PerformerMeta } from '../tpdb.j
 import { thenude, thenudeCovers, parseThenudeUrl, parseThenudeCoverUrl, parseThenudeFavouritesUrl, ThenudeError, type ThenudeMeta, type ThenudeFavouriteRow } from '../thenude.js';
 import { tpdbStatus } from './tpdb.js';
 import { squareAvatar } from '../jobs/maintenance.js';
-import { cachePerformerImages, removePerformerImageFiles, performerImageFile } from '../media/performerImages.js';
+import { cachePerformerImages, fetchPerformerImage, onPerformerImgHost, removePerformerImageFiles, performerImageFile } from '../media/performerImages.js';
 import { startWorkImageCaching, removeWorkImageFiles, uniqueImageStamp } from '../media/workImages.js';
 import { acceptsSavedPage, getWebPerformer, isWebSource, MAX_GALLERIES, parseSavedPage, parseWebUrl, WEB_SOURCES, WebSourceError, type WebGallery, type WebMeta } from '../websources.js';
 import { hubMetaRows, hubPersonForCreator, hubWorkRows } from '../hub.js';
@@ -996,9 +996,8 @@ async function storePerformerMetaNow(c: any, meta: StoredPerformer, basedOn?: Li
   if (!c.avatar_path && meta.image_url) {
     const tmp = mediaAbs(`${APP_DIRS.tmp}/performer-${c.id}-${Date.now()}`);
     try {
-      const r = await fetch(meta.image_url, { signal: AbortSignal.timeout(30_000) });
-      const buf = Buffer.from(await r.arrayBuffer());
-      if (!r.ok || !/^image\//.test(r.headers.get('content-type') ?? '') || buf.length > 10 * 1024 * 1024) throw new Error(`performer picture: HTTP ${r.status}`);
+      const buf = await fetchPerformerImage(meta.image_url, { timeoutMs: 30_000 });
+      if (!buf) throw new Error('performer picture: not downloaded');
       await fsp.writeFile(tmp, buf);
       const rel = await squareAvatar(tmp, `c${c.id}`);
       db.prepare("UPDATE creators SET avatar_path = ?, avatar_source = 'profile' WHERE id = ? AND avatar_path IS NULL").run(rel, c.id);
@@ -1379,8 +1378,6 @@ async function loadFavourites(req: Request): Promise<ThenudeFavouriteRow[]> {
 // image before they are served, and the route needs the profiles
 // permission with 18+ unlocked, like every other performer read.
 
-const PREVIEW_IMG_HOSTS = ['theporndb.net', 'thenude.com', 'iafd.com', 'boobpedia.com', 'adultfilmdatabase.com', 'europornstar.com', 'pornteengirl.com', 'eurobabeindex.com', 'babepedia.com', 'tiktokcdn.com', 'tiktokcdn-eu.com', 'tiktokcdn-us.com'];
-
 function previewImgUrl(raw: string): URL | null {
   let u: URL;
   try {
@@ -1389,8 +1386,7 @@ function previewImgUrl(raw: string): URL | null {
     return null;
   }
   if (u.protocol !== 'https:' || u.username || u.password) return null;
-  const host = u.hostname.toLowerCase();
-  return PREVIEW_IMG_HOSTS.some((d) => host === d || host.endsWith(`.${d}`)) ? u : null;
+  return onPerformerImgHost(u.hostname) ? u : null;
 }
 
 creators.get(
@@ -1991,11 +1987,8 @@ creators.post(
     } else if (row.image_url && image === row.image_url) {
       tmp = mediaAbs(`${APP_DIRS.tmp}/performer-avatar-${c.id}-${Date.now()}`);
       try {
-        const r = await fetch(image, { signal: AbortSignal.timeout(30_000), headers: { 'User-Agent': 'Elitogram performer metadata' } });
-        const buf = Buffer.from(await r.arrayBuffer());
-        if (!r.ok || !/^image\//.test(r.headers.get('content-type') ?? '') || !buf.length || buf.length > 10 * 1024 * 1024) {
-          throw new HttpError(502, 'That picture could not be downloaded');
-        }
+        const buf = await fetchPerformerImage(image, { timeoutMs: 30_000 });
+        if (!buf) throw new HttpError(502, 'That picture could not be downloaded');
         const sniffed = sniffBuffer(buf);
         if (!sniffed || sniffed.kind !== 'image') throw new HttpError(502, 'That URL did not answer with a picture');
         await fsp.mkdir(mediaAbs(APP_DIRS.tmp), { recursive: true });

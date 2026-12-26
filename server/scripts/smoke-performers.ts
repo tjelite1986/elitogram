@@ -72,6 +72,7 @@ const janeDetail = () => ({
   site_performers: [{ site: { name: 'Example Studio' } }, { site: { name: 'Example Studio' } }, { site: { name: 'Other Studio' } }],
 });
 const seenAuth: (string | undefined)[] = [];
+let offHostHits = 0;
 const stub = http.createServer((req, res) => {
   seenAuth.push(req.headers.authorization);
   const url = new URL(req.url || '/', 'http://stub');
@@ -82,6 +83,25 @@ const stub = http.createServer((req, res) => {
   if (url.pathname === '/img/good.jpg' || url.pathname === '/img/good2.jpg') {
     res.writeHead(200, { 'content-type': 'image/jpeg' });
     return res.end(url.pathname.endsWith('good2.jpg') ? JPEG2 : JPEG);
+  }
+  // Redirecting pictures: one stays on this host, one leaves it for the
+  // same server under another host name, one never stops redirecting.
+  if (url.pathname === '/img/redir-same.jpg') {
+    res.writeHead(302, { location: '/img/good.jpg' });
+    return res.end();
+  }
+  if (url.pathname === '/img/redir-off.jpg') {
+    res.writeHead(302, { location: `http://localhost:${stubPort}/img/off-host-target.jpg` });
+    return res.end();
+  }
+  if (url.pathname === '/img/off-host-target.jpg') {
+    offHostHits++;
+    res.writeHead(200, { 'content-type': 'image/jpeg' });
+    return res.end(JPEG);
+  }
+  if (url.pathname === '/img/redir-loop.jpg') {
+    res.writeHead(302, { location: '/img/redir-loop.jpg' });
+    return res.end();
   }
   if (url.pathname === '/img/not-image.jpg') {
     res.writeHead(200, { 'content-type': 'text/html' });
@@ -285,6 +305,52 @@ expect('the 503 says plainly that TPDB is not configured', String(unconfSearch.j
 const unconfAttach = await call('POST', `/api/creators/${janeA}/performer`, { adult: 1, body: { tpdbId: 'uuid-jane' } });
 expect('attach without a key answers 503', unconfAttach.status === 503);
 process.env.TPDB_API_KEY = FAKE_KEY;
+
+// --- Picture downloads re-check every redirect hop --------------------------------
+{
+  const { cachePerformerImages } = await import('../media/performerImages.js');
+  const base = `http://127.0.0.1:${stubPort}/img`;
+  const same = await cachePerformerImages(9001, [`${base}/redir-same.jpg`], 1);
+  expect('a picture that redirects on its own host is cached', same.length === 1);
+  const off = await cachePerformerImages(9001, [`${base}/redir-off.jpg`], 2);
+  expect('a picture that redirects off its host is not cached', off.length === 0);
+  expect('the off-host redirect target is never requested', offHostHits === 0);
+  const loop = await cachePerformerImages(9001, [`${base}/redir-loop.jpg`], 3);
+  expect('a picture that keeps redirecting is given up on', loop.length === 0);
+
+  // https hops, through an injected fetch: the start host and the performer
+  // sources' image hosts are followed, anything else is refused unfetched.
+  const asked: string[] = [];
+  const routes: Record<string, string | null> = {
+    'https://pics.example.test/to-evil.jpg': 'https://evil.example.net/x.jpg',
+    'https://pics.example.test/to-local.jpg': `http://127.0.0.1:${stubPort}/img/good.jpg`,
+    'https://pics.example.test/to-source.jpg': 'https://cdn.theporndb.net/x.jpg',
+    'https://pics.example.test/to-self.jpg': 'https://pics.example.test/final.jpg',
+    'https://pics.example.test/to-lookalike.jpg': 'https://eviltheporndb.net/x.jpg',
+    'https://cdn.theporndb.net/x.jpg': null,
+    'https://pics.example.test/final.jpg': null,
+  };
+  const fake = (async (input: any, init?: any) => {
+    const u = String(input);
+    asked.push(u);
+    if (init?.redirect !== 'manual') throw new Error('redirects must be handled by hand');
+    if (!(u in routes)) throw new Error(`unexpected fetch ${u}`);
+    const loc = routes[u];
+    return loc ? new Response(null, { status: 302, headers: { location: loc } }) : new Response(JPEG, { status: 200, headers: { 'content-type': 'image/jpeg' } });
+  }) as typeof fetch;
+  const got = await cachePerformerImages(
+    9001,
+    ['to-evil', 'to-local', 'to-source', 'to-self', 'to-lookalike'].map((n) => `https://pics.example.test/${n}.jpg`),
+    4,
+    fake,
+  );
+  expect('https redirects to the start host or a source image host are cached', got.length === 2);
+  expect(
+    'https redirects to a foreign host, a lookalike host or plain http are never requested',
+    !asked.some((u) => !u.startsWith('https://pics.example.test/') && u !== 'https://cdn.theporndb.net/x.jpg'),
+  );
+  expect('both allowed redirect targets were requested', asked.includes('https://cdn.theporndb.net/x.jpg') && asked.includes('https://pics.example.test/final.jpg'));
+}
 
 srv.close();
 stub.close();

@@ -32,15 +32,74 @@ export function performerImageFile(servedPath: string): string | null {
   return m && PERFORMER_IMAGE_FILE.test(m[1]) ? m[1] : null;
 }
 
-function fetchable(raw: string): boolean {
+/**
+ * Hosts the performer sources serve their pictures from (a host itself or
+ * any subdomain). The preview proxy fetches from these only; a download
+ * that starts elsewhere may still be redirected onto one of them.
+ */
+export const PERFORMER_IMG_HOSTS = ['theporndb.net', 'thenude.com', 'iafd.com', 'boobpedia.com', 'adultfilmdatabase.com', 'europornstar.com', 'pornteengirl.com', 'eurobabeindex.com', 'babepedia.com', 'tiktokcdn.com', 'tiktokcdn-eu.com', 'tiktokcdn-us.com'];
+
+export function onPerformerImgHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return PERFORMER_IMG_HOSTS.some((d) => host === d || host.endsWith(`.${d}`));
+}
+
+const MAX_REDIRECTS = 3;
+
+function fetchableUrl(raw: string): URL | null {
   try {
     const u = new URL(raw);
-    if (u.username || u.password) return false;
-    if (u.protocol === 'https:') return !!u.hostname;
-    return u.protocol === 'http:' && ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(u.hostname);
+    if (u.username || u.password) return null;
+    if (u.protocol === 'https:') return u.hostname ? u : null;
+    return u.protocol === 'http:' && ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(u.hostname) ? u : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+/**
+ * Whether a redirect from the picture's first URL may be followed to
+ * `next`. A source decides where a download starts, but not where it ends:
+ * a hop must stay on the starting host or land on a performer source's
+ * image host. The loopback stub (plain http) may only redirect to itself,
+ * port included, so a redirect never reaches another local service.
+ */
+function redirectAllowed(start: URL, next: URL): boolean {
+  if (next.protocol !== 'https:') return start.protocol === 'http:' && next.host === start.host;
+  if (start.protocol !== 'https:') return false;
+  return next.hostname.toLowerCase() === start.hostname.toLowerCase() || onPerformerImgHost(next.hostname);
+}
+
+/**
+ * Downloads one performer picture and returns its bytes, or null when it
+ * is refused or will not download. Redirects are followed by hand so that
+ * every hop is checked like the first URL; the caller still sniffs the
+ * bytes before storing them.
+ */
+export async function fetchPerformerImage(
+  raw: string,
+  opts: { timeoutMs?: number; fetchImpl?: typeof fetch } = {},
+): Promise<Buffer | null> {
+  const start = fetchableUrl(raw);
+  if (!start) return null;
+  const doFetch = opts.fetchImpl ?? fetch;
+  const signal = AbortSignal.timeout(opts.timeoutMs ?? TIMEOUT_MS);
+  let url = start;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const res = await doFetch(url.toString(), { redirect: 'manual', signal, headers: { 'User-Agent': 'Elitogram performer metadata' } });
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('location');
+      const next = loc ? fetchableUrl(new URL(loc, url).toString()) : null;
+      if (!next || !redirectAllowed(start, next)) return null;
+      url = next;
+      continue;
+    }
+    if (!res.ok) return null;
+    if (!/^image\//.test(res.headers.get('content-type') ?? '')) return null;
+    const buf = Buffer.from(await res.arrayBuffer());
+    return buf.length && buf.length <= MAX_IMAGE_BYTES ? buf : null;
+  }
+  return null;
 }
 
 /**
@@ -58,14 +117,9 @@ export async function cachePerformerImages(
   const served: string[] = [];
   const list = [...new Set(urls)].slice(0, MAX_PERFORMER_IMAGES);
   for (let i = 0; i < list.length; i++) {
-    const url = list[i];
-    if (!fetchable(url)) continue;
     try {
-      const res = await fetchImpl(url, { signal: AbortSignal.timeout(TIMEOUT_MS), headers: { 'User-Agent': 'Elitogram performer metadata' } });
-      if (!res.ok) continue;
-      if (!/^image\//.test(res.headers.get('content-type') ?? '')) continue;
-      const buf = Buffer.from(await res.arrayBuffer());
-      if (!buf.length || buf.length > MAX_IMAGE_BYTES) continue;
+      const buf = await fetchPerformerImage(list[i], { fetchImpl });
+      if (!buf) continue;
       const sniffed = sniffBuffer(buf);
       if (!sniffed || sniffed.kind !== 'image') continue;
       const name = `p${creatorId}_${stamp}_${served.length}${sniffed.ext}`;
