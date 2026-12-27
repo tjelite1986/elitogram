@@ -18,7 +18,8 @@ import { squareAvatar } from '../jobs/maintenance.js';
 import { cachePerformerImages, fetchPerformerImage, onPerformerImgHost, removePerformerImageFiles, performerImageFile } from '../media/performerImages.js';
 import { startWorkImageCaching, removeWorkImageFiles, uniqueImageStamp } from '../media/workImages.js';
 import { acceptsSavedPage, takesSavedImages, getWebPerformer, isWebSource, MAX_GALLERIES, parseSavedPage, parseWebUrl, WEB_SOURCES, WebSourceError, type WebGallery, type WebMeta } from '../websources.js';
-import { hubMetaRows, hubPersonForCreator, hubWorkRows } from '../hub.js';
+import { hubIdentitySiblings, hubMetaRows, hubPersonForCreator, hubWorkRows } from '../hub.js';
+import { config } from '../config.js';
 
 export const creators = Router();
 
@@ -67,6 +68,31 @@ function loadCreator(req: Request, handle: string, { allowLimited = false } = {}
   // only through a post of that scope that mentions it.
   if (scope && !db.prepare(`SELECT 1 FROM creators c WHERE c.id = ? AND ${mentionOriginVisibleSql(req)}`).get(c.id)) throw new HttpError(404, 'Profile not found');
   return c;
+}
+
+/**
+ * Unified Identity (HUB_IDENTITY): the other local profiles the hub holds as
+ * the same person as this one, limited to those this request may open as a
+ * full profile. Each goes through loadCreator, so the 18+ lock and the scope
+ * hide a sibling exactly as they hide its own profile page. A limited profile
+ * names nothing else, so it lists no siblings. Read-time only: nothing local
+ * is linked, moved or stored.
+ */
+async function linkedCreators(req: Request, c: any): Promise<any[]> {
+  if (!config.hubIdentity || c.limited) return [];
+  const ids = await hubIdentitySiblings(c.id);
+  if (!ids || ids.length === 0) return [];
+  const out: any[] = [];
+  for (const id of ids) {
+    const row = db.prepare('SELECT handle FROM creators WHERE id = ? AND deleted = 0').get(id) as { handle: string } | undefined;
+    if (!row) continue;
+    try {
+      out.push(loadCreator(req, row.handle));
+    } catch (err) {
+      if (!(err instanceof HttpError)) throw err;
+    }
+  }
+  return out.sort((x, y) => String(x.handle).localeCompare(String(y.handle)));
 }
 
 function parseStringArray(json: unknown): string[] {
@@ -485,12 +511,22 @@ creators.get(
         json.performer = merged[0] ?? null;
       }
     }
+    // Unified Identity: with the flag off the field is absent and the
+    // response is exactly the one above.
+    if (config.hubIdentity) {
+      json.linked = (await linkedCreators(req, c)).map((s) => ({ handle: s.handle, display_name: s.display_name, adult: !!s.adult }));
+    }
     res.json(json);
   }),
 );
 
-creators.get('/creators/:handle/posts', (req, res) => {
+creators.get('/creators/:handle/posts', ah(async (req, res) => {
   const c = loadCreator(req, req.params.handle, { allowLimited: true });
+  // ?combined=1 (Unified Identity) lists the posts of this profile and of the
+  // linked profiles this request may open; every post still passes visible().
+  const group: any[] = req.query.combined === '1' && config.hubIdentity ? [c, ...(await linkedCreators(req, c))] : [c];
+  const ids = group.map((g) => g.id as number);
+  const marks = ids.map(() => '?').join(',');
   const cur = cursorSql(parseCursor(req.query.cursor));
   const limit = 36;
   // ?stacked=1 keeps only posts with more than one item, so the stacks of
@@ -504,7 +540,7 @@ creators.get('/creators/:handle/posts', (req, res) => {
   // A match is 18+ data of an 18+ profile: without 18+ unlocked, or on a
   // profile that is not 18+ (any longer), it is as if nothing were matched.
   // It also counts only while the post is still this profile's.
-  const matches = !!c.adult && adultUnlocked(req);
+  const matches = group.some((g) => !!g.adult) && adultUnlocked(req);
   const matched = 'EXISTS (SELECT 1 FROM post_works w WHERE w.post_id = p.id AND w.creator_id = p.creator_id';
   if (kind === 'image' || kind === 'video') {
     only += ` AND EXISTS (SELECT 1 FROM media m WHERE m.post_id = p.id AND m.kind = '${kind}')`;
@@ -513,8 +549,8 @@ creators.get('/creators/:handle/posts', (req, res) => {
     only += matches ? ` AND ${matched} AND w.kind = '${kind}')` : ' AND 0';
   }
   const rows = db
-    .prepare(`SELECT p.id, p.created_at ${POST_FROM} WHERE p.creator_id = ? AND ${visible(req)} ${only} AND ${cur.sql} ORDER BY p.created_at DESC, p.id DESC LIMIT ${limit}`)
-    .all(c.id, ...cur.args) as any[];
+    .prepare(`SELECT p.id, p.created_at ${POST_FROM} WHERE p.creator_id IN (${marks}) AND ${visible(req)} ${only} AND ${cur.sql} ORDER BY p.created_at DESC, p.id DESC LIMIT ${limit}`)
+    .all(...ids, ...cur.args) as any[];
   const items = gridTiles(rows);
   // An owned scene or movie is shown as its work, not as a bare file: the
   // tile carries the matched title, year, studio and the work's picture
@@ -524,9 +560,9 @@ creators.get('/creators/:handle/posts', (req, res) => {
       .prepare(
         `SELECT pw.post_id, pw.work_id, pw.kind, pw.title, w.date, w.site_name, w.poster_path, w.image_path, w.poster_url, w.image_url
          FROM post_works pw LEFT JOIN creator_performer_works w ON w.creator_id = pw.creator_id AND w.source = pw.source AND w.work_id = pw.work_id
-         WHERE pw.creator_id = ? AND pw.post_id IN (${items.map(() => '?').join(',')})`,
+         WHERE pw.creator_id IN (${marks}) AND pw.post_id IN (${items.map(() => '?').join(',')})`,
       )
-      .all(c.id, ...items.map((t: any) => t.id)) as any[];
+      .all(...ids, ...items.map((t: any) => t.id)) as any[];
     const byPost = new Map(works.map((w) => [w.post_id, w]));
     for (const t of items as any[]) {
       const w = byPost.get(t.id);
@@ -537,7 +573,7 @@ creators.get('/creators/:handle/posts', (req, res) => {
     }
   }
   res.json({ items, next: nextCursor(rows, limit) });
-});
+}));
 
 // Posts of other authors whose caption mentions this creator (Grabbit 3.0.3).
 // Same files, same posts: only the post_mentions row ties them here.

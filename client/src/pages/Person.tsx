@@ -141,6 +141,8 @@ export interface Creator {
   performer?: PerformerMeta | null;
   /** One link per source (TPDB first); `performer` mirrors the first. */
   performers?: PerformerMeta[];
+  /** Other local profiles of the same person (Unified Identity); absent when the feature is off. */
+  linked?: { handle: string; display_name: string; adult: boolean }[];
 }
 
 type MediaKind = 'image' | 'video' | 'scene' | 'movie';
@@ -166,6 +168,7 @@ export function Person() {
   const [unstacking, setUnstacking] = useState(false);
   const [onlyStacks, setOnlyStacks] = useState(false);
   const [sourceTab, setSourceTab] = useState('all');
+  const [ownOnly, setOwnOnly] = useState(false);
   const [params, setParams] = useSearchParams();
   const linkedSources = c ? (c.performers?.length ? c.performers : c.performer ? [c.performer] : []) : null;
   const hasWorks = !!linkedSources?.some((p) => p.source === 'tpdb');
@@ -184,7 +187,12 @@ export function Person() {
     setParams(p, { replace: true });
     setSelected([]);
   };
-  const grid = useInfinite<Tile>(tab === 'media' ? `/api/creators/${encodeURIComponent(handle)}/posts?kind=${mediaKind}${onlyStacks ? '&stacked=1' : ''}` : null);
+  // Linked profiles of the same person are shown as one grid. Selecting works
+  // on this profile's own posts, so the grid is this profile only meanwhile.
+  const sameHandle = c?.handle.toLowerCase() === handle.toLowerCase();
+  const linked = (sameHandle && c?.linked) || [];
+  const combined = linked.length > 0 && !ownOnly && !selecting;
+  const grid = useInfinite<Tile>(tab === 'media' ? `/api/creators/${encodeURIComponent(handle)}/posts?kind=${mediaKind}${onlyStacks ? '&stacked=1' : ''}${combined ? '&combined=1' : ''}` : null);
   const nav = useNavigate();
   const toast = useToast();
   const confirm = useConfirm();
@@ -363,6 +371,17 @@ export function Person() {
     <div className="page universe" data-kind={mediaKind} data-tab={tab}>
       <Universe key={c.id + ':' + bust} c={c} sources={performers} tab={tab!} kind={mediaKind} change={setTab}
         bust={bust} follow={follow} edit={() => setEditing(true)} />
+      {linked.length > 0 && (
+        <div className="uvTools hint">
+          <span>Same person:</span>
+          {linked.map((l, i) => (
+            <span key={l.handle}>
+              <Link to={`/u/${encodeURIComponent(l.handle)}`} title={l.display_name || l.handle}>@{l.handle}</Link>
+              {i < linked.length - 1 ? ',' : ''}
+            </span>
+          ))}
+        </div>
+      )}
       {tab === 'profile' && (
       <div className="profile-meta">
         <h2 className="uvTitle">Källor</h2>
@@ -443,6 +462,11 @@ export function Person() {
         <div className="uvTools">
           <h2 className="uvTitle">{mediaNames[mediaKind]}</h2>
           {ownedWork && (['scene','movie'] as const).map(kind => <button key={kind} className={`btn small ${mediaKind===kind?'':'secondary'}`} onClick={()=>setTab({kind})}>{kind==='scene'?'Scener':'Filmer'}</button>)}
+          {linked.length > 0 && (
+            <button className={`btn small${ownOnly || selecting ? '' : ' secondary'}`} aria-pressed={ownOnly || selecting} disabled={selecting} onClick={() => setOwnOnly(!ownOnly)}>
+              This profile only
+            </button>
+          )}
         </div>
       )}
       {tab === 'media' && can('profiles') && (
