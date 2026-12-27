@@ -410,7 +410,7 @@ function resolvePaths(keys: string[]): string[] {
   let count = 0;
   for (const key of keys) {
     const part = `key=${encodeURIComponent(key)}`;
-    if (count > 0 && (count >= RESOLVE_MAX_KEYS || query.length + 1 + part.length + 1 > room)) {
+    if (count > 0 && (count >= RESOLVE_MAX_KEYS || query.length + 1 + part.length + 1 >= room)) {
       paths.push(`${RESOLVE_PATH}?${query}`);
       query = '';
       count = 0;
