@@ -80,5 +80,8 @@ export const config = {
   hubReads: env('HUB_READS', 'off') === 'on',
   hubApiBase: env('HUB_API_BASE', 'http://192.168.0.143:8091').replace(/\/$/, ''),
   hubTimeoutMs: Number(env('HUB_TIMEOUT_MS', '2500')),
+  // Read token for a hub that requires authenticated reads (Metadata Hub
+  // 1.1). Empty keeps anonymous reads. Never logged.
+  hubApiToken: env('HUB_API_TOKEN', '').trim(),
   staticDir: path.resolve(env('STATIC_DIR', './dist/client')),
 };
