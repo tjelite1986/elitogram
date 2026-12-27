@@ -101,10 +101,18 @@ function logFallback(creatorId: number, why: string): void {
   console.warn(`[hub] reads falling back to local data for creator ${creatorId}: ${why}`);
 }
 
+// The read token goes to the configured hub only: a redirect is an error,
+// so the header cannot travel to another host. A value that is not one
+// printable word is never sent.
+const hubHeaders: Record<string, string> = /^[\x21-\x7e]{1,300}$/.test(config.hubApiToken)
+  ? { accept: 'application/json', authorization: `Bearer ${config.hubApiToken}` }
+  : { accept: 'application/json' };
+
 async function fetchJson(path: string): Promise<unknown> {
   const res = await fetch(`${config.hubApiBase}${path}`, {
     signal: AbortSignal.timeout(config.hubTimeoutMs),
-    headers: { accept: 'application/json' },
+    redirect: 'error',
+    headers: hubHeaders,
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();

@@ -64,12 +64,17 @@ const WORK_1 = {
   tags: [{ label: 'Hubtag' }],
   assets: [],
 };
+// The stub answers like a hub with required read tokens: no token, no data.
+const HUB_TOKEN = 'mh1.c_smoke.NotARealToken';
+const stubAuth: (string | undefined)[] = [];
 const stub = http.createServer((req, res) => {
   const url = req.url || '';
   const send = (code: number, body: unknown) => {
     res.writeHead(code, { 'content-type': 'application/json' });
     res.end(JSON.stringify(body));
   };
+  stubAuth.push(req.headers.authorization);
+  if (req.headers.authorization !== `Bearer ${HUB_TOKEN}`) return send(401, { error: 'authentication required' });
   if (url === '/api/persons/by-external/tpdb/uuid-hub-jane') return send(200, JANE_PERSON);
   if (url === '/api/persons/by-external/tpdb/uuid-hub-film') return send(200, FILM_PERSON);
   if (url === '/api/works/hub-work-1') return send(200, WORK_1);
@@ -82,6 +87,7 @@ const stubPort = (stub.address() as any).port;
 // their config) are imported.
 process.env.HUB_READS = 'on';
 process.env.HUB_API_BASE = `http://127.0.0.1:${stubPort}`;
+process.env.HUB_API_TOKEN = ` ${HUB_TOKEN}\n`;
 
 const { db } = await import('../db/index.js');
 const { creators } = await import('../routes/creators.js');
@@ -236,6 +242,7 @@ expect('the overview catalog serves hub works newest first', fcat.j?.catalog?.le
 const nl = await call('GET', '/api/creators/nolink', { adult: 1 });
 expect('an unlinked creator renders normally', nl.status === 200 && nl.j?.performer === null && Array.isArray(nl.j?.performers) && nl.j.performers.length === 0);
 
+expect('every hub request carried the read token', stubAuth.length > 0 && stubAuth.every((a) => a === `Bearer ${HUB_TOKEN}`));
 // --- Hub down: local fallback ------------------------------------------------------
 await new Promise<void>((resolve) => stub.close(() => resolve()));
 const dp = await call('GET', '/api/creators/hubdown', { adult: 1 });
