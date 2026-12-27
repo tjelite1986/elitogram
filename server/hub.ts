@@ -391,7 +391,8 @@ function identityKeys(audience: HubAudience): { key: string; creatorId: number }
     )
     .all() as { id: number; ig_handle: string | null; tiktok_handle: string | null; tpdb_id: string | null }[];
   for (const r of rows) {
-    out.push({ key: `elitogram:${r.id}`, creatorId: r.id });
+    // The hub keys an Elitogram creator as "creator:<id>" (source elitogram), since the 1.0 performer import.
+    out.push({ key: `elitogram:creator:${r.id}`, creatorId: r.id });
     if (r.tpdb_id && audience === 'adult') out.push({ key: `tpdb:${r.tpdb_id}`, creatorId: r.id });
     const ig = accountHandle(r.ig_handle);
     if (ig) out.push({ key: `instagram:${ig}`, creatorId: r.id });

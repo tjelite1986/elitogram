@@ -210,14 +210,14 @@ for (let round = 0; round < 10; round++) {
 const linkAll = () => {
   hubLinks.clear();
   hubLinks.set('instagram:alice.ig', 'identity-alice');
-  hubLinks.set(`elitogram:${alice2}`, 'identity-alice');
+  hubLinks.set(`elitogram:creator:${alice2}`, 'identity-alice');
   hubLinks.set(`tpdb:${UUID_X}`, 'identity-alice');
-  hubLinks.set(`elitogram:${gone}`, 'identity-alice');
+  hubLinks.set(`elitogram:creator:${gone}`, 'identity-alice');
   // Two different identities for one creator: ambiguous.
-  hubLinks.set(`elitogram:${amb}`, 'identity-alice');
+  hubLinks.set(`elitogram:creator:${amb}`, 'identity-alice');
   hubLinks.set('instagram:amb.ig', 'identity-other');
   hubLinks.set('tiktok:bob.tt', 'identity-bob');
-  hubLinks.set(`elitogram:${bob2}`, 'identity-bob');
+  hubLinks.set(`elitogram:creator:${bob2}`, 'identity-bob');
 };
 linkAll();
 
@@ -259,7 +259,7 @@ expect('every request URL stayed under 6000 characters', firstLoad.every((s) => 
 const sentKeys = firstLoad.flatMap((s) => s.keys);
 expect('every key was sent exactly once', new Set(sentKeys).size === sentKeys.length && sentKeys.length === 327 + 2 + 1 + 640 + 1);
 expect('handles are sent lower-case without @', sentKeys.includes('instagram:alice.ig') && sentKeys.includes('tiktok:bob.tt'));
-expect('a deleted creator sends no key', !sentKeys.includes(`elitogram:${gone}`));
+expect('a deleted creator sends no key', !sentKeys.includes(`elitogram:creator:${gone}`));
 expect('the grouping is cached: no further hub request', resolveCalls().length === firstLoad.length);
 
 // --- Profile: linked -------------------------------------------------------------
@@ -293,13 +293,13 @@ expect('every hub request carried a read token', seen.length > 0 && seen.every((
   const withToken = (t: string) => seen.filter((s) => s.auth === `Bearer ${t}`).flatMap((s) => s.keys);
   const adultKeys = withToken(HUB_TOKEN);
   const generalKeys = withToken(HUB_TOKEN_GENERAL);
-  expect('the 18+ client asks for 18+ creators only', adultKeys.includes(`elitogram:${alicex}`) && !adultKeys.includes(`elitogram:${alice}`) && !adultKeys.includes('instagram:alice.ig'));
-  expect('the general client asks for general creators only', generalKeys.includes(`elitogram:${alice}`) && !generalKeys.includes(`elitogram:${alicex}`) && !generalKeys.some((k) => k.startsWith('tpdb:')));
+  expect('the 18+ client asks for 18+ creators only', adultKeys.includes(`elitogram:creator:${alicex}`) && !adultKeys.includes(`elitogram:creator:${alice}`) && !adultKeys.includes('instagram:alice.ig'));
+  expect('the general client asks for general creators only', generalKeys.includes(`elitogram:creator:${alice}`) && !generalKeys.includes(`elitogram:creator:${alicex}`) && !generalKeys.some((k) => k.startsWith('tpdb:')));
   const unclassified = Number(db.prepare("INSERT INTO creators (handle, display_name, adult, created_at, audience) VALUES ('nobody-yet', '', 0, ?, 'unknown')").run(NOW).lastInsertRowid);
   resetHubIdentityCache();
   seen.length = 0;
   await hubIdentitySiblings(alice);
-  expect('an unclassified creator is asked for under neither audience', seen.length > 0 && !seen.some((s) => s.keys.includes(`elitogram:${unclassified}`)));
+  expect('an unclassified creator is asked for under neither audience', seen.length > 0 && !seen.some((s) => s.keys.includes(`elitogram:creator:${unclassified}`)));
   db.prepare('DELETE FROM creators WHERE id = ?').run(unclassified);
 }
 
@@ -340,7 +340,7 @@ db.prepare("UPDATE creators SET audience = 'unknown' WHERE id IN (?, ?)").run(al
 
 // --- Reversible: a link undone on the hub separates the profiles again -----------
 expect('the hub is back: linked again', handlesOf((await call('/api/creators/alice')).j) === '["alice2"]');
-hubLinks.delete(`elitogram:${alice2}`);
+hubLinks.delete(`elitogram:creator:${alice2}`);
 resetHubIdentityCache();
 expect('link undone: alice2 is no longer listed', handlesOf((await call('/api/creators/alice')).j) === '[]');
 expect('link undone: alice2 stands alone', handlesOf((await call('/api/creators/alice2')).j) === '[]');
