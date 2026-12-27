@@ -62,6 +62,8 @@ if (PHASE === 'on') {
 
 // --- Hub stub ------------------------------------------------------------------
 const HUB_TOKEN = 'mh1.c_smoke.NotARealToken';
+const HUB_TOKEN_GENERAL = 'mh1.c_smokegen.NotARealToken';
+const TOKENS = [`Bearer ${HUB_TOKEN}`, `Bearer ${HUB_TOKEN_GENERAL}`];
 const UUID_X = '11111111-2222-4333-8444-555555555555';
 type Mode = 'ok' | '404' | 'hang' | 'bad' | 'bad-entry';
 let mode: Mode = 'ok';
@@ -77,7 +79,7 @@ const stub = http.createServer((req, res) => {
   };
   const keys = url.searchParams.getAll('key');
   seen.push({ url: req.url || '', auth: req.headers.authorization, keys });
-  if (req.headers.authorization !== `Bearer ${HUB_TOKEN}`) return send(401, { error: 'authentication required' });
+  if (!TOKENS.includes(req.headers.authorization || '')) return send(401, { error: 'authentication required' });
   if (url.pathname !== '/api/v1/identities/resolve' || mode === '404') return send(404, { error: 'not found' });
   if (mode === 'hang') return void hanging.push(res);
   if (mode === 'bad') return send(200, { identities: [] });
@@ -99,6 +101,7 @@ process.env.HUB_READS = PHASE === 'reads-off' ? 'off' : 'on';
 process.env.HUB_IDENTITY = PHASE === 'flag-off' ? 'off' : 'on';
 process.env.HUB_API_BASE = stubBase;
 process.env.HUB_API_TOKEN = HUB_TOKEN;
+process.env.HUB_API_TOKEN_GENERAL = HUB_TOKEN_GENERAL;
 process.env.HUB_TIMEOUT_MS = '300';
 
 const { db } = await import('../db/index.js');
@@ -159,11 +162,11 @@ const sameSet = (a: number[], b: number[]) => a.length === b.length && new Set(a
 
 // --- Seed (fixed timestamps: both phases build the same rows) -------------------
 const NOW = 1_800_000_000_000;
-const seedCreator = (handle: string, opts: { adult?: number; ig?: string; tiktok?: string; name?: string } = {}) =>
+const seedCreator = (handle: string, opts: { adult?: number; ig?: string; tiktok?: string; name?: string; audience?: string } = {}) =>
   Number(
     db
-      .prepare('INSERT INTO creators (handle, display_name, adult, ig_handle, tiktok_handle, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(handle, opts.name ?? '', opts.adult ?? 0, opts.ig ?? null, opts.tiktok ?? null, NOW).lastInsertRowid,
+      .prepare('INSERT INTO creators (handle, display_name, adult, ig_handle, tiktok_handle, created_at, audience) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(handle, opts.name ?? '', opts.adult ?? 0, opts.ig ?? null, opts.tiktok ?? null, NOW, opts.audience ?? (opts.adult ? 'unknown' : 'general')).lastInsertRowid,
   );
 let seq = 0;
 const seedPosts = (creatorId: number, count: number, adult: number): number[] => {
@@ -285,7 +288,20 @@ expect('combined is the same set from the sibling profile', sameSet(fromSibling.
 const imgs = await allPosts('/api/creators/alice/posts?combined=1&kind=image');
 expect('combined works with the kind filter', sameSet(imgs.ids, lockedAll.ids));
 
-expect('every hub request carried the read token', seen.length > 0 && seen.every((s) => s.auth === `Bearer ${HUB_TOKEN}`));
+expect('every hub request carried a read token', seen.length > 0 && seen.every((s) => TOKENS.includes(s.auth || '')));
+{
+  const withToken = (t: string) => seen.filter((s) => s.auth === `Bearer ${t}`).flatMap((s) => s.keys);
+  const adultKeys = withToken(HUB_TOKEN);
+  const generalKeys = withToken(HUB_TOKEN_GENERAL);
+  expect('the 18+ client asks for 18+ creators only', adultKeys.includes(`elitogram:${alicex}`) && !adultKeys.includes(`elitogram:${alice}`) && !adultKeys.includes('instagram:alice.ig'));
+  expect('the general client asks for general creators only', generalKeys.includes(`elitogram:${alice}`) && !generalKeys.includes(`elitogram:${alicex}`) && !generalKeys.some((k) => k.startsWith('tpdb:')));
+  const unclassified = Number(db.prepare("INSERT INTO creators (handle, display_name, adult, created_at, audience) VALUES ('nobody-yet', '', 0, ?, 'unknown')").run(NOW).lastInsertRowid);
+  resetHubIdentityCache();
+  seen.length = 0;
+  await hubIdentitySiblings(alice);
+  expect('an unclassified creator is asked for under neither audience', seen.length > 0 && !seen.some((s) => s.keys.includes(`elitogram:${unclassified}`)));
+  db.prepare('DELETE FROM creators WHERE id = ?').run(unclassified);
+}
 
 // --- Hub failures: null, and the responses of today --------------------------------
 for (const failure of ['404', 'hang', 'bad', 'bad-entry'] as const) {
@@ -310,12 +326,15 @@ resetHubIdentityCache();
 
 // --- Scope: a scoped-out sibling stays hidden -------------------------------------
 db.prepare("UPDATE creators SET audience = 'general' WHERE id = ?").run(alice);
+db.prepare("UPDATE creators SET audience = 'unknown' WHERE id = ?").run(alice2);
+resetHubIdentityCache();
 const scoped = await call('/api/creators/alice', { scope: 'general' });
 expect('general scope: the profile opens', scoped.status === 200);
 expect('general scope: the unclassified sibling is not listed', handlesOf(scoped.j) === '[]' && !scoped.text.includes('alice2'));
 const scopedAll = await allPosts('/api/creators/alice/posts?combined=1', { scope: 'general' });
 expect('general scope: combined holds this profile only', sameSet(scopedAll.ids, posts.alice));
 db.prepare("UPDATE creators SET audience = 'general' WHERE id = ?").run(alice2);
+resetHubIdentityCache();
 expect('general scope: a sibling of the scope is listed', handlesOf((await call('/api/creators/alice', { scope: 'general' })).j) === '["alice2"]');
 db.prepare("UPDATE creators SET audience = 'unknown' WHERE id IN (?, ?)").run(alice, alice2);
 

@@ -83,6 +83,9 @@ export const config = {
   // Read token for a hub that requires authenticated reads (Metadata Hub
   // 1.1). Empty keeps anonymous reads. Never logged.
   hubApiToken: env('HUB_API_TOKEN', '').trim(),
+  // The general audience has a hub client of its own (the hub pins a client
+  // to one audience). Unset: general creators are not looked up at all.
+  hubApiTokenGeneral: env('HUB_API_TOKEN_GENERAL', '').trim(),
   // Unified Identity (Metadata Hub 1.2). HUB_IDENTITY=on (with HUB_READS
   // on) shows local profiles the hub links to one identity as one combined
   // profile, at read time only: no local row is moved or changed, and a
