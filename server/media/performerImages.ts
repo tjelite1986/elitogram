@@ -105,7 +105,8 @@ export async function fetchPerformerImage(
 /**
  * Downloads up to MAX_PERFORMER_IMAGES pictures for a creator and returns
  * the served paths of those that arrived intact, in the input's order
- * (poster first). `stamp` makes the file names unique per fetch, so a
+ * (poster first). With `provided`, nothing is downloaded: a picture is
+ * the bytes given for its URL, or skipped. `stamp` makes the file names unique per fetch, so a
  * refresh never overwrites a file a client may still be holding.
  */
 export async function cachePerformerImages(
@@ -113,13 +114,16 @@ export async function cachePerformerImages(
   urls: string[],
   stamp: number,
   fetchImpl: typeof fetch = fetch,
+  provided?: Map<string, Buffer>,
 ): Promise<string[]> {
   const served: string[] = [];
   const list = [...new Set(urls)].slice(0, MAX_PERFORMER_IMAGES);
   for (let i = 0; i < list.length; i++) {
     try {
-      const buf = await fetchPerformerImage(list[i], { fetchImpl });
-      if (!buf) continue;
+      // A source that refuses the server its pictures hands them over with
+      // its saved page; those bytes are sniffed like a download's.
+      const buf = provided ? (provided.get(list[i]) ?? null) : await fetchPerformerImage(list[i], { fetchImpl });
+      if (!buf || buf.length > MAX_IMAGE_BYTES) continue;
       const sniffed = sniffBuffer(buf);
       if (!sniffed || sniffed.kind !== 'image') continue;
       const name = `p${creatorId}_${stamp}_${served.length}${sniffed.ext}`;

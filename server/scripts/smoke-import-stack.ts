@@ -26,7 +26,7 @@ fs.mkdirSync(imp, { recursive: true });
 fs.mkdirSync(mediaRoot, { recursive: true });
 
 const { db } = await import('../db/index.js');
-const { runImport } = await import('../jobs/importer.js');
+const { runImport, profilePictureUrl } = await import('../jobs/importer.js');
 const { posts } = await import('../routes/posts.js');
 
 let failed = 0;
@@ -153,6 +153,28 @@ const after = db.prepare('SELECT adult, audience FROM posts WHERE id = ?').get(g
 expect('adult merge answers ok', adultMerge.status === 200);
 expect('adult source makes the target adult', after.adult === 1);
 expect('general target with a non-general source is held for review', after.audience === 'review');
+
+// A sidecar's profile picture URL: the host is read from the parsed URL.
+const pic = 'https://scontent-arn2-1.cdninstagram.com/v/t51/a.jpg?x=1';
+expect('profile picture on an Instagram CDN host is kept', profilePictureUrl(pic) === pic);
+expect('profile picture on a TikTok CDN host is kept', profilePictureUrl('https://p16-sign.tiktokcdn-eu.com/a.jpeg') !== null);
+expect('profile picture host is matched case-insensitively', profilePictureUrl('https://X.FBCDN.NET/a.jpg') !== null);
+const refusedPictures: [string, unknown][] = [
+  ['http', 'http://x.cdninstagram.com/a.jpg'],
+  ['a port', 'https://x.cdninstagram.com:8443/a.jpg'],
+  ['credentials', 'https://user:pw@x.cdninstagram.com/a.jpg'],
+  ['the bare domain', 'https://cdninstagram.com/a.jpg'],
+  ['an allowed name as a suffix of another domain', 'https://evilcdninstagram.com/a.jpg'],
+  ['an allowed name as a subdomain label', 'https://x.cdninstagram.com.evil.example/a.jpg'],
+  ['an allowed name in the query', 'https://evil.example/a.jpg?u=.cdninstagram.com'],
+  ['an allowed name in the fragment', 'https://evil.example/a.jpg#x.fbcdn.net'],
+  ['an allowed name as userinfo', 'https://x.cdninstagram.com@evil.example/a.jpg'],
+  ['a loopback address', 'https://127.0.0.1/a.jpg'],
+  ['an unparseable string', 'not a url'],
+  ['a non-string', 42],
+  ['an overlong URL', `https://x.cdninstagram.com/${'a'.repeat(2000)}`],
+];
+for (const [name, raw] of refusedPictures) expect(`profile picture with ${name} is refused`, profilePictureUrl(raw) === null);
 
 srv.close();
 console.log(`\n${passed} PASS, ${failed} FAIL`);

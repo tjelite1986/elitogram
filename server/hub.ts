@@ -104,15 +104,20 @@ function logFallback(creatorId: number, why: string): void {
 // The read token goes to the configured hub only: a redirect is an error,
 // so the header cannot travel to another host. A value that is not one
 // printable word is never sent.
-const hubHeaders: Record<string, string> = /^[\x21-\x7e]{1,300}$/.test(config.hubApiToken)
-  ? { accept: 'application/json', authorization: `Bearer ${config.hubApiToken}` }
-  : { accept: 'application/json' };
+const headersWith = (token: string): Record<string, string> =>
+  /^[\x21-\x7e]{1,300}$/.test(token) ? { accept: 'application/json', authorization: `Bearer ${token}` } : { accept: 'application/json' };
+const hubHeaders = headersWith(config.hubApiToken);
+// General lookups travel with the general client's token and never with
+// the 18+ one; the hub answers each client for its own audience only.
+type HubAudience = 'adult' | 'general';
+const hubHeadersGeneral = headersWith(config.hubApiTokenGeneral);
+const hasGeneralClient = /^[\x21-\x7e]{1,300}$/.test(config.hubApiTokenGeneral);
 
-async function fetchJson(path: string): Promise<unknown> {
+async function fetchJson(path: string, audience: HubAudience = 'adult'): Promise<unknown> {
   const res = await fetch(`${config.hubApiBase}${path}`, {
     signal: AbortSignal.timeout(config.hubTimeoutMs),
     redirect: 'error',
-    headers: hubHeaders,
+    headers: audience === 'general' ? hubHeadersGeneral : hubHeaders,
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
@@ -148,7 +153,7 @@ export async function hubPersonForCreator(creatorId: number): Promise<HubPerson 
 // (mirrors SOURCE_ORDER in routes/creators.ts). Hub fact sources outside
 // this list (adflix-legacy, manual, ...) are not elitogram sources and
 // never become performer blocks.
-const META_SOURCES = ['tpdb', 'iafd', 'boobpedia', 'thenude', 'afdb', 'europornstar', 'pornteengirl', 'eurobabeindex', 'babepedia', 'pornpics', 'metart', 'metartmagazine', 'instagram', 'tiktok'];
+const META_SOURCES = ['tpdb', 'iafd', 'boobpedia', 'thenude', 'afdb', 'europornstar', 'pornteengirl', 'eurobabeindex', 'babepedia', 'indexxx', 'pornpics', 'metart', 'metartmagazine', 'instagram', 'tiktok'];
 const SOURCE_RANK = new Map(META_SOURCES.map((s, i) => [s, i]));
 // Facts that land on meta columns (or are rebuilt below) instead of being
 // copied into the extras bag verbatim.
@@ -344,4 +349,172 @@ export async function hubWorkRows(person: HubPerson): Promise<HubWorkRow[] | nul
   if (detailFailures === person.credits.length) return null;
   worksCache.set(person.person.id, { rows, at: Date.now() });
   return rows;
+}
+
+// --- Unified Identity (hub 1.2) ---------------------------------------------------
+
+const IDENTITY_TTL_MS = 5 * 60_000;
+// A failed load is remembered briefly, so a hub that is down or has no
+// identity routes is not asked again (and waited on) by every profile view.
+const IDENTITY_RETRY_MS = 30_000;
+const RESOLVE_MAX_KEYS = 300;
+const RESOLVE_MAX_URL = 6000;
+const RESOLVE_PARALLEL = 4;
+const RESOLVE_PATH = '/api/v1/identities/resolve';
+
+/** Creator id -> the other creator ids of the same hub identity. */
+type IdentityGroups = Map<number, number[]>;
+let identityCache: { groups: IdentityGroups | null; at: number } | null = null;
+let identityLoading: Promise<IdentityGroups | null> | null = null;
+
+/** Test only: forget the cached grouping, so the next call asks the hub. */
+export function resetHubIdentityCache(): void {
+  identityCache = null;
+  identityLoading = null;
+}
+
+const accountHandle = (v: unknown): string => (typeof v === 'string' ? v.trim().replace(/^@/, '').toLowerCase() : '');
+
+/**
+ * Every resolve key of every live, classified creator of one audience, with
+ * the creator it belongs to. The 18+ flag decides; without it the stored
+ * audience does; a creator that is neither is not asked for at all. An id
+ * from an adult source travels only with an 18+ creator.
+ */
+function identityKeys(audience: HubAudience): { key: string; creatorId: number }[] {
+  const out: { key: string; creatorId: number }[] = [];
+  const rows = db
+    .prepare(
+      `SELECT c.id, c.ig_handle, c.tiktok_handle, m.tpdb_id FROM creators c
+       LEFT JOIN creator_performer_meta m ON m.creator_id = c.id AND m.source = 'tpdb'
+       WHERE c.deleted = 0 AND ${audience === 'adult' ? 'c.adult = 1' : "c.adult = 0 AND c.audience = 'general'"} ORDER BY c.id`,
+    )
+    .all() as { id: number; ig_handle: string | null; tiktok_handle: string | null; tpdb_id: string | null }[];
+  for (const r of rows) {
+    // The hub keys an Elitogram creator as "creator:<id>" (source elitogram), since the 1.0 performer import.
+    out.push({ key: `elitogram:creator:${r.id}`, creatorId: r.id });
+    if (r.tpdb_id && audience === 'adult') out.push({ key: `tpdb:${r.tpdb_id}`, creatorId: r.id });
+    const ig = accountHandle(r.ig_handle);
+    if (ig) out.push({ key: `instagram:${ig}`, creatorId: r.id });
+    const tt = accountHandle(r.tiktok_handle);
+    if (tt) out.push({ key: `tiktok:${tt}`, creatorId: r.id });
+  }
+  return out;
+}
+
+/** Request paths that each carry at most 300 keys and stay under the URL cap. */
+function resolvePaths(keys: string[]): string[] {
+  const room = RESOLVE_MAX_URL - config.hubApiBase.length - RESOLVE_PATH.length;
+  const paths: string[] = [];
+  let query = '';
+  let count = 0;
+  for (const key of keys) {
+    const part = `key=${encodeURIComponent(key)}`;
+    if (count > 0 && (count >= RESOLVE_MAX_KEYS || query.length + 1 + part.length + 1 >= room)) {
+      paths.push(`${RESOLVE_PATH}?${query}`);
+      query = '';
+      count = 0;
+    }
+    query = query ? `${query}&${part}` : part;
+    count++;
+  }
+  if (count > 0) paths.push(`${RESOLVE_PATH}?${query}`);
+  return paths;
+}
+
+// Each audience is asked for with its own client, so the hub tells each
+// client about its own audience only. The answers meet here, in the app
+// that holds both: a person with an 18+ and a general profile comes back
+// with one identity id from both, and the caller's own profile checks
+// decide who may see which sibling.
+async function loadIdentityGroups(): Promise<IdentityGroups> {
+  const keys: { key: string; creatorId: number }[] = [];
+  const resolved = new Map<string, string>();
+  for (const audience of ['adult', 'general'] as const) {
+    if (audience === 'general' && !hasGeneralClient) continue;
+    const mine = identityKeys(audience);
+    // A key is only ever read from the answer of its creator's own audience.
+    for (const [key, id] of await resolveAudience(audience, mine)) resolved.set(`${audience}|${key}`, id);
+    for (const k of mine) keys.push({ key: `${audience}|${k.key}`, creatorId: k.creatorId });
+  }
+  return groupByIdentity(keys, resolved);
+}
+
+async function resolveAudience(audience: HubAudience, keys: { key: string; creatorId: number }[]): Promise<Map<string, string>> {
+  const resolved = new Map<string, string>();
+  if (!keys.length) return resolved;
+  const paths = resolvePaths([...new Set(keys.map((k) => k.key))]);
+  for (let i = 0; i < paths.length; i += RESOLVE_PARALLEL) {
+    const answers = await Promise.all(paths.slice(i, i + RESOLVE_PARALLEL).map((p) => fetchJson(p, audience)));
+    for (const answer of answers) {
+      const identities = (answer as { identities?: unknown } | null)?.identities;
+      if (!identities || typeof identities !== 'object' || Array.isArray(identities)) throw new Error('unexpected response shape');
+      for (const [key, hit] of Object.entries(identities as Record<string, unknown>)) {
+        if (hit === null) continue;
+        const id = (hit as { identity_id?: unknown })?.identity_id;
+        if ((typeof id !== 'string' || id === '') && !(typeof id === 'number' && Number.isFinite(id))) throw new Error('unexpected response shape');
+        resolved.set(key, String(id));
+      }
+    }
+  }
+  return resolved;
+}
+
+function groupByIdentity(keys: { key: string; creatorId: number }[], resolved: Map<string, string>): IdentityGroups {
+  // One identity per creator; a creator whose keys name two different
+  // identities is ambiguous and stays on its own.
+  const identityOf = new Map<number, string | null>();
+  for (const { key, creatorId } of keys) {
+    const identity = resolved.get(key);
+    if (identity === undefined) continue;
+    const seen = identityOf.get(creatorId);
+    if (seen === undefined) identityOf.set(creatorId, identity);
+    else if (seen !== identity) identityOf.set(creatorId, null);
+  }
+  const members = new Map<string, number[]>();
+  for (const [creatorId, identity] of identityOf) {
+    if (identity === null) continue;
+    const list = members.get(identity);
+    if (list) list.push(creatorId);
+    else members.set(identity, [creatorId]);
+  }
+  const groups: IdentityGroups = new Map();
+  for (const ids of members.values()) {
+    if (ids.length < 2) continue;
+    for (const id of ids) groups.set(id, ids.filter((x) => x !== id));
+  }
+  return groups;
+}
+
+/**
+ * The other local creators the hub holds as the same person as this one
+ * (keys that resolve to one identity id); an empty list when there is
+ * none. Null when identity reads are off or the hub did not answer
+ * (timeout, 404 on a hub without identity-v1, unexpected shape): the
+ * caller then shows every profile on its own, as today. The grouping of
+ * all creators is loaded in one pass and cached for five minutes, so a
+ * link made or undone on the hub shows here within that time. The ids
+ * are not access-checked: the caller applies its own profile checks.
+ */
+export async function hubIdentitySiblings(creatorId: number): Promise<number[] | null> {
+  if (!config.hubIdentity) return null;
+  const fresh = identityCache && Date.now() - identityCache.at < (identityCache.groups ? IDENTITY_TTL_MS : IDENTITY_RETRY_MS);
+  if (!fresh) {
+    identityLoading ??= loadIdentityGroups()
+      .then(
+        (groups): IdentityGroups | null => groups,
+        (e): null => {
+          logFallback(creatorId, `identity: ${(e as Error).message}`);
+          return null;
+        },
+      )
+      .then((groups) => {
+        identityCache = { groups, at: Date.now() };
+        identityLoading = null;
+        return groups;
+      });
+    await identityLoading;
+  }
+  const groups = identityCache?.groups;
+  return groups ? (groups.get(creatorId) ?? []) : null;
 }
