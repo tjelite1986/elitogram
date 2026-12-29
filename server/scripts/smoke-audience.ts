@@ -56,7 +56,7 @@ async function main(): Promise<void> {
   const withPosts: any[] = [];
   for (let offset: number | null = 0; offset != null && withPosts.length < 2; ) {
     const list = await get(`/api/creators${offset ? `?offset=${offset}` : ''}`);
-    withPosts.push(...(list.json?.items ?? []).filter((c: any) => !c.adult && c.post_count > 0 && c.audience !== 'general'));
+    withPosts.push(...(list.json?.items ?? []).filter((c: any) => !c.adult && c.post_count > 0 && c.audience === 'unknown'));
     offset = list.json?.next ?? null;
   }
   check('two unclassified creators to work with', withPosts.length >= 2);

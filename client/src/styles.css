@@ -260,6 +260,7 @@ button.tile { border: 0; padding: 0; cursor: pointer; font: inherit; }
 .links a { color: var(--accent); font-weight: 600; overflow-wrap: anywhere; }
 .pill { display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; color: #fff; background: var(--muted); vertical-align: middle; }
 .pill.adult { background: var(--danger); }
+.pill.splus { background: #b45309; }
 
 /* ---------- People ---------- */
 .people { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 16px 12px; padding: 12px; }
@@ -269,6 +270,12 @@ button.tile { border: 0; padding: 0; cursor: pointer; font: inherit; }
 .person-pic { position: relative; display: block; aspect-ratio: 1 / 1; border-radius: 12px; overflow: hidden; background: var(--bg-2); margin-bottom: 3px; }
 .person-pic .avatar.fill { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 0; object-fit: cover; object-position: top center; display: block; }
 .person-pic .pill { position: absolute; right: 6px; bottom: 6px; }
+button.person { background: none; border: 0; padding: 0; margin: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.person.selected .person-pic { outline: 3px solid var(--accent); outline-offset: -3px; }
+.person-check { position: absolute; top: 6px; left: 6px; width: 24px; height: 24px; border-radius: 50%; border: 2px solid #fff; background: rgba(0, 0, 0, 0.35); color: var(--accent-text); display: flex; align-items: center; justify-content: center; font-size: 14px; line-height: 1; }
+.person.selected .person-check { background: var(--accent); }
+.people-tools { margin-top: 8px; gap: 6px; flex-wrap: wrap; font-size: 13px; }
+.people-tools .btn.small { min-height: 36px; }
 .person .name { font-weight: 600; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .person .sub { font-size: 12px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 480px) { .people { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

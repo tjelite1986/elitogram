@@ -86,6 +86,7 @@ account.patch('/me', (req, res) => {
   const b = req.body ?? {};
   if (typeof b.display_name === 'string') db.prepare('UPDATE users SET display_name = ? WHERE id = ?').run(str(b.display_name, 120), req.user!.id);
   if (typeof b.bio === 'string') db.prepare('UPDATE users SET bio = ? WHERE id = ?').run(str(b.bio, 1000), req.user!.id);
+  if (typeof b.hide_splus === 'boolean') db.prepare('UPDATE users SET hide_splus = ? WHERE id = ?').run(b.hide_splus ? 1 : 0, req.user!.id);
   res.json({ ok: true });
 });
 

@@ -1,6 +1,6 @@
 import type { Request } from 'express';
 import { db } from './db/index.js';
-import { adultFilter, adultUnlocked } from './auth.js';
+import { adultFilter, adultUnlocked, splusHidden } from './auth.js';
 import { creatorScopeSql, effectiveAudience, scopeOf, scopeSql } from './audience.js';
 
 export const POST_FROM = `FROM posts p
@@ -71,6 +71,7 @@ export function mentionTargetSql(req: Request, alias = 'c'): string {
   const scope = scopeOf(req);
   const parts = [`${alias}.deleted = 0`];
   if (scope || !adultUnlocked(req)) parts.push(`${alias}.adult = 0`);
+  if (splusHidden(req)) parts.push(`${alias}.audience <> 'splus'`);
   if (scope) {
     parts.push(`NOT EXISTS (SELECT 1 FROM posts pa WHERE pa.creator_id = ${alias}.id AND pa.adult = 1)`);
     if (scope === 'unknown') parts.push(creatorScopeSql(scope, alias));

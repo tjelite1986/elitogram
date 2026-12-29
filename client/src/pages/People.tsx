@@ -1,15 +1,21 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Avatar, Sentinel, useInfinite, usePageTitle } from '../ui';
+import { post } from '../api';
+import { Avatar, Sentinel, errorText, useConfirm, useInfinite, usePageTitle, useSession, useToast } from '../ui';
 
 interface CreatorRow {
   id: number;
   handle: string;
   display_name: string;
   adult: boolean;
+  audience: Audience;
   post_count: number;
   avatar: string;
 }
+
+type Audience = 'adult' | 'splus' | 'general' | 'unknown';
+
+const CLASS_LABEL: Record<Audience, string> = { adult: '18+', splus: 'S+', general: 'General', unknown: 'Unclassified' };
 
 // How many profiles one row holds: 0 lets the width decide.
 const COLS_KEY = 'eg.peopleCols';
@@ -40,12 +46,101 @@ export function People() {
     const t = setTimeout(() => setQ(text.trim()), 250);
     return () => clearTimeout(t);
   }, [text]);
-  const list = useInfinite<CreatorRow>(`/api/creators${q ? `?q=${encodeURIComponent(q)}` : ''}`);
+  // Only profiles without a profile picture of their own.
+  const [noPic, setNoPic] = useState(false);
+  const params = new URLSearchParams();
+  if (q) params.set('q', q);
+  if (noPic) params.set('nopic', '1');
+  const query = params.toString();
+  const list = useInfinite<CreatorRow>(`/api/creators${query ? `?${query}` : ''}`);
   const { reload } = list;
   useEffect(() => {
     window.addEventListener('eg-adult', reload);
     return () => window.removeEventListener('eg-adult', reload);
   }, [reload]);
+
+  // Bulk classification (profiles permission). Selection is by handle and
+  // survives paging; a new search or filter starts it over.
+  const { can } = useSession();
+  const toast = useToast();
+  const confirm = useConfirm();
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  // Classes set in this visit, shown without reloading (a reload would lose the scroll position).
+  const [marks, setMarks] = useState<Record<string, Audience>>({});
+  useEffect(() => {
+    setSelected(new Set());
+    setMarks({});
+  }, [query]);
+  const toggle = (handle: string) =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(handle)) next.add(handle);
+      return next;
+    });
+  const stopSelecting = () => {
+    setSelecting(false);
+    setSelected(new Set());
+  };
+  const classify = async (audience: Audience) => {
+    const handles = [...selected];
+    if (handles.length === 0 || busy) return;
+    if (audience === 'adult') {
+      const ok = await confirm({
+        title: `Mark ${handles.length} ${handles.length === 1 ? 'profile' : 'profiles'} 18+?`,
+        body: 'They are hidden until the PIN is entered. 18+ is not removed in bulk afterwards, only on each profile.',
+        confirmLabel: 'Mark 18+',
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    setBusy(true);
+    try {
+      const updated: string[] = [];
+      const skipped: { handle: string; reason: string }[] = [];
+      // The server takes at most 500 handles per request.
+      for (let i = 0; i < handles.length; i += 500) {
+        const r = await post<{ updated: string[]; skipped: { handle: string; reason: string }[] }>('/api/creators-classify', { handles: handles.slice(i, i + 500), audience });
+        updated.push(...r.updated);
+        skipped.push(...r.skipped);
+      }
+      setMarks((prev) => {
+        const next = { ...prev };
+        for (const h of updated) next[h] = audience;
+        return next;
+      });
+      const skippedText = skipped.length ? `, ${skipped.length} skipped (${skipped[0].reason})` : '';
+      toast({ text: `${updated.length} marked ${CLASS_LABEL[audience]}${skippedText}`, error: updated.length === 0 });
+      setSelected(new Set());
+    } catch (err) {
+      toast({ text: errorText(err), error: true });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const classOf = (c: CreatorRow): Audience => {
+    const mark = marks[c.handle];
+    // Nothing set here takes 18+ off a profile.
+    if (c.adult || c.audience === 'adult') return 'adult';
+    return mark ?? c.audience;
+  };
+  const pill = (c: CreatorRow) => {
+    const a = classOf(c);
+    return a === 'adult' ? <span className="pill adult">18+</span> : a === 'splus' ? <span className="pill splus">S+</span> : null;
+  };
+  const card = (c: CreatorRow) => (
+    <>
+      <span className="person-pic">
+        <Avatar src={c.avatar} size={320} fill />
+        {selecting && <span className="person-check">{selected.has(c.handle) ? '✓' : ''}</span>}
+        {pill(c)}
+      </span>
+      <span className="name">{c.display_name || c.handle}</span>
+      <span className="muted sub">@{c.handle}</span>
+      <span className="muted sub">{c.post_count} posts</span>
+    </>
+  );
   return (
     <div className="page">
       <div className="search-bar">
@@ -58,19 +153,46 @@ export function People() {
             </button>
           ))}
         </div>
+        <div className="row people-tools">
+          <button type="button" className={`btn small ${noPic ? '' : 'secondary'}`} aria-pressed={noPic} onClick={() => setNoPic(!noPic)}>
+            Without picture
+          </button>
+          {can('profiles') && (
+            <button type="button" className={`btn small ${selecting ? '' : 'secondary'}`} aria-pressed={selecting} onClick={() => (selecting ? stopSelecting() : setSelecting(true))}>
+              {selecting ? 'Cancel' : 'Select'}
+            </button>
+          )}
+          {selecting && (
+            <>
+              <button type="button" className="btn small secondary" onClick={() => setSelected(new Set(list.items.map((c) => c.handle)))}>
+                All shown
+              </button>
+              <span className="muted">{selected.size} selected</span>
+              <button type="button" className="btn small" disabled={busy || selected.size === 0} onClick={() => void classify('splus')}>
+                Mark S+
+              </button>
+              <button type="button" className="btn small danger" disabled={busy || selected.size === 0} onClick={() => void classify('adult')}>
+                Mark 18+
+              </button>
+              <button type="button" className="btn small secondary" disabled={busy || selected.size === 0} onClick={() => void classify('unknown')}>
+                Unclassified
+              </button>
+            </>
+          )}
+        </div>
       </div>
       <div className="people" style={cols ? { gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` } : undefined}>
-        {list.items.map((c) => (
-          <Link key={c.id} to={`/u/${c.handle}`} className="person">
-            <span className="person-pic">
-              <Avatar src={c.avatar} size={320} fill />
-              {c.adult && <span className="pill adult">18+</span>}
-            </span>
-            <span className="name">{c.display_name || c.handle}</span>
-            <span className="muted sub">@{c.handle}</span>
-            <span className="muted sub">{c.post_count} posts</span>
-          </Link>
-        ))}
+        {list.items.map((c) =>
+          selecting ? (
+            <button key={c.id} type="button" className={`person${selected.has(c.handle) ? ' selected' : ''}`} aria-pressed={selected.has(c.handle)} onClick={() => toggle(c.handle)}>
+              {card(c)}
+            </button>
+          ) : (
+            <Link key={c.id} to={`/u/${c.handle}`} className="person">
+              {card(c)}
+            </Link>
+          ),
+        )}
       </div>
       {list.loading && <div className="loading">Loading…</div>}
       {!list.loading && list.done && list.items.length === 0 && <div className="empty">No people found.</div>}

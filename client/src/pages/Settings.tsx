@@ -5,7 +5,7 @@ import { Avatar, Switch, errorText, timeAgo, useConfirm, usePageTitle, useSessio
 
 const TABS = [
   { key: 'profile', label: 'My profile' },
-  { key: 'adult', label: '18+ access' },
+  { key: 'adult', label: '18+ and S+' },
   { key: 'import', label: 'Import', perm: 'import' },
   { key: 'duplicates', label: 'Duplicates', perm: 'duplicates' },
   { key: 'cleaning', label: 'Cleaning', perm: 'cleaning' },
@@ -227,10 +227,28 @@ function AdultTab() {
     await refresh();
     window.dispatchEvent(new Event('eg-adult'));
   };
+  const setHideSplus = async (hide: boolean) => {
+    try {
+      await patch('/api/me', { hide_splus: hide });
+      await refresh();
+      // Lists that listen for the 18+ gate reload for this one too.
+      window.dispatchEvent(new Event('eg-adult'));
+    } catch (err) {
+      toast({ text: errorText(err), error: true });
+    }
+  };
   return (
     <>
       <div className="card">
-        <h3>Status</h3>
+        <h3>Class S+</h3>
+        <div className="row">
+          <span className="grow">Hide profiles classified S+ and their posts.</span>
+          <Switch checked={me!.hide_splus} onChange={(v) => void setHideSplus(v)} label="Hide class S+" />
+        </div>
+        <p className="hint">S+ is a class of its own: not unclassified and not 18+. It needs no PIN; this switch only decides whether you see it.</p>
+      </div>
+      <div className="card">
+        <h3>18+ status</h3>
         {unlocked ? (
           <div className="row wrap">
             <span className="grow">18+ content is shown until {new Date(adultUntil!).toLocaleTimeString()}.</span>

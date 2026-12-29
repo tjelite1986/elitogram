@@ -1,8 +1,8 @@
 import { Router, type Request } from 'express';
 import { db, now } from '../db/index.js';
-import { adultFilter, adultUnlocked, can, requirePerm, type SessionUser } from '../auth.js';
+import { adultFilter, adultUnlocked, can, requirePerm, splusFilter, type SessionUser } from '../auth.js';
 import { ah, HttpError, intParam, str } from '../http.js';
-import { creatorScopeSql, effectiveAudience, isScoped, parseClassify, refuseScoped, scopeOf, scopeSql } from '../audience.js';
+import { creatorAudience, creatorScopeSql, effectiveAudience, isScoped, parseClassify, refuseScoped, scopeOf, scopeSql } from '../audience.js';
 import { POST_COLS, POST_FROM, visible, parseCursor, cursorSql, nextCursor, hydratePosts, gridTiles, mentionOriginVisibleSql } from '../views.js';
 import { parseUpload } from '../media/upload.js';
 import { addMediaToPost, createPost, creatorIdentityRev, currentPostAudience, findCreatorByHandle, findCreatorByName, indexPost, moveMediaToAuthor, linkMentionsSafely, parseMentions, returnMediaHome, setPostHashtags, setPostMentions, unstackPost, UnstackRefused, withMoveLock, type Author } from '../library.js';
@@ -166,7 +166,7 @@ posts.get('/search', (req, res) => {
     return;
   }
   const like = `%${q.replace(/[%_\\]/g, (m) => '\\' + m)}%`;
-  const adult = adultUnlocked(req) ? '' : 'AND c.adult = 0';
+  const adult = `${adultUnlocked(req) ? '' : 'AND c.adult = 0'} AND ${splusFilter(req)}`;
   const scope = scopeOf(req);
   const creators = db
     .prepare(
@@ -191,7 +191,7 @@ posts.get('/search', (req, res) => {
       id: c.id,
       handle: c.handle,
       display_name: c.display_name,
-      audience: c.adult ? 'adult' : c.audience === 'general' ? 'general' : 'unknown',
+      audience: creatorAudience(c),
       avatar: `/m/ca/${c.id}`,
     })),
     tags,
@@ -266,7 +266,7 @@ posts.get('/mentions', (req, res) => {
   const q = str(req.query.q, 60).toLowerCase();
   const like = `${q.replace(/[%_\\]/g, (m) => '\\' + m)}%`;
   const users = db.prepare("SELECT 'user' AS type, id, username AS handle, display_name AS name FROM users WHERE disabled = 0 AND username LIKE ? ESCAPE '\\' LIMIT 5").all(like) as any[];
-  const adult = adultUnlocked(req) ? '' : 'AND c.adult = 0';
+  const adult = `${adultUnlocked(req) ? '' : 'AND c.adult = 0'} AND ${splusFilter(req)}`;
   const creators = db
     .prepare(`SELECT 'creator' AS type, c.id, c.handle, c.display_name AS name FROM creators c WHERE c.deleted = 0 ${adult} AND ${creatorScopeSql(scopeOf(req))} AND ${mentionOriginVisibleSql(req)} AND (c.handle LIKE ? ESCAPE '\\' OR c.display_name LIKE ? ESCAPE '\\') LIMIT 8`)
     .all(like, like) as any[];

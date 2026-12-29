@@ -128,6 +128,7 @@ export interface Creator {
   has_avatar: boolean;
   has_banner: boolean;
   adult: boolean;
+  audience?: 'adult' | 'splus' | 'general' | 'unknown';
   post_count: number;
   follower_count: number;
   following: boolean;
@@ -572,6 +573,7 @@ function EditCreator({ c, onClose, onSaved, onDelete }: { c: Creator; onClose: (
     ig_autopoll: c.ig_autopoll,
     tiktok_autopoll: c.tiktok_autopoll,
     adult: c.adult,
+    audience: c.audience === 'splus' || c.audience === 'general' ? c.audience : 'unknown',
   });
   const [busy, setBusy] = useState(false);
   const toast = useToast();
@@ -594,7 +596,7 @@ function EditCreator({ c, onClose, onSaved, onDelete }: { c: Creator; onClose: (
       links,
       aliases: f.aliases.split(/[,\s]+/).filter(Boolean),
     };
-    if (c.can_manage) Object.assign(body, { ig_handle: f.ig_handle, tiktok_handle: f.tiktok_handle, ig_autopoll: f.ig_autopoll, tiktok_autopoll: f.tiktok_autopoll, adult: f.adult });
+    if (c.can_manage) Object.assign(body, { ig_handle: f.ig_handle, tiktok_handle: f.tiktok_handle, ig_autopoll: f.ig_autopoll, tiktok_autopoll: f.tiktok_autopoll, adult: f.adult, audience: f.audience });
     try {
       onSaved(await patch<Creator>(`/api/creators/${c.handle}`, body));
       onClose();
@@ -668,6 +670,14 @@ function EditCreator({ c, onClose, onSaved, onDelete }: { c: Creator; onClose: (
             </label>
             <label className="row" style={{ marginTop: 12 }}>
               <input type="checkbox" checked={f.adult} onChange={(e) => set('adult', e.target.checked)} /> 18+ profile (hidden until the PIN is entered)
+            </label>
+            <label>
+              <span className="label">Class</span>
+              <select value={f.audience} onChange={(e) => set('audience', e.target.value)} disabled={f.adult}>
+                <option value="unknown">Unclassified</option>
+                <option value="general">General</option>
+                <option value="splus">S+ (can be hidden in Settings)</option>
+              </select>
             </label>
           </>
         )}
