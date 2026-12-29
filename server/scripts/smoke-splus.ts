@@ -75,7 +75,7 @@ async function main(): Promise<void> {
   else console.log('skip pictured profile: none on the first page');
 
   // --- Classify S+ -----------------------------------------------------------
-  const X = all.find((c: any) => !c.adult && c.post_count > 0);
+  const X = all.find((c: any) => !c.adult && c.post_count > 0 && (c.audience === 'unknown' || c.audience === 'general'));
   check('a non-adult creator with posts to work with', !!X);
   if (!X) return;
   const before: string = X.audience;

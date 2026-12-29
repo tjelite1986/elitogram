@@ -3,9 +3,9 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { config } from '../config.js';
 import { db } from '../db/index.js';
-import { addMediaToPost, createCreator, createPost, currentPostAudience, findCreatorByName, indexPost, type IncomingFile } from '../library.js';
+import { addMediaToPost, createCreator, createPost, currentPostIsGeneral, findCreatorByName, indexPost, type IncomingFile } from '../library.js';
 import { APP_DIRS, mediaAbs, validateHandle, moveFile, sha256File, sniffBuffer } from '../media/files.js';
-import { effectiveAudience } from '../audience.js';
+import { classifiedGeneral } from '../audience.js';
 import { notifyFollowers } from '../notify.js';
 import { fetchPerformerImage } from '../media/performerImages.js';
 import { squareAvatar } from './maintenance.js';
@@ -602,7 +602,7 @@ export async function runImport(ctx: JobContext): Promise<string> {
       for (const { f } of g.files) await setAside(f.abs, REJECTED_DIR);
       continue;
     }
-    if (existing && !adult && effectiveAudience(existing) === 'general' && !audiences.every((a) => a === 'general')) {
+    if (existing && !adult && classifiedGeneral(existing) && !audiences.every((a) => a === 'general')) {
       // A late item joins a general post only when it is itself classified general;
       // otherwise it would be shown as general without anyone having classified it.
       let held = 0;
@@ -640,7 +640,7 @@ export async function runImport(ctx: JobContext): Promise<string> {
           return true;
         }
         if (allGeneral) return true;
-        if (currentPostAudience(existing.id) === 'general') return false;
+        if (currentPostIsGeneral(existing.id)) return false;
         if (classified && holdForReview.run(existing.id).changes) ctx.log(`Held post ${existing.id} for review: a late item of ${sourceKey} is not classified general`);
         return true;
       });

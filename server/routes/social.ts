@@ -1,6 +1,6 @@
 import { Router, type Request } from 'express';
 import { db, now } from '../db/index.js';
-import { adultUnlocked } from '../auth.js';
+import { adultUnlocked, splusHidden } from '../auth.js';
 import { effectiveAudience, scopeOf } from '../audience.js';
 import { HttpError, intParam, str } from '../http.js';
 import { POST_FROM, visible, parseCursor, cursorSql, nextCursor, gridTiles } from '../views.js';
@@ -77,7 +77,7 @@ function visibilityFingerprint(): string {
 }
 
 social.get('/categories', (req, res) => {
-  const key = `${scopeOf(req) ?? '-'}|${adultUnlocked(req) ? 1 : 0}`;
+  const key = `${scopeOf(req) ?? '-'}|${adultUnlocked(req) ? 1 : 0}|${splusHidden(req) ? 1 : 0}`;
   const fp = visibilityFingerprint();
   const hit = categoryCache.get(key);
   if (hit && hit.fp === fp && Date.now() - hit.at < CATEGORY_TTL) {

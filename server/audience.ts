@@ -95,6 +95,16 @@ export function effectiveAudience(row: { adult?: unknown; audience?: unknown; c_
   return 'unknown';
 }
 
+/**
+ * Is the post classified general once its creator's class S+ is set aside?
+ * S+ covers a general post without unclassifying it: the guards that keep
+ * unreviewed material out of a general post ask this, so nothing slips into
+ * one while its creator is S+ and shows as general when the class is lifted.
+ */
+export function classifiedGeneral(row: { adult?: unknown; audience?: unknown; c_adult?: unknown; c_audience?: unknown }): boolean {
+  return effectiveAudience({ ...row, c_audience: row.c_audience === 'splus' ? 'unknown' : row.c_audience }) === 'general';
+}
+
 export function scopeAllows(scope: Scope | null, audience: Audience): boolean {
   if (!scope) return true;
   if (audience === 'adult' || audience === 'splus') return false;
