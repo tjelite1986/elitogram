@@ -504,6 +504,13 @@ export const migrations: string[] = [
   );
   CREATE INDEX post_works_creator ON post_works (creator_id, kind);
   `,
+  // Class S+ (additive): a viewer may hide creators classified S+
+  // (creators.audience = 'splus', a new value of the existing column) and
+  // their posts. Older images ignore the column and show an S+ creator as
+  // unclassified.
+  `
+  ALTER TABLE users ADD COLUMN hide_splus INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 

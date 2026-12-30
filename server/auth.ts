@@ -14,6 +14,8 @@ export interface SessionUser {
   role: 'admin' | 'member';
   permissions: Permission[];
   has_pin: boolean;
+  /** The viewer chose to hide class S+ profiles and their posts (Settings). */
+  hide_splus: boolean;
 }
 
 declare module 'express-serve-static-core' {
@@ -61,7 +63,7 @@ export function endSession(req: Request, res: Response): void {
 }
 
 export function loadUser(userId: number): SessionUser | undefined {
-  const u = db.prepare('SELECT id, username, display_name, role, permissions, pin_hash, disabled FROM users WHERE id = ?').get(userId) as any;
+  const u = db.prepare('SELECT id, username, display_name, role, permissions, pin_hash, disabled, hide_splus FROM users WHERE id = ?').get(userId) as any;
   if (!u || u.disabled) return undefined;
   let perms: Permission[] = [];
   try {
@@ -69,7 +71,7 @@ export function loadUser(userId: number): SessionUser | undefined {
   } catch {
     perms = [];
   }
-  return { id: u.id, username: u.username, display_name: u.display_name, role: u.role, permissions: u.role === 'admin' ? [...PERMISSIONS] : perms, has_pin: !!u.pin_hash };
+  return { id: u.id, username: u.username, display_name: u.display_name, role: u.role, permissions: u.role === 'admin' ? [...PERMISSIONS] : perms, has_pin: !!u.pin_hash, hide_splus: !!u.hide_splus };
 }
 
 /** Attaches req.user when a valid session cookie is present. */
@@ -164,9 +166,21 @@ export function adultUntil(req: Request): number | null {
 // A request narrowed to an audience scope (see audience.ts) never sees 18+.
 export const adultUnlocked = (req: Request): boolean => !isScoped(req) && adultUntil(req) !== null;
 
-/** SQL condition hiding adult posts; expects posts as `p` and creators LEFT JOINed as `c`. */
+/** Has this viewer chosen to hide class S+ (Settings)? A preference, not a lock. */
+export const splusHidden = (req: Request): boolean => !!req.user?.hide_splus;
+
+/** SQL condition on a creator row `alias` (possibly a NULL LEFT JOIN row): not hidden as class S+. */
+export function splusFilter(req: Request, alias = 'c'): string {
+  return splusHidden(req) ? `COALESCE(${alias}.audience, 'unknown') <> 'splus'` : '1=1';
+}
+
+/**
+ * SQL condition hiding what the viewer's gates hide: adult posts while 18+ is
+ * locked, and class S+ creators' posts when the viewer hides S+. Expects posts
+ * as `p` and creators LEFT JOINed as `c`.
+ */
 export function adultFilter(req: Request): string {
-  return adultUnlocked(req) ? '1=1' : '(p.adult = 0 AND COALESCE(c.adult, 0) = 0)';
+  return `${adultUnlocked(req) ? '1=1' : '(p.adult = 0 AND COALESCE(c.adult, 0) = 0)'} AND ${splusFilter(req)}`;
 }
 
 export function bootstrapAdmin(): void {

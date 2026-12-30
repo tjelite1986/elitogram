@@ -4,7 +4,7 @@ import { config } from './config.js';
 import { db, now } from './db/index.js';
 import { creatorDir, mediaAbs, mediaRel, moveFile, placeFile, sha256File, sniffFile, validateHandle, userDir, type Sniffed } from './media/files.js';
 import { dHash, probe } from './media/probe.js';
-import { effectiveAudience } from './audience.js';
+import { classifiedGeneral, effectiveAudience, type Audience } from './audience.js';
 
 export interface IncomingFile {
   abs: string; // current location (temp dir, import folder, download dir)
@@ -448,8 +448,16 @@ export async function createPost(input: CreatePostInput): Promise<CreatePostResu
   }
 }
 
+/** Is the post classified general right now, class S+ of its creator set aside (see classifiedGeneral)? */
+export function currentPostIsGeneral(postId: number): boolean {
+  const row = db
+    .prepare('SELECT p.adult, p.audience, c.adult AS c_adult, c.audience AS c_audience FROM posts p LEFT JOIN creators c ON c.id = p.creator_id WHERE p.id = ?')
+    .get(postId) as any;
+  return !!row && classifiedGeneral(row);
+}
+
 /** The post's effective audience as stored right now. */
-export function currentPostAudience(postId: number): 'adult' | 'general' | 'unknown' {
+export function currentPostAudience(postId: number): Audience {
   const row = db
     .prepare('SELECT p.adult, p.audience, c.adult AS c_adult, c.audience AS c_audience FROM posts p LEFT JOIN creators c ON c.id = p.creator_id WHERE p.id = ?')
     .get(postId) as any;

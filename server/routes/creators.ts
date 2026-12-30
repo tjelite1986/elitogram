@@ -1,8 +1,8 @@
 import { Router, type Request } from 'express';
 import { db, now } from '../db/index.js';
-import { adultUnlocked, can, requirePerm } from '../auth.js';
+import { adultUnlocked, can, requirePerm, splusFilter, splusHidden } from '../auth.js';
 import { ah, HttpError, intParam, str } from '../http.js';
-import { creatorScopeSql, parseClassify, refuseScoped, scopeOf, scopeSql } from '../audience.js';
+import { creatorAudience, creatorScopeSql, parseCreatorClassify, refuseScoped, scopeOf, scopeSql } from '../audience.js';
 import { parseCursor, cursorSql, nextCursor, gridTiles, mentionOriginVisibleSql, mentionTargetSql, POST_FROM, visible } from '../views.js';
 import { parseUpload } from '../media/upload.js';
 import { APP_DIRS, isReservedName, mediaAbs, mediaRel, placeFile, sniffBuffer, sniffFile, validateHandle } from '../media/files.js';
@@ -57,6 +57,8 @@ function loadCreator(req: Request, handle: string, { allowLimited = false } = {}
   const c = db.prepare('SELECT * FROM creators WHERE handle = ? AND deleted = 0').get(handle.toLowerCase()) as any;
   if (!c) throw new HttpError(404, 'Profile not found');
   if (c.adult && !adultUnlocked(req)) throw new HttpError(404, 'Profile not found');
+  // A viewer who hides class S+ does not reach such a profile by its link either.
+  if (c.audience === 'splus' && !c.adult && splusHidden(req)) throw new HttpError(404, 'Profile not found');
   const scope = scopeOf(req);
   if (scope && !db.prepare(`SELECT 1 FROM creators c WHERE c.id = ? AND ${creatorScopeSql(scope)}`).get(c.id)) {
     // The limited profile names the handle and nothing else the creator owns
@@ -210,6 +212,7 @@ function creatorJson(req: Request, c: any) {
       follower_count: db.prepare('SELECT COUNT(*) FROM follows WHERE creator_id = ?').pluck().get(c.id),
       following: !!db.prepare('SELECT 1 FROM follows WHERE creator_id = ? AND user_id = ?').get(c.id, req.user!.id),
       ig_handle: null,
+      instagram: null,
       tiktok_handle: null,
       ig_autopoll: false,
       tiktok_autopoll: false,
@@ -239,13 +242,21 @@ function creatorJson(req: Request, c: any) {
     has_avatar: !!c.avatar_path,
     has_banner: !!c.banner_path,
     adult: !!c.adult,
-    audience: c.adult ? 'adult' : c.audience === 'general' ? 'general' : 'unknown',
+    audience: creatorAudience(c),
     post_count: counts.posts,
     mentioned_count: mentioned,
     origin: c.origin ?? null,
     follower_count: followers,
     following,
     ig_handle: c.ig_handle,
+    // The Instagram account to open for this profile; never told to a scoped caller.
+    instagram: scopeOf(req)
+      ? null
+      : instagramAccount(
+          c.ig_handle,
+          c.handle,
+          !!db.prepare(`SELECT 1 FROM posts p LEFT JOIN creators c ON c.id = p.creator_id WHERE p.creator_id = ? AND ${visible(req)} AND ${INSTAGRAM_POST_SQL} LIMIT 1`).get(c.id),
+        ),
     tiktok_handle: c.tiktok_handle,
     ig_autopoll: !!c.ig_autopoll,
     tiktok_autopoll: !!c.tiktok_autopoll,
@@ -260,14 +271,32 @@ function creatorJson(req: Request, c: any) {
   };
 }
 
+/** SQL condition on posts `p`: the post was downloaded from Instagram. */
+const INSTAGRAM_POST_SQL = "(p.source_key LIKE 'ig:%' OR p.source_url LIKE 'https://www.instagram.com/%' OR p.source_url LIKE 'https://instagram.com/%')";
+const INSTAGRAM_NAME = /^[a-z0-9._]{1,30}$/i;
+
+/**
+ * The Instagram account a profile stands for: its sync handle when one is
+ * set, else its own handle when it holds posts downloaded from Instagram
+ * (the importer names a new profile after the account). Null when unknown.
+ */
+function instagramAccount(igHandle: string | null, handle: string, hasInstagramPosts: boolean): string | null {
+  const name = igHandle || (hasInstagramPosts ? handle : '');
+  return name && INSTAGRAM_NAME.test(name) ? name : null;
+}
+
 creators.get('/creators', (req, res) => {
   const q = str(req.query.q, 80).trim().toLowerCase();
   // LIKE wildcards are escaped, not removed: handles are full of underscores.
   const like = `%${q.replace(/[%_\\]/g, (m) => '\\' + m)}%`;
   const offset = Math.max(0, Number(req.query.offset) || 0);
   const limit = 60;
-  const adult = adultUnlocked(req) ? '' : 'AND c.adult = 0';
+  const adult = `${adultUnlocked(req) ? '' : 'AND c.adult = 0'} AND ${splusFilter(req)}`;
   const adultPost = adultUnlocked(req) ? '' : 'AND p.adult = 0';
+  // nopic=1: only profiles without a profile picture of their own.
+  // haspic=1: only profiles that have one. nopic wins when both are sent.
+  const noPicture =
+    req.query.nopic === '1' ? "AND (c.avatar_path IS NULL OR c.avatar_path = '')" : req.query.haspic === '1' ? "AND c.avatar_path IS NOT NULL AND c.avatar_path <> ''" : '';
   const scope = scopeOf(req);
   // Scoped counts include only posts the scope can see (the derived table joins its own creators row).
   const scopePost = scope ? `AND ${scopeSql(scope)}` : '';
@@ -278,13 +307,17 @@ creators.get('/creators', (req, res) => {
     ? "AND (c.handle LIKE ? ESCAPE '\\' OR c.display_name LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM creator_aliases a WHERE a.creator_id = c.id AND a.alias LIKE ? ESCAPE '\\'))"
     : '';
   const args = q ? [like, like, like] : [];
+  // A post this viewer can see that was downloaded from Instagram.
+  const igPost = `EXISTS (SELECT 1 FROM posts p WHERE p.creator_id = c.id AND p.deleted = 0 ${adultPost} ${scopePost} AND ${INSTAGRAM_POST_SQL})`;
+  // src=instagram: only profiles with at least one such post.
+  const fromInstagram = req.query.src === 'instagram' ? `AND ${igPost}` : '';
   const rows = db
     .prepare(
-      `SELECT c.id, c.handle, c.display_name, c.adult, c.audience, COALESCE(pc.n, 0) AS post_count, pc.latest
+      `SELECT c.id, c.handle, c.display_name, c.adult, c.audience, c.ig_handle, ${igPost} AS ig_posts, COALESCE(pc.n, 0) AS post_count, pc.latest
        FROM creators c
        LEFT JOIN (SELECT p.creator_id, COUNT(*) AS n, MAX(p.created_at) AS latest FROM posts p LEFT JOIN creators c ON c.id = p.creator_id
                   WHERE p.deleted = 0 ${adultPost} ${scopePost} GROUP BY p.creator_id) pc ON pc.creator_id = c.id
-       WHERE c.deleted = 0 ${adult} AND ${creatorScopeSql(scope)} AND ${mentionOriginVisibleSql(req)} ${filter} ${mentionOnly}
+       WHERE c.deleted = 0 ${adult} AND ${creatorScopeSql(scope)} AND ${mentionOriginVisibleSql(req)} ${filter} ${mentionOnly} ${noPicture} ${fromInstagram}
        ORDER BY (COALESCE(pc.n, 0) > 0) DESC, pc.latest DESC, c.handle
        LIMIT ${limit} OFFSET ${offset}`,
     )
@@ -300,9 +333,11 @@ creators.get('/creators', (req, res) => {
       handle: r.handle,
       display_name: r.display_name,
       adult: !!r.adult,
-      audience: r.adult ? 'adult' : r.audience === 'general' ? 'general' : 'unknown',
+      audience: creatorAudience(r),
       post_count: r.post_count,
       avatar: `/m/ca/${r.id}`,
+      // The Instagram account to open for this profile; never told to a scoped caller.
+      ...(scope ? {} : { instagram: instagramAccount(r.ig_handle, r.handle, !!r.ig_posts) }),
       ...(sampleStmt ? { samples: gridTiles(sampleStmt.all(r.id) as any[]) } : {}),
     })),
     next: rows.length === limit ? offset + limit : null,
@@ -310,7 +345,7 @@ creators.get('/creators', (req, res) => {
 });
 
 /**
- * Classifies creators in bulk: { handles: string[], audience: general|unknown|adult }.
+ * Classifies creators in bulk: { handles: string[], audience: general|unknown|splus|adult }.
  * 'adult' sets the 18+ flag. An 18+ creator is never downgraded here; it is
  * reported as skipped (as "not found" to a scoped caller, which may not know it exists).
  */
@@ -444,8 +479,8 @@ creators.get('/creator-identities', (req, res) => {
 });
 
 creators.post('/creators-classify', requirePerm('profiles'), (req, res) => {
-  const audience = parseClassify(req.body?.audience);
-  if (!audience) throw new HttpError(400, 'audience must be general, unknown or adult');
+  const audience = parseCreatorClassify(req.body?.audience);
+  if (!audience) throw new HttpError(400, 'audience must be general, unknown, splus or adult');
   const raw = Array.isArray(req.body?.handles) ? (req.body.handles as unknown[]) : [];
   const handles = [...new Set(raw.map((h) => str(h, 80).trim().toLowerCase().replace(/^@/, '')).filter(Boolean))];
   if (handles.length === 0 || handles.length > 500) throw new HttpError(400, 'Send 1 to 500 handles');
@@ -624,8 +659,8 @@ creators.patch('/creators/:handle', (req, res) => {
     if (typeof b.tiktok_autopoll === 'boolean') set('tiktok_autopoll', b.tiktok_autopoll ? 1 : 0);
     if (typeof b.adult === 'boolean') set('adult', b.adult ? 1 : 0);
     if (b.audience !== undefined) {
-      const a = parseClassify(b.audience);
-      if (!a || a === 'adult') throw new HttpError(400, 'audience must be general or unknown; use adult for 18+');
+      const a = parseCreatorClassify(b.audience);
+      if (!a || a === 'adult') throw new HttpError(400, 'audience must be general, unknown or splus; use adult for 18+');
       set('audience', a);
     }
   } else if (['ig_handle', 'tiktok_handle', 'ig_autopoll', 'tiktok_autopoll', 'adult', 'audience'].some((k) => b[k] !== undefined)) {
@@ -775,9 +810,9 @@ creators.post(
                avatar_source = CASE WHEN avatar_path IS NULL THEN ? ELSE avatar_source END, banner_source = CASE WHEN banner_path IS NULL THEN ? ELSE banner_source END,
                avatar_path = COALESCE(avatar_path, ?), banner_path = COALESCE(banner_path, ?),
                bio = CASE WHEN bio = '' THEN ? ELSE bio END, adult = MAX(adult, ?),
-               audience = CASE WHEN audience = 'general' OR ? = 'general' THEN 'general' ELSE audience END
+               audience = CASE WHEN audience = 'splus' OR ? = 'splus' THEN 'splus' WHEN audience = 'general' OR ? = 'general' THEN 'general' ELSE audience END
              WHERE id = ?`,
-          ).run(from.ig_handle, from.tiktok_handle, from.avatar_source, from.banner_source, from.avatar_path, from.banner_path, from.bio, from.adult, from.audience, into.id);
+          ).run(from.ig_handle, from.tiktok_handle, from.avatar_source, from.banner_source, from.avatar_path, from.banner_path, from.bio, from.adult, from.audience, from.audience, into.id);
           // The emptied profile keeps its row (soft-deleted), but its handle is freed to live on as an alias.
           db.prepare("UPDATE creators SET deleted = 1, ig_autopoll = 0, tiktok_autopoll = 0, handle = handle || '~merged' || id WHERE id = ?").run(from.id);
         })();

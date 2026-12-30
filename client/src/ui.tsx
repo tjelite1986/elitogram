@@ -184,6 +184,19 @@ export const useConfirm = () => useContext(ConfirmCtx);
 const FALLBACK = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#8884"/></svg>');
 
 /** The server answers missing avatars with a generated picture; onError only covers network failures. */
+/**
+ * A link that opens an Instagram profile. On Android it names the Instagram
+ * app's package, so the profile opens in the app even when the app is not the
+ * verified handler for instagram.com links; the browser falls back to the web
+ * profile when the app is missing. Elsewhere it is the plain web profile.
+ */
+export function instagramAppUrl(account: string): string {
+  const name = encodeURIComponent(account);
+  const web = `https://www.instagram.com/${name}/`;
+  if (typeof navigator === 'undefined' || !/Android/i.test(navigator.userAgent)) return web;
+  return `intent://www.instagram.com/${name}/#Intent;scheme=https;package=com.instagram.android;S.browser_fallback_url=${encodeURIComponent(web)};end`;
+}
+
 export function Avatar({ src, size = 32, alt = '', fill = false }: { src: string; size?: number; alt?: string; fill?: boolean }) {
   const [failed, setFailed] = useState(false);
   return (

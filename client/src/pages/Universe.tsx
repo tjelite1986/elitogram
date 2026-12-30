@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { get, type Tile, type Post } from '../api';
-import { Modal, useSession } from '../ui';
+import { Modal, instagramAppUrl, useSession } from '../ui';
 import type { Creator, PerformerMeta } from './Person';
 import './universe.css';
 
@@ -321,6 +321,11 @@ export function Universe({ c, sources, tab, kind, bust, change, edit, follow }: 
               <button className="uvPlay" onClick={play}>
                 ▶ Spela ur biblioteket
               </button>
+            )}
+            {c.instagram && (
+              <a href={instagramAppUrl(c.instagram)} target="_blank" rel="noreferrer noopener" title={`Open @${c.instagram} in Instagram`}>
+                Open in Instagram
+              </a>
             )}
             <button aria-pressed={c.following} aria-label={c.following ? 'Sluta följa' : 'Följ'} onClick={follow}>
               {c.following ? '♥' : '♡'}

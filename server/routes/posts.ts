@@ -1,11 +1,11 @@
 import { Router, type Request } from 'express';
 import { db, now } from '../db/index.js';
-import { adultFilter, adultUnlocked, can, requirePerm, type SessionUser } from '../auth.js';
+import { adultFilter, adultUnlocked, can, requirePerm, splusFilter, type SessionUser } from '../auth.js';
 import { ah, HttpError, intParam, str } from '../http.js';
-import { creatorScopeSql, effectiveAudience, isScoped, parseClassify, refuseScoped, scopeOf, scopeSql } from '../audience.js';
+import { classifiedGeneral, creatorAudience, creatorScopeSql, effectiveAudience, isScoped, parseClassify, refuseScoped, scopeOf, scopeSql } from '../audience.js';
 import { POST_COLS, POST_FROM, visible, parseCursor, cursorSql, nextCursor, hydratePosts, gridTiles, mentionOriginVisibleSql } from '../views.js';
 import { parseUpload } from '../media/upload.js';
-import { addMediaToPost, createPost, creatorIdentityRev, currentPostAudience, findCreatorByHandle, findCreatorByName, indexPost, moveMediaToAuthor, linkMentionsSafely, parseMentions, returnMediaHome, setPostHashtags, setPostMentions, unstackPost, UnstackRefused, withMoveLock, type Author } from '../library.js';
+import { addMediaToPost, createPost, creatorIdentityRev, currentPostAudience, currentPostIsGeneral, findCreatorByHandle, findCreatorByName, indexPost, moveMediaToAuthor, linkMentionsSafely, parseMentions, returnMediaHome, setPostHashtags, setPostMentions, unstackPost, UnstackRefused, withMoveLock, type Author } from '../library.js';
 import { notify, notifyFollowers } from '../notify.js';
 import { profileReachable } from './creators.js';
 
@@ -166,7 +166,7 @@ posts.get('/search', (req, res) => {
     return;
   }
   const like = `%${q.replace(/[%_\\]/g, (m) => '\\' + m)}%`;
-  const adult = adultUnlocked(req) ? '' : 'AND c.adult = 0';
+  const adult = `${adultUnlocked(req) ? '' : 'AND c.adult = 0'} AND ${splusFilter(req)}`;
   const scope = scopeOf(req);
   const creators = db
     .prepare(
@@ -191,7 +191,7 @@ posts.get('/search', (req, res) => {
       id: c.id,
       handle: c.handle,
       display_name: c.display_name,
-      audience: c.adult ? 'adult' : c.audience === 'general' ? 'general' : 'unknown',
+      audience: creatorAudience(c),
       avatar: `/m/ca/${c.id}`,
     })),
     tags,
@@ -266,7 +266,7 @@ posts.get('/mentions', (req, res) => {
   const q = str(req.query.q, 60).toLowerCase();
   const like = `${q.replace(/[%_\\]/g, (m) => '\\' + m)}%`;
   const users = db.prepare("SELECT 'user' AS type, id, username AS handle, display_name AS name FROM users WHERE disabled = 0 AND username LIKE ? ESCAPE '\\' LIMIT 5").all(like) as any[];
-  const adult = adultUnlocked(req) ? '' : 'AND c.adult = 0';
+  const adult = `${adultUnlocked(req) ? '' : 'AND c.adult = 0'} AND ${splusFilter(req)}`;
   const creators = db
     .prepare(`SELECT 'creator' AS type, c.id, c.handle, c.display_name AS name FROM creators c WHERE c.deleted = 0 ${adult} AND ${creatorScopeSql(scopeOf(req))} AND ${mentionOriginVisibleSql(req)} AND (c.handle LIKE ? ESCAPE '\\' OR c.display_name LIKE ? ESCAPE '\\') LIMIT 8`)
     .all(like, like) as any[];
@@ -501,6 +501,9 @@ posts.patch(
       // A post inherits 18+ from its creator; moving it keeps that restriction on
       // the post itself. Only a moderator who saw the 18+ creator may lift it.
       const keepAdult = !!author && !!row.c_adult && !classifier;
+      // Class S+ belongs to the creator. A post moved off an S+ creator by someone
+      // who may not classify is held for review, so it never inherits general.
+      const holdFromSplus = !!author && row.c_audience === 'splus' && !row.c_adult && !classifier;
       if (author) db.prepare('UPDATE posts SET creator_id = ?, user_id = ? WHERE id = ?').run(author.creatorId ?? null, author.creatorId ? null : author.userId, id);
       if (caption !== null) {
         db.prepare('UPDATE posts SET caption = ? WHERE id = ?').run(caption, id);
@@ -515,6 +518,7 @@ posts.patch(
       // 'adult' sets the 18+ flag; general/unknown only change the audience and never clear 18+.
       if (audience === 'adult') db.prepare('UPDATE posts SET adult = 1 WHERE id = ?').run(id);
       else if (audience) db.prepare('UPDATE posts SET audience = ? WHERE id = ?').run(audience, id);
+      if (holdFromSplus) db.prepare("UPDATE posts SET audience = 'review' WHERE id = ? AND adult = 0").run(id);
       if (toRemove.length) {
         // Removed media move to a new hidden, deleted post so the file and its row
         // stay recoverable. The holder keeps the post's owner and takes the
@@ -594,13 +598,13 @@ posts.post(
     // A new item inherits the post's audience. On a post shown as general that
     // would classify it, so only a moderator may add to such a post.
     const moderator = req.user!.role === 'admin' || can(req.user!, 'profiles');
-    if (effectiveAudience(row) === 'general' && !moderator) {
+    if (classifiedGeneral(row) && !moderator) {
       throw new HttpError(403, 'Only a moderator can add media to a post classified general');
     }
     const up = await parseUpload(req);
     try {
       // Asked again at insert time: the post may become general while the upload streams.
-      const r = await addMediaToPost(id, up.files.map((f) => ({ abs: f.abs, name: f.name })), false, () => moderator || currentPostAudience(id) !== 'general');
+      const r = await addMediaToPost(id, up.files.map((f) => ({ abs: f.abs, name: f.name })), false, () => moderator || !currentPostIsGeneral(id));
       res.json(r);
     } finally {
       await up.cleanup();

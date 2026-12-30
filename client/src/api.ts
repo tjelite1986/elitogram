@@ -123,6 +123,7 @@ export interface Me {
   role: 'admin' | 'member';
   permissions: string[];
   has_pin: boolean;
+  hide_splus: boolean;
   bio: string;
   avatar: string;
   badges: { id: number; name: string; color: string }[];
