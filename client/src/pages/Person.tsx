@@ -133,6 +133,8 @@ export interface Creator {
   follower_count: number;
   following: boolean;
   ig_handle: string | null;
+  /** The Instagram account to open for this profile, when known. */
+  instagram?: string | null;
   tiktok_handle: string | null;
   ig_autopoll: boolean;
   tiktok_autopoll: boolean;

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { post } from '../api';
-import { Avatar, Sentinel, errorText, useConfirm, useInfinite, usePageTitle, useSession, useToast } from '../ui';
+import { Icon } from '../icons';
+import { Avatar, Sentinel, errorText, instagramAppUrl, useConfirm, useInfinite, usePageTitle, useSession, useToast } from '../ui';
 
 interface CreatorRow {
   id: number;
@@ -11,6 +12,8 @@ interface CreatorRow {
   audience: Audience;
   post_count: number;
   avatar: string;
+  /** The Instagram account to open for this profile, when known. */
+  instagram?: string | null;
 }
 
 type Audience = 'adult' | 'splus' | 'general' | 'unknown';
@@ -46,11 +49,15 @@ export function People() {
     const t = setTimeout(() => setQ(text.trim()), 250);
     return () => clearTimeout(t);
   }, [text]);
-  // Only profiles without a profile picture of their own.
-  const [noPic, setNoPic] = useState(false);
+  // Profiles with a profile picture of their own, without one, or both.
+  const [pic, setPic] = useState<'' | 'with' | 'without'>('');
+  // Only profiles holding posts downloaded from Instagram.
+  const [fromIg, setFromIg] = useState(false);
   const params = new URLSearchParams();
   if (q) params.set('q', q);
-  if (noPic) params.set('nopic', '1');
+  if (pic === 'without') params.set('nopic', '1');
+  if (pic === 'with') params.set('haspic', '1');
+  if (fromIg) params.set('src', 'instagram');
   const query = params.toString();
   const list = useInfinite<CreatorRow>(`/api/creators${query ? `?${query}` : ''}`);
   const { reload } = list;
@@ -154,7 +161,13 @@ export function People() {
           ))}
         </div>
         <div className="row people-tools">
-          <button type="button" className={`btn small ${noPic ? '' : 'secondary'}`} aria-pressed={noPic} onClick={() => setNoPic(!noPic)}>
+          <button type="button" className={`btn small ${fromIg ? '' : 'secondary'}`} aria-pressed={fromIg} onClick={() => setFromIg(!fromIg)}>
+            Instagram
+          </button>
+          <button type="button" className={`btn small ${pic === 'with' ? '' : 'secondary'}`} aria-pressed={pic === 'with'} onClick={() => setPic(pic === 'with' ? '' : 'with')}>
+            With picture
+          </button>
+          <button type="button" className={`btn small ${pic === 'without' ? '' : 'secondary'}`} aria-pressed={pic === 'without'} onClick={() => setPic(pic === 'without' ? '' : 'without')}>
             Without picture
           </button>
           {can('profiles') && (
@@ -188,9 +201,16 @@ export function People() {
               {card(c)}
             </button>
           ) : (
-            <Link key={c.id} to={`/u/${c.handle}`} className="person">
-              {card(c)}
-            </Link>
+            <div key={c.id} className="person-cell">
+              <Link to={`/u/${c.handle}`} className="person">
+                {card(c)}
+              </Link>
+              {c.instagram && (
+                <a className="person-open" href={instagramAppUrl(c.instagram)} target="_blank" rel="noreferrer noopener" aria-label={`Open @${c.instagram} in Instagram`} title={`Open @${c.instagram} in Instagram`}>
+                  <Icon name="external" />
+                </a>
+              )}
+            </div>
           ),
         )}
       </div>

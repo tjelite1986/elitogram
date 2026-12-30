@@ -74,6 +74,32 @@ async function main(): Promise<void> {
   if (pictured) check('a profile with a picture is left out of nopic', !(await listed(pictured.handle, null, '&nopic=1')) && !!(await listed(pictured.handle)), pictured.handle);
   else console.log('skip pictured profile: none on the first page');
 
+  // --- With picture, from Instagram -------------------------------------------
+  const hasPic = (await get('/api/creators?haspic=1')).json?.items ?? [];
+  check('haspic list has items', hasPic.length > 0);
+  let withoutPicture = 0;
+  for (const c of hasPic.slice(0, 8)) if ((await get(`/api/creators/${encodeURIComponent(c.handle)}`)).json?.has_avatar !== true) withoutPicture++;
+  check('haspic list holds no profile without a picture', withoutPicture === 0, `${withoutPicture} without a picture`);
+  check('haspic and nopic share no profile', !hasPic.some((c: any) => noPic.some((n: any) => n.id === c.id)));
+  const fromIg = (await get('/api/creators?src=instagram')).json?.items ?? [];
+  check('instagram list has items', fromIg.length > 0);
+  check('every profile from Instagram names its account', fromIg.every((c: any) => typeof c.instagram === 'string' && /^[a-z0-9._]{1,30}$/i.test(c.instagram)));
+  let notInstagram = 0;
+  for (const c of fromIg.slice(0, 8)) {
+    const posts = (await get(`/api/creators/${encodeURIComponent(c.handle)}/posts`)).json?.items ?? [];
+    if (posts.length === 0) notInstagram++;
+  }
+  check('profiles from Instagram hold posts', notInstagram === 0, `${notInstagram} without posts`);
+  const other = all.find((c: any) => !fromIg.some((i: any) => i.id === c.id) && !c.instagram);
+  if (other) check('a profile with no Instagram post is left out of src=instagram', !(await listed(other.handle, null, '&src=instagram')) && !!(await listed(other.handle)), other.handle);
+  else console.log('skip non-Instagram profile: none on the first page');
+  const both = (await get('/api/creators?src=instagram&nopic=1')).json?.items ?? [];
+  let wrong = 0;
+  for (const c of both.slice(0, 8)) if (typeof c.instagram !== 'string' || (await get(`/api/creators/${encodeURIComponent(c.handle)}`)).json?.has_avatar !== false) wrong++;
+  check('filters combine', wrong === 0, `${wrong} of ${Math.min(both.length, 8)} outside one of the filters`);
+  const scopedIg = (await get('/api/creators?src=instagram', 'general')).json?.items ?? [];
+  check('a scoped list never names an Instagram account', scopedIg.every((c: any) => !('instagram' in c)));
+
   // --- Classify S+ -----------------------------------------------------------
   const X = all.find((c: any) => !c.adult && c.post_count > 0 && (c.audience === 'unknown' || c.audience === 'general'));
   check('a non-adult creator with posts to work with', !!X);
