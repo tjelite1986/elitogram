@@ -148,7 +148,7 @@ export async function purgePosts(ids: number[]): Promise<{ posts: number; files:
   let kept = 0;
   let posts = 0;
   for (const id of ids) {
-    const p = db.prepare('SELECT id FROM posts WHERE id = ? AND deleted = 1').get(id);
+    const p = db.prepare('SELECT p.id, (p.adult = 1 OR COALESCE(c.adult, 0) = 1) AS adult FROM posts p LEFT JOIN creators c ON c.id = p.creator_id WHERE p.id = ? AND p.deleted = 1').get(id) as { id: number; adult: number } | undefined;
     if (!p) continue;
     const media = db.prepare('SELECT id, path FROM media WHERE post_id = ?').all(id) as any[];
     const unlink: string[] = [];
@@ -160,6 +160,11 @@ export async function purgePosts(ids: number[]): Promise<{ posts: number; files:
       // A creator picture cropped from this post loses its source and turns neutral in scoped reads.
       for (const m of media) {
         const ref = `post:${m.id}`;
+        // A crop of an 18+ post goes with it: without its source nothing could keep it behind the 18+ lock.
+        if (p.adult) {
+          db.prepare("UPDATE creators SET avatar_path = NULL WHERE avatar_source = ? OR avatar_source LIKE ? || '-%'").run(ref, ref);
+          db.prepare("UPDATE creators SET banner_path = NULL WHERE banner_source = ? OR banner_source LIKE ? || '-%'").run(ref, ref);
+        }
         db.prepare("UPDATE creators SET avatar_source = NULL WHERE avatar_source = ? OR avatar_source LIKE ? || '-%'").run(ref, ref);
         db.prepare("UPDATE creators SET banner_source = NULL WHERE banner_source = ? OR banner_source LIKE ? || '-%'").run(ref, ref);
       }

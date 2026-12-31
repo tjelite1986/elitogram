@@ -101,6 +101,34 @@ db.prepare('UPDATE posts SET adult = 1 WHERE id = ?').run(newest);
 expect('once its post is 18+, a locked viewer gets the placeholder', (await pictureType(a)).startsWith('image/svg'));
 db.prepare('UPDATE posts SET adult = 0 WHERE id = ?').run(newest);
 expect('and the picture again when the post is not', (await pictureType(a)).startsWith('image/webp'));
+// The post moved to an 18+ profile: the crop is locked although the post is no longer this creator's.
+const owner = mkCreator('owner18', { adult: 1 });
+db.prepare('UPDATE posts SET creator_id = ? WHERE id = ?').run(owner, newest);
+expect('a crop of a post that moved to an 18+ profile is locked', (await pictureType(a)).startsWith('image/svg'));
+db.prepare('UPDATE posts SET creator_id = ? WHERE id = ?').run(a, newest);
+const realSource = creator(a).avatar_source!;
+db.prepare("UPDATE creators SET avatar_source = 'post:999999-000000000000' WHERE id = ?").run(a);
+expect('a crop whose post no longer exists is locked', (await pictureType(a)).startsWith('image/svg'));
+db.prepare('UPDATE creators SET avatar_source = ? WHERE id = ?').run(realSource.replace(/.$/, (ch) => (ch === '0' ? '1' : '0')), a);
+expect('a crop whose row holds other bytes now is locked', (await pictureType(a)).startsWith('image/svg'));
+db.prepare('UPDATE creators SET avatar_source = ? WHERE id = ?').run(realSource, a);
+expect('the restored picture is served again', (await pictureType(a)).startsWith('image/webp'));
+// Purging an 18+ post takes the picture cropped from it along.
+const { purgePosts } = await import('../jobs/maintenance.js');
+const pg = mkCreator('purged');
+await writeImage('purged/one.png', '#ff0000');
+const purgedPost = mkPost(pg, 'purged/one.png', 'image');
+await avatarFromPosts(pg);
+db.prepare('UPDATE posts SET adult = 1, deleted = 1 WHERE id = ?').run(purgedPost);
+await purgePosts([purgedPost]);
+expect('purging an 18+ post removes the picture cropped from it', creator(pg).avatar_path === null && creator(pg).avatar_source === null);
+const pk = mkCreator('kept');
+await writeImage('kept/one.png', '#ff0000');
+const keptPost = mkPost(pk, 'kept/one.png', 'image');
+await avatarFromPosts(pk);
+db.prepare('UPDATE posts SET deleted = 1 WHERE id = ?').run(keptPost);
+await purgePosts([keptPost]);
+expect('purging an ordinary post keeps the picture', !!creator(pk).avatar_path && creator(pk).avatar_source === null);
 server.close();
 const r = mkCreator('rita');
 await writeImage('rita/held.png', '#00ff00');
@@ -109,7 +137,7 @@ expect('a post held for review never becomes the picture', (await avatarFromPost
 
 // --- Never replaces ----------------------------------------------------------
 expect('a second call changes nothing', (await avatarFromPosts(a)) === false && creator(a).avatar_path === ar.avatar_path);
-expect('no second file was left behind', fs.readdirSync(path.join(MEDIA, '_avatars')).length === 1);
+expect('no second file was left behind', fs.readdirSync(path.join(MEDIA, '_avatars')).filter((f) => f.startsWith(`c${a}_`)).length === 1);
 
 // --- Nothing usable ----------------------------------------------------------
 const b = mkCreator('bob');
