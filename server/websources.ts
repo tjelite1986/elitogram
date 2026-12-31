@@ -328,6 +328,12 @@ export interface WebSourceDef {
    */
   savedPageMatches?: (html: string, ref: WebRef) => boolean;
   /**
+   * Set on a saved-page source that still answers a plain request some of
+   * the time: it is fetched first, and the saved page is asked for only
+   * when the site refuses.
+   */
+  fetchFirst?: boolean;
+  /**
    * Set on a saved-page source whose pictures refuse server requests too:
    * the pictures are taken from the saved file instead of downloaded.
    */
@@ -373,6 +379,18 @@ const iafd: WebSourceDef = {
   key: 'iafd',
   label: 'IAFD',
   hosts: IAFD_HOSTS,
+  // The site has put a browser check in front of its pages and pictures
+  // (seen 31 Dec 2026), so a saved page and its picture are accepted.
+  fetchFirst: true,
+  savedImages: true,
+  savedPageMatches(html, ref) {
+    const og = /<meta\b[^<>]{0,200}\bproperty=["']og:url["'][^<>]{0,600}>/i.exec(html);
+    const hrefs = [canonicalHref(html), og ? (/\bcontent=["']([^"'<>]{1,400})["']/i.exec(og[0])?.[1] ?? null) : null];
+    return hrefs.some((href) => {
+      const own = href ? iafd.parseUrl(decodeEntities(href).replace(/^http:/, 'https:')) : null;
+      return !!own && own.id === ref.id;
+    });
+  },
   parseUrl(raw) {
     const u = urlOf(raw, IAFD_HOSTS);
     if (!u) return null;
@@ -416,7 +434,8 @@ const iafd: WebSourceDef = {
     // The Databases list links the performer's page on sister databases
     // (EGAFD for European performers); keep them as external sites.
     for (const m of html.matchAll(/<a[^>]+href=["'](https?:\/\/[^"']+)["'][^>]*>([^<]{2,40})<\/a>/gi)) {
-      if ((/egafd/i.test(m[1]) || /egafd/i.test(m[2])) && new URL(m[1]).pathname.length > 1) meta.sites.push({ name: clean(m[2], 40) ?? 'EGAFD', url: m[1] });
+      const site = /egafd/i.test(m[1]) || /egafd/i.test(m[2]) ? absUrl(m[1], ref.url) : null;
+      if (site && new URL(site).pathname.length > 1) pushSite(meta, clean(m[2], 40) ?? 'EGAFD', site);
     }
     // The credits button states the filmography size; the table itself
     // names every distributor she is credited with, which is the studio
@@ -1527,6 +1546,207 @@ const auntmia: WebSourceDef = {
   },
 };
 
+// TMDB: https://www.themoviedb.org/person/<id>-<slug>. The page answers a
+// plain request, but the site puts a browser check in front of it after a
+// few of them, so a page saved in the editor's browser is accepted too.
+const TMDB_HOSTS = new Set(['www.themoviedb.org', 'themoviedb.org']);
+const TMDB_IMG_HOSTS = new Set(['image.tmdb.org', 'media.themoviedb.org']);
+const TMDB_SITE_NAMES: Record<string, string> = {
+  'imdb.com': 'IMDb',
+  'wikidata.org': 'Wikidata',
+  'instagram.com': 'Instagram',
+  'twitter.com': 'Twitter',
+  'x.com': 'Twitter',
+  'facebook.com': 'Facebook',
+  'tiktok.com': 'TikTok',
+  'youtube.com': 'YouTube',
+};
+function tmdbRef(u: URL | null): WebRef | null {
+  const m = u ? /^\/person\/(\d{1,10})(-[^/]{1,200})?\/?$/.exec(u.pathname) : null;
+  if (!m) return null;
+  // The name after the id is decoration: the site redirects a bare id to it.
+  const slug = m[2] && /^-[a-z0-9-]{1,120}$/.test(m[2]) ? m[2] : '';
+  return { id: m[1], url: `https://www.themoviedb.org/person/${m[1]}${slug}` };
+}
+/** The page's schema.org Person block, when it has one (a saved page may not). */
+function tmdbPersonLd(html: string): Record<string, unknown> | null {
+  for (const m of html.matchAll(/<script type=["']application\/ld\+json["']>([^<]{1,20000})<\/script>/gi)) {
+    try {
+      const j = JSON.parse(m[1]) as Record<string, unknown>;
+      if (j && typeof j === 'object' && j['@type'] === 'Person') return j;
+    } catch {
+      // Not JSON: another block may be.
+    }
+  }
+  return null;
+}
+const tmdb: WebSourceDef = {
+  key: 'tmdb',
+  label: 'TMDB',
+  hosts: TMDB_HOSTS,
+  fetchFirst: true,
+  parseUrl(raw) {
+    return tmdbRef(urlOf(raw, TMDB_HOSTS));
+  },
+  savedPageMatches(html, ref) {
+    const href = canonicalHref(html);
+    const own = href ? tmdb.parseUrl(href.replace(/^http:/, 'https:')) : null;
+    return !!own && own.id === ref.id;
+  },
+  parse(html, ref) {
+    // Every pattern here is length-bounded: the input may be an upload.
+    const ld = tmdbPersonLd(html);
+    const title = /<h2 class=["']title["']>\s{0,200}<a\b[^<>]{0,400}\/person\/(\d{1,10})[^<>]{0,400}>([^<>]{1,200})<\/a>/i.exec(html);
+    // The heading links the profile itself; a page of another person is not this profile.
+    if (title && title[1] !== ref.id) return null;
+    const name = clean(typeof ld?.name === 'string' ? ld.name : (title?.[2] ?? ''), 120);
+    const factsAt = html.search(/<section class=["']facts["']>/i);
+    if (!name || (!ld && factsAt < 0)) return null;
+    const meta = emptyMeta(ref, name);
+    // Personal Info: each label is a <strong>, its value the text after it.
+    const facts = factsAt >= 0 ? html.slice(factsAt, factsAt + 20_000).split(/<\/section>/i)[0] : '';
+    const labels = ['Known For', 'Known Credits', 'Gender', 'Adult Actor', 'Birthday', 'Day of Death', 'Place of Birth', 'Also Known As'];
+    const f = labelledFields(textLines(facts.replace(/<\/strong>/gi, '\n')), labels, ['Also Known As']);
+    const ldBorn = typeof ld?.birthDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(ld.birthDate) ? ld.birthDate : null;
+    const b = ldBorn ? { born: ldBorn, bornText: null } : bornOf(first(f, 'birthday'));
+    meta.born = b.born;
+    putExtra(meta, 'born_text', b.born ? null : b.bornText);
+    meta.birthplace = first(f, 'place of birth');
+    meta.gender = clean(typeof ld?.gender === 'string' ? ld.gender : first(f, 'gender'), 30);
+    if (meta.gender === '-') meta.gender = null;
+    meta.aliases = all(f, 'also known as')
+      .map((a) => clean(a, 60))
+      .filter((a): a is string => !!a && a !== '-' && a.toLowerCase() !== name.toLowerCase())
+      .slice(0, 20);
+    putExtra(meta, 'professions', first(f, 'known for'));
+    const credits = /^\d{1,6}$/.exec(first(f, 'known credits') ?? '')?.[0] ?? null;
+    putExtra(meta, 'credits', credits);
+    meta.counts.movies = credits ? Number(credits) : null;
+    const bio = /<div\b[^<>]{0,100}\bclass=["']biography[^"'<>]{0,40}["'][^<>]{0,100}>([\s\S]{0,20000}?)<\/div>/i.exec(html);
+    const bioText = bio ? clean(stripTags(bio[1]), 4000) : null;
+    meta.bio = bioText && !/^We don't have a biography for /i.test(bioText) ? bioText : null;
+    // Pictures live on the image CDN under one file name per size; take the original.
+    const shown = /<img\b[^<>]{0,100}\bclass=["']profile\b[^<>]{0,200}?\bsrc=["']([^"'<>]{1,300})["']/i.exec(html);
+    const file = /\/([A-Za-z0-9]{8,60}\.(?:jpe?g|png|webp))$/i.exec(typeof ld?.image === 'string' ? ld.image : (shown?.[1] ?? ''));
+    const imgUrl = file ? ownImageUrl(`https://image.tmdb.org/t/p/original/${file[1]}`, ref.url, TMDB_IMG_HOSTS) : null;
+    if (imgUrl) {
+      meta.image_url = imgUrl;
+      meta.image_urls = [imgUrl];
+    }
+    // Her pages elsewhere: the ids TMDB keeps (IMDb, Wikidata) and the social icons.
+    const links: string[] = Array.isArray(ld?.sameAs) ? ld.sameAs.filter((x): x is string => typeof x === 'string').slice(0, 20) : [];
+    const socialAt = html.search(/<div class=["']social_links["']>/i);
+    if (socialAt >= 0) {
+      for (const m of html.slice(socialAt, socialAt + 6000).split(/<h3\b/i)[0].matchAll(/<a\b[^<>]{0,300}\bhref=["'](https:\/\/[^"'<>]{1,300})["']/gi)) links.push(m[1]);
+    }
+    for (const raw of links) {
+      const url = absUrl(raw, ref.url);
+      if (!url || !url.startsWith('https://')) continue;
+      const host = new URL(url).hostname.toLowerCase().replace(/^www\./, '');
+      if (host.endsWith('themoviedb.org') || host.endsWith('tmdb.org')) continue;
+      pushSite(meta, TMDB_SITE_NAMES[host] ?? host, url);
+    }
+    return meta;
+  },
+};
+
+// Pornhub: https://www.pornhub.com/pornstar/<slug>, or /model/<slug> for a
+// performer who runs her own account. Both are the same kind of page.
+const PH_HOSTS = new Set(['www.pornhub.com', 'pornhub.com']);
+const PH_IMG_HOSTS = new Set(['ei.phncdn.com', 'di.phncdn.com', 'ci.phncdn.com']);
+const PH_MONTHS: Record<string, string> = { jan: 'January', feb: 'February', mar: 'March', apr: 'April', jun: 'June', jul: 'July', aug: 'August', sep: 'September', oct: 'October', nov: 'November', dec: 'December' };
+const pornhub: WebSourceDef = {
+  key: 'pornhub',
+  label: 'Pornhub',
+  hosts: PH_HOSTS,
+  // The page carries the whole site menu and a video grid: about 1 MB.
+  maxPageBytes: 4 * 1024 * 1024,
+  parseUrl(raw) {
+    if (typeof raw !== 'string' || raw.length > 2048) return null;
+    let u: URL;
+    try {
+      u = new URL(raw.trim());
+    } catch {
+      return null;
+    }
+    // Language editions (de.pornhub.com) show the same profile.
+    if (u.protocol !== 'https:' || u.username || u.password || u.port || !/^(?:www\.|[a-z]{2}\.)?pornhub\.com$/i.test(u.hostname)) return null;
+    const m = /^\/(pornstar|model)\/([a-z0-9][a-z0-9_-]{0,99})(?:\/(?:videos|photos|about|gifs|clips)?)?\/?$/i.exec(u.pathname);
+    if (!m) return null;
+    const kind = m[1].toLowerCase();
+    const slug = m[2].toLowerCase();
+    return { id: kind === 'model' ? `model/${slug}` : slug, url: `https://www.pornhub.com/${kind}/${slug}` };
+  },
+  parse(html, ref) {
+    const h1 = /<h1\b[^<>]{0,200}>\s{0,200}([^<>]{1,200}?)\s{0,200}<\/h1>/i.exec(html);
+    const name = h1 ? clean(h1[1], 120) : null;
+    // A name that no longer exists answers the pornstar list, which has no profile box.
+    if (!name || !/id=["']getAvatar["']|class=["']infoPiece["']/i.test(html)) return null;
+    // The site moves a performer between /pornstar/ and /model/; the page says which it is.
+    const href = canonicalHref(html);
+    const own = href ? pornhub.parseUrl(href.replace(/^http:/, 'https:')) : null;
+    const meta = emptyMeta(own ?? ref, name);
+    const info = new Map<string, string>();
+    for (const m of html.matchAll(/<div class=["']infoPiece["']>\s{0,200}<span>([^<>:]{2,40}):<\/span>\s{0,200}<span\b[^<>]{0,120}>([^<>]{1,400})<\/span>/gi)) {
+      const key = m[1].trim().toLowerCase();
+      const value = clean(m[2], 300);
+      if (value && !info.has(key)) info.set(key, value);
+    }
+    const get = (key: string): string | null => info.get(key) ?? null;
+    // "Jul 15, 1990": the month is abbreviated.
+    const bornRaw = (get('born') ?? get('birthday'))?.replace(/^([A-Za-z]{3})\.?\s/, (all0, mon: string) => (PH_MONTHS[mon.toLowerCase()] ? `${PH_MONTHS[mon.toLowerCase()]} ` : all0)) ?? null;
+    const b = bornOf(bornRaw);
+    meta.born = b.born;
+    putExtra(meta, 'born_text', b.born ? null : b.bornText);
+    meta.birthplace = get('birth place') ?? get('birthplace');
+    meta.nationality = get('background');
+    meta.gender = get('gender');
+    putExtra(meta, 'ethnicity', get('ethnicity'));
+    putExtra(meta, 'hair', get('hair color'));
+    putExtra(meta, 'eye', get('eye color'));
+    putExtra(meta, 'height', get('height'));
+    putExtra(meta, 'weight', get('weight'));
+    putExtra(meta, 'measurements', get('measurements'));
+    putExtra(meta, 'fake_boobs', get('fake boobs'));
+    putExtra(meta, 'tattoos', get('tattoos'));
+    putExtra(meta, 'piercings', get('piercings'));
+    putExtra(meta, 'sexuality', get('interested in'));
+    putExtra(meta, 'years_active', get('career start and end'));
+    const stat = (label: string): string | null => new RegExp(`data-title=["']${label}: ([0-9][0-9,]{0,18})["']`, 'i').exec(html)?.[1].replace(/,/g, '') ?? null;
+    putExtra(meta, 'followers', stat('Subscribers'));
+    const shown = /Showing \d{1,4}-\d{1,4} of (\d{1,6})\b/.exec(html)?.[1] ?? null;
+    putExtra(meta, 'videos', shown);
+    meta.counts.scenes = shown ? Number(shown) : null;
+    const about = /<section class=["']aboutMeSection\b[^<>]{0,100}>\s{0,300}<div class=["']title["']>[^<>]{0,200}<\/div>\s{0,300}<div>([^<>]{1,6000})/i.exec(html) ?? /<div\b[^<>]{0,60}\bitemprop=["']description["'][^<>]{0,60}>([^<>]{1,6000})/i.exec(html);
+    meta.bio = about ? clean(about[1], 2000) : null;
+    // "Featured in": the channels she appears on.
+    const featuredAt = html.search(/<div class=["']featuredIn["']>/i);
+    if (featuredAt >= 0) {
+      const names = [...html.slice(featuredAt, featuredAt + 8000).split(/<\/div>/i)[0].matchAll(/<a\b[^<>]{0,200}>\s{0,100}([^<>]{1,80}?)\s{0,100}<\/a>/gi)].map((m) => clean(m[1], 60)).filter((s): s is string => !!s);
+      meta.studios = [...new Set(names)].slice(0, 80);
+    }
+    const socialAt = html.search(/<ul class=["']socialList\b/i);
+    if (socialAt >= 0) {
+      for (const li of html.slice(socialAt, socialAt + 12_000).split(/<\/ul>/i)[0].split(/<li\b/i).slice(1, 20)) {
+        const link = /<a\b[^<>]{0,300}\bhref=["'](https:\/\/[^"'<>]{1,300})["']/i.exec(li);
+        const label = /class=["']socialText\b[^<>]{0,120}>([^<>]{1,40})<\/span>/i.exec(li);
+        // The site prints a TikTok link with its own prefix doubled.
+        const url = link ? absUrl(link[1].replace(/^https:\/\/www\.tiktok\.com\/@(?:https?:\/\/)?(?:www\.)?tiktok\.com\/@/i, 'https://www.tiktok.com/@'), ref.url) : null;
+        if (url && !/^https:\/\/(?:[a-z0-9-]+\.)?pornhub\.com\//i.test(url)) pushSite(meta, clean(label?.[1] ?? '', 40) ?? new URL(url).hostname.replace(/^www\./, ''), url);
+      }
+    }
+    const pics: string[] = [];
+    for (const id of ['getAvatar', 'coverPictureDefault']) {
+      const img = new RegExp(`<img\\b[^<>]{0,100}\\bid=["']${id}["'][^<>]{0,100}?\\bsrc=["']([^"'<>]{1,400})["']`, 'i').exec(html);
+      const url = img ? ownImageUrl(img[1], ref.url, PH_IMG_HOSTS) : null;
+      if (url && !/\/default|pornstars\/default/i.test(url) && !pics.includes(url)) pics.push(url);
+    }
+    meta.image_url = pics[0] ?? null;
+    meta.image_urls = pics;
+    return meta;
+  },
+};
+
 export const WEB_SOURCES: Record<string, WebSourceDef> = {
   iafd,
   boobpedia,
@@ -1540,6 +1760,8 @@ export const WEB_SOURCES: Record<string, WebSourceDef> = {
   metart,
   metartmagazine,
   auntmia,
+  tmdb,
+  pornhub,
   instagram,
   tiktok,
 };
@@ -1668,6 +1890,11 @@ export function takesSavedImages(source: string): boolean {
 
 export function acceptsSavedPage(source: string): boolean {
   return !!WEB_SOURCES[source]?.savedPageMatches;
+}
+
+/** True when the source is only ever read from a saved page (it is not tried with a request first). */
+export function savedPageOnly(source: string): boolean {
+  return acceptsSavedPage(source) && !WEB_SOURCES[source]?.fetchFirst;
 }
 
 /**

@@ -51,6 +51,8 @@ const SOURCE_NAMES: Record<string, string> = {
   metartmagazine: 'MetArt Magazine',
   pornpics: 'PornPics',
   auntmia: 'AuntMia',
+  tmdb: 'TMDB',
+  pornhub: 'Pornhub',
   instagram: 'Instagram',
   tiktok: 'TikTok',
 };
@@ -83,12 +85,14 @@ const LINK_SOURCES: { key: string; label: string; placeholder: string }[] = [
   { key: 'metartmagazine', label: 'MetArt Magazine', placeholder: 'https://www.metartmagazine.com/models/diana-g/' },
   { key: 'pornpics', label: 'PornPics', placeholder: 'https://www.pornpics.com/pornstars/foxy-di/' },
   { key: 'auntmia', label: 'AuntMia', placeholder: 'https://www.auntmia.com/models/Eliana' },
+  { key: 'tmdb', label: 'TMDB', placeholder: 'https://www.themoviedb.org/person/224513-ana-de-armas' },
+  { key: 'pornhub', label: 'Pornhub', placeholder: 'https://www.pornhub.com/pornstar/name' },
   { key: 'instagram', label: 'Instagram', placeholder: 'https://www.instagram.com/handle/' },
   { key: 'tiktok', label: 'TikTok', placeholder: 'https://www.tiktok.com/@handle' },
 ];
 
 /** Sources whose pictures the server cannot fetch: they travel with the saved page. */
-const SAVED_IMAGE_SOURCES = new Set(['indexxx']);
+const SAVED_IMAGE_SOURCES = new Set(['indexxx', 'iafd']);
 const savedImagesFor = (source: string, page?: SavedPage | null) => (page && SAVED_IMAGE_SOURCES.has(source) ? page.images : undefined);
 
 const SOURCE_HOSTS: Record<string, string> = {
@@ -105,6 +109,8 @@ const SOURCE_HOSTS: Record<string, string> = {
   'metartmagazine.com': 'metartmagazine',
   'pornpics.com': 'pornpics',
   'auntmia.com': 'auntmia',
+  'themoviedb.org': 'tmdb',
+  'pornhub.com': 'pornhub',
   'instagram.com': 'instagram',
   'tiktok.com': 'tiktok',
 };
@@ -1379,6 +1385,8 @@ function PerformerSection({ c, p, onUnlink, onChangeMatch, onReload }: { c: Crea
     }
   };
   const pageInput = useRef<HTMLInputElement>(null);
+  // Set once the source has refused a request: the next refresh takes a saved page.
+  const [wantsPage, setWantsPage] = useState(false);
   const counts = [
     p.counts.scenes != null ? `${p.counts.scenes.toLocaleString('en-US')} scenes on ${sourceName}` : null,
     p.counts.movies != null ? `${p.counts.movies.toLocaleString('en-US')} movies on ${sourceName}` : null,
@@ -1404,8 +1412,10 @@ function PerformerSection({ c, p, onUnlink, onChangeMatch, onReload }: { c: Crea
       const page = file ? await readSavedPage(file) : undefined;
       await post(`/api/creators/${c.id}/performer/refresh`, { source: p.source, html: page?.html, images: savedImagesFor(p.source, page) });
       toast({ text: `Performer detail refreshed from ${sourceName}` });
+      setWantsPage(false);
       onReload();
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409 && !file) setWantsPage(true);
       toast({ text: errorText(err), error: true });
     } finally {
       setRefreshing(false);
@@ -1520,10 +1530,10 @@ function PerformerSection({ c, p, onUnlink, onChangeMatch, onReload }: { c: Crea
             Kopplad till {sourceName} som {p.name}.{p.fetched_at ? ` Hämtad ${new Date(p.fetched_at).toISOString().slice(0, 10)}.` : ''}
           </div>
           <div className="row wrap" style={{ marginTop: 8 }}>
-            <button className="btn secondary small" disabled={refreshing} onClick={() => (p.saved_page ? pageInput.current?.click() : void refresh())}>
+            <button className="btn secondary small" disabled={refreshing} onClick={() => (p.saved_page || wantsPage ? pageInput.current?.click() : void refresh())}>
               {refreshing ? 'Uppdaterar…' : `Uppdatera från ${sourceName}`}
             </button>
-            {p.saved_page && (
+            {(p.saved_page || wantsPage) && (
               <input
                 ref={pageInput}
                 type="file"

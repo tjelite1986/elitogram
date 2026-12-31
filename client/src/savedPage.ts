@@ -107,7 +107,8 @@ export function imagesFromMhtml(raw: string, html: string, budget: number): Save
 /** Drops what the parser never reads, to keep the upload small. */
 export function slimHtml(html: string): string {
   return html
-    .replace(/<(script|style|svg|noscript|iframe)\b[\s\S]*?<\/\1>/gi, '')
+    // A page's structured data (ld+json) is kept: some parsers read it.
+    .replace(/<(script|style|svg|noscript|iframe)\b(?![^<>]{0,200}application\/ld\+json)[\s\S]*?<\/\1>/gi, '')
     .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/\s(src|href)=(["'])data:[^"']*\2/gi, '')
     .replace(/[ \t]+/g, ' ');
