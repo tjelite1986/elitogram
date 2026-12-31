@@ -3,6 +3,7 @@ import fsp from 'node:fs/promises';
 import { config } from './config.js';
 import { db, now } from './db/index.js';
 import { creatorDir, mediaAbs, mediaRel, moveFile, placeFile, sha256File, sniffFile, validateHandle, userDir, type Sniffed } from './media/files.js';
+import { avatarFromPosts } from './media/avatars.js';
 import { dHash, probe } from './media/probe.js';
 import { classifiedGeneral, effectiveAudience, type Audience } from './audience.js';
 
@@ -440,6 +441,11 @@ export async function createPost(input: CreatePostInput): Promise<CreatePostResu
       indexPost(id);
       return id;
     })();
+    // A creator without a picture gets one from this post right away, so a
+    // new profile never opens on the placeholder. Best effort: the post is in.
+    if (input.author.creatorId) {
+      await avatarFromPosts(input.author.creatorId).catch((err) => console.error(`Avatar for creator ${input.author.creatorId}: ${(err as Error).message}`));
+    }
     return { postId, added: placed.length, rejected };
   } catch (err) {
     // Database failed after files moved: put them back so nothing is orphaned.

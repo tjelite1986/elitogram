@@ -32,7 +32,7 @@ initPush();
 registerJob({ name: 'import', title: 'Import folder', description: 'Sorts files from the drop folder onto creators', defaultInterval: 5, run: runImport });
 registerJob({ name: 'instagram_sync', title: 'Instagram sync', description: 'Fetches new posts for creators with Instagram auto-poll on', defaultInterval: 360, run: runInstagramJob });
 registerJob({ name: 'tiktok_sync', title: 'TikTok sync', description: 'Fetches new videos for creators with TikTok auto-poll on', defaultInterval: 360, run: runTikTokJob });
-registerJob({ name: 'avatar_backfill', title: 'Avatar backfill', description: 'Gives creators without a picture one', defaultInterval: 1440, run: runAvatarBackfill });
+registerJob({ name: 'avatar_backfill', title: 'Avatar backfill', description: 'Gives creators without a picture one from Instagram or their own posts', defaultInterval: 1440, run: runAvatarBackfill });
 registerJob({ name: 'duplicate_scan', title: 'Duplicate scan', description: 'Fingerprints images and reports lookalikes (never deletes)', defaultInterval: 1440, run: runDuplicateScan });
 registerJob({ name: 'missing_files', title: 'Missing files check', description: 'Flags rows whose file is gone from disk', defaultInterval: 1440, run: runMissingCheck });
 registerJob({ name: 'story_expiry', title: 'Story expiry', description: 'Expires stories after 24 h and removes old story files', defaultInterval: 15, run: runStoryExpiry });
