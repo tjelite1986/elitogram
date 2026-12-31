@@ -583,9 +583,17 @@ creators.get('/creators/:handle/posts', ah(async (req, res) => {
   } else if (kind) {
     only += matches ? ` AND ${matched} AND w.kind = '${kind}')` : ' AND 0';
   }
+  // ?mentions=1 adds the posts of other authors whose caption names one of
+  // these profiles with an @, so a picture is found on every profile it
+  // mentions. Photos and Videos only: a matched work belongs to its owner.
+  // The rows are the ones /mentioned lists, and each still passes visible().
+  const withMentions = req.query.mentions === '1' && kind !== 'scene' && kind !== 'movie';
+  const from = withMentions
+    ? `p.id IN (SELECT id FROM posts WHERE creator_id IN (${marks}) UNION SELECT post_id FROM post_mentions WHERE creator_id IN (${marks}))`
+    : `p.creator_id IN (${marks})`;
   const rows = db
-    .prepare(`SELECT p.id, p.created_at ${POST_FROM} WHERE p.creator_id IN (${marks}) AND ${visible(req)} ${only} AND ${cur.sql} ORDER BY p.created_at DESC, p.id DESC LIMIT ${limit}`)
-    .all(...ids, ...cur.args) as any[];
+    .prepare(`SELECT p.id, p.created_at ${POST_FROM} WHERE ${from} AND ${visible(req)} ${only} AND ${cur.sql} ORDER BY p.created_at DESC, p.id DESC LIMIT ${limit}`)
+    .all(...ids, ...(withMentions ? ids : []), ...cur.args) as any[];
   const items = gridTiles(rows);
   // An owned scene or movie is shown as its work, not as a bare file: the
   // tile carries the matched title, year, studio and the work's picture

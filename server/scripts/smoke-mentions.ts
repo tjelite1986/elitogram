@@ -99,6 +99,13 @@ async function main(): Promise<void> {
   check('general: "Mentioned in" lists the post', ids(men.json).includes(post.id));
   const pub = await get(`/api/creators/${fresh}/posts`, 'general');
   check('general: it has no published posts', (pub.json?.items ?? []).length === 0);
+  const grid = await get(`/api/creators/${fresh}/posts?kind=image&mentions=1`, 'general');
+  const gridVideo = await get(`/api/creators/${fresh}/posts?kind=video&mentions=1`, 'general');
+  check('general: its grid with mentions shows the post', ids(grid.json).includes(post.id) || ids(gridVideo.json).includes(post.id));
+  const works = await get(`/api/creators/${fresh}/posts?kind=scene&mentions=1`, 'general');
+  check('a mention is never listed as a scene', (works.json?.items ?? []).length === 0);
+  const ownGrid = await get(`/api/creators/${author}/posts?mentions=1`, 'general');
+  check('the author lists its own post once', ids(ownGrid.json).filter((id: number) => id === post.id).length === 1);
   const otherMen = await get(`/api/creators/${other}/mentioned`, 'general');
   check('the existing creator lists the post too', ids(otherMen.json).includes(post.id));
   const ownMen = await get(`/api/creators/${author}/mentioned`, 'general');
@@ -139,6 +146,8 @@ async function main(): Promise<void> {
   const g3 = await get(`/api/posts/${post.id}`, 'general');
   check('the dropped names are no longer links', !handles(g3.json).includes(fresh) && handles(g3.json).includes(other.toLowerCase()), handles(g3.json).join(','));
   const after = await get(`/api/creators/${fresh}/mentioned`);
+  const gridAfter = await get(`/api/creators/${fresh}/posts?mentions=1`);
+  check('a removed mention leaves the grid too', !ids(gridAfter.json).includes(post.id));
   check('"Mentioned in" no longer lists it', !ids(after.json).includes(post.id));
   check('the creator itself stays', (await get(`/api/creators/${fresh}`)).status === 200);
   const gone = await get(`/api/creators/${fresh}`, 'general');

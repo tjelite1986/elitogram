@@ -130,6 +130,8 @@ export interface Creator {
   adult: boolean;
   audience?: 'adult' | 'splus' | 'general' | 'unknown';
   post_count: number;
+  /** Visible posts of other authors whose caption mentions this profile. */
+  mentioned_count?: number;
   follower_count: number;
   following: boolean;
   ig_handle: string | null;
@@ -195,7 +197,11 @@ export function Person() {
   const sameHandle = c?.handle.toLowerCase() === handle.toLowerCase();
   const linked = (sameHandle && c?.linked) || [];
   const combined = linked.length > 0 && !ownOnly && !selecting;
-  const grid = useInfinite<Tile>(tab === 'media' ? `/api/creators/${encodeURIComponent(handle)}/posts?kind=${mediaKind}${onlyStacks ? '&stacked=1' : ''}${combined ? '&combined=1' : ''}` : null);
+  // Posts of other profiles whose caption names this one with an @ are part of
+  // the grid too, under the same rule: not while selecting or on "this profile only".
+  const mentionedCount = (sameHandle && c?.mentioned_count) || 0;
+  const withMentions = mentionedCount > 0 && !ownOnly && !selecting;
+  const grid = useInfinite<Tile>(tab === 'media' ? `/api/creators/${encodeURIComponent(handle)}/posts?kind=${mediaKind}${onlyStacks ? '&stacked=1' : ''}${combined ? '&combined=1' : ''}${withMentions ? '&mentions=1' : ''}` : null);
   const nav = useNavigate();
   const toast = useToast();
   const confirm = useConfirm();
@@ -465,7 +471,7 @@ export function Person() {
         <div className="uvTools">
           <h2 className="uvTitle">{mediaNames[mediaKind]}</h2>
           {ownedWork && (['scene','movie'] as const).map(kind => <button key={kind} className={`btn small ${mediaKind===kind?'':'secondary'}`} onClick={()=>setTab({kind})}>{kind==='scene'?'Scener':'Filmer'}</button>)}
-          {linked.length > 0 && (
+          {(linked.length > 0 || mentionedCount > 0) && (
             <button className={`btn small${ownOnly || selecting ? '' : ' secondary'}`} aria-pressed={ownOnly || selecting} disabled={selecting} onClick={() => setOwnOnly(!ownOnly)}>
               This profile only
             </button>

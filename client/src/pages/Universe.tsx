@@ -124,7 +124,8 @@ export function Universe({ c, sources, tab, kind, bust, change, edit, follow }: 
   // Keep the header independent of the selected tab, including on deep links.
   useEffect(() => {
     const ctrl = new AbortController();
-    void get<{ items: Tile[] }>(root + '/posts?kind=video', ctrl.signal)
+    // The overview shows what the Photos and Videos tabs show: own posts and the ones that mention this profile.
+    void get<{ items: Tile[] }>(root + '/posts?kind=video&mentions=1', ctrl.signal)
       .then(({ items }) => {
         if (!ctrl.signal.aborted) setVideos(items.slice(0, 4));
       })
@@ -148,7 +149,7 @@ export function Universe({ c, sources, tab, kind, bust, change, edit, follow }: 
       setMessage('');
       setWorks([]);
       setPhotos([]);
-      const [a, d] = await Promise.all([read(root + '/posts?kind=image'), worksAllowed ? read(catalog) : null]);
+      const [a, d] = await Promise.all([read(root + '/posts?kind=image&mentions=1'), worksAllowed ? read(catalog) : null]);
       if (ctrl.signal.aborted) return;
       setPhotos(a?.items?.filter((t: Tile) => t.kind === 'image').slice(0, 3) || []);
       setWorks(d?.catalog || []);
