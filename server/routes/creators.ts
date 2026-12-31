@@ -1312,6 +1312,14 @@ function galleryPostOf(source: string, setId: string): { id: number } | undefine
   return db.prepare('SELECT id FROM posts WHERE source_key = ? AND deleted = 0').get(galleryPostKey(source, setId)) as { id: number } | undefined;
 }
 
+// One set is a bounded job: at most MAX_GALLERY_IMAGES pictures (the page
+// parser's cap), this many bytes in all, and this long. Pictures go to
+// disk as they arrive, so the set is never held in memory.
+const GALLERY_SET_MAX_BYTES = 200 * 1024 * 1024;
+const GALLERY_SET_DEADLINE_MS = 4 * 60_000;
+/** Sets being downloaded right now, by post key: a second request waits for nothing and is refused. */
+const gallerySetsInFlight = new Set<string>();
+
 creators.post(
   '/creators/:id/performer/web/gallery/download',
   refuseScoped,
@@ -1339,37 +1347,44 @@ creators.post(
       res.json({ ok: true, already: true, post_id: existing.id });
       return;
     }
-    let page: Awaited<ReturnType<typeof getWebGallery>>;
-    try {
-      page = await getWebGallery(source, ref.url);
-    } catch (e) {
-      if (e instanceof WebSourceError) throw new HttpError(webStatus(e), e.message);
-      throw e;
-    }
-    const buffers: { buf: Buffer; ext: string }[] = [];
-    let failed = 0;
-    for (const url of page.image_urls) {
-      const buf = await getWebGalleryImage(source, url);
-      const sniff = buf ? sniffBuffer(buf) : null;
-      if (!buf || !sniff || sniff.kind !== 'image') {
-        failed++;
-        continue;
-      }
-      buffers.push({ buf, ext: sniff.ext });
-    }
-    if (!buffers.length) throw new HttpError(502, 'None of the pictures could be downloaded; nothing was created');
-    const caption = [page.title, [label, page.date].filter(Boolean).join(' \u00b7 ')].join('\n').slice(0, 5000);
-    const createdAt = page.date ? Date.parse(`${page.date}T12:00:00Z`) : NaN;
+    const key = galleryPostKey(source, ref.id);
+    if (gallerySetsInFlight.has(key)) throw new HttpError(409, 'That picture set is already being downloaded');
+    gallerySetsInFlight.add(key);
     const dir = mediaAbs(`${APP_DIRS.tmp}/webgallery-${c.id}-${source}-${ref.id}-${Date.now()}`);
-    await fsp.mkdir(dir, { recursive: true });
     try {
+      let page: Awaited<ReturnType<typeof getWebGallery>>;
+      try {
+        page = await getWebGallery(source, ref.url);
+      } catch (e) {
+        if (e instanceof WebSourceError) throw new HttpError(webStatus(e), e.message);
+        throw e;
+      }
+      await fsp.mkdir(dir, { recursive: true });
+      const deadline = Date.now() + GALLERY_SET_DEADLINE_MS;
       const files = [] as { abs: string; name: string }[];
-      for (let i = 0; i < buffers.length; i++) {
-        const name = `picture-${String(i + 1).padStart(2, '0')}${buffers[i].ext}`;
+      let bytes = 0;
+      let failed = 0;
+      for (const url of page.image_urls) {
+        // Out of time or over the byte budget: the rest of the set counts as not fetched.
+        if (Date.now() > deadline || bytes >= GALLERY_SET_MAX_BYTES) {
+          failed++;
+          continue;
+        }
+        const buf = await getWebGalleryImage(source, url);
+        const sniff = buf ? sniffBuffer(buf) : null;
+        if (!buf || !sniff || sniff.kind !== 'image' || bytes + buf.length > GALLERY_SET_MAX_BYTES) {
+          failed++;
+          continue;
+        }
+        bytes += buf.length;
+        const name = `picture-${String(files.length + 1).padStart(2, '0')}${sniff.ext}`;
         const abs = `${dir}/${name}`;
-        await fsp.writeFile(abs, buffers[i].buf);
+        await fsp.writeFile(abs, buf);
         files.push({ abs, name });
       }
+      if (!files.length) throw new HttpError(502, 'None of the pictures could be downloaded; nothing was created');
+      const caption = [page.title, [label, page.date].filter(Boolean).join(' \u00b7 ')].join('\n').slice(0, 5000);
+      const createdAt = page.date ? Date.parse(`${page.date}T12:00:00Z`) : NaN;
       const result = await createPost({
         author: { creatorId: c.id },
         // posts.uploader_id references users: a caller without a user
@@ -1378,7 +1393,7 @@ creators.post(
         caption,
         createdAt: Number.isFinite(createdAt) ? createdAt : undefined,
         sourceUrl: page.url,
-        sourceKey: galleryPostKey(source, ref.id),
+        sourceKey: key,
         adult: true,
         audience: 'unknown',
         files,
@@ -1386,8 +1401,9 @@ creators.post(
       if (!result.postId) {
         throw new HttpError(502, `The downloaded pictures could not be stored (${result.rejected.map((r) => r.reason).join('; ') || 'rejected'}); nothing was created`);
       }
-      res.json({ ok: true, already: false, post_id: result.postId, fetched: buffers.length, total: page.image_urls.length, failed, added: result.added });
+      res.json({ ok: true, already: false, post_id: result.postId, fetched: files.length, total: page.image_urls.length, failed, added: result.added });
     } finally {
+      gallerySetsInFlight.delete(key);
       await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
   }),

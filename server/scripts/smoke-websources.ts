@@ -897,7 +897,9 @@ const amUnlisted = await call('POST', `/api/creators/${elianaC}/performer/web/ga
 const amOtherSource = await call('POST', `/api/creators/${elianaC}/performer/web/gallery/download`, { adult: 1, body: { source: 'pornpics', url: AM_SET } });
 const amUnlinked = await call('POST', `/api/creators/${dianaC}/performer/web/gallery/download`, { adult: 1, body: { source: 'auntmia', url: AM_SET } });
 expect('a set the linked profile does not list, a source without sets and an unlinked profile are refused before anything is fetched', amUnlisted.status === 400 && amOtherSource.status === 400 && amUnlinked.status === 404 && amSeen.length === 0 && elianaSets().length === 0);
-const amDl = await call('POST', `/api/creators/${elianaC}/performer/web/gallery/download`, { adult: 1, body: { source: 'auntmia', url: AM_SET } });
+const amRace = await Promise.all([1, 2].map(() => call('POST', `/api/creators/${elianaC}/performer/web/gallery/download`, { adult: 1, body: { source: 'auntmia', url: AM_SET } })));
+const amDl = amRace.find((r) => r.status === 200) ?? amRace[0];
+expect('two requests for one set at once: one downloads it, the other is refused', JSON.stringify(amRace.map((r) => r.status).sort()) === JSON.stringify([200, 409]));
 const amPost = elianaSets();
 expect(
   'downloading a listed set makes one post of the pictures that arrived, dated and captioned from the set page',
