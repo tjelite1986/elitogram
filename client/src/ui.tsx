@@ -184,17 +184,70 @@ export const useConfirm = () => useContext(ConfirmCtx);
 const FALLBACK = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#8884"/></svg>');
 
 /** The server answers missing avatars with a generated picture; onError only covers network failures. */
+const IG_HOSTS = new Set(['instagram.com', 'www.instagram.com']);
+
 /**
- * A link that opens an Instagram profile. On Android it names the Instagram
- * app's package, so the profile opens in the app even when the app is not the
- * verified handler for instagram.com links; the browser falls back to the web
- * profile when the app is missing. Elsewhere it is the plain web profile.
+ * Rewrites an instagram.com link so it opens in the Instagram app. On Android
+ * it names the app's package, so the link opens in the app even when the app is
+ * not the verified handler for instagram.com links; the web page would stop at
+ * a login wall for restricted profiles. The browser falls back to the web page
+ * when the app is missing. Any other link, and any other platform, is returned
+ * unchanged.
  */
+export function appUrl(url: string): string {
+  if (typeof navigator === 'undefined' || !/Android/i.test(navigator.userAgent)) return url;
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return url;
+  }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return url;
+  if (!IG_HOSTS.has(u.hostname.toLowerCase())) return url;
+  const web = `https://www.instagram.com${u.pathname}${u.search}`;
+  const tail = `#Intent;package=com.instagram.android;S.browser_fallback_url=${encodeURIComponent(web)};end`;
+  // The app's own scheme goes straight to the native screen. An https link is
+  // one the app may hand to its built-in browser, which shows the login wall.
+  const parts = u.pathname.split('/').filter(Boolean);
+  if (parts.length === 1 && !IG_RESERVED.has(parts[0].toLowerCase()) && /^[A-Za-z0-9._]+$/.test(parts[0])) {
+    return `intent://user?username=${parts[0]}${tail.replace('#Intent;', '#Intent;scheme=instagram;')}`;
+  }
+  if (parts.length === 2 && IG_MEDIA.has(parts[0].toLowerCase())) {
+    const id = instagramMediaId(parts[1]);
+    if (id) return `intent://media?id=${id}${tail.replace('#Intent;', '#Intent;scheme=instagram;')}`;
+  }
+  return `intent://www.instagram.com${u.pathname}${u.search}${tail.replace('#Intent;', '#Intent;scheme=https;')}`;
+}
+
+const IG_RESERVED = new Set(['p', 'reel', 'reels', 'tv', 'explore', 'accounts', 'stories', 'direct', 'about', 'legal', 'developer', 'web']);
+const IG_MEDIA = new Set(['p', 'reel', 'reels', 'tv']);
+const IG_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+
+/** A post's numeric id is its shortcode read as a base-64 number. Private posts carry a longer code and are refused. */
+function instagramMediaId(shortcode: string): string | null {
+  if (shortcode.length < 5 || shortcode.length > 11) return null;
+  let id = 0n;
+  for (const ch of shortcode) {
+    const v = IG_ALPHABET.indexOf(ch);
+    if (v < 0) return null;
+    id = id * 64n + BigInt(v);
+  }
+  return id.toString();
+}
+
+/**
+ * Anchor attributes for an outside link. A link that launches an app must
+ * navigate in place: opened in a new tab, an installed PWA hands it to a
+ * browser view, which loads the web fallback instead of starting the app.
+ */
+export function outLink(url: string): { href: string; target?: string; rel: string } {
+  const href = appUrl(url);
+  return href.startsWith('intent:') ? { href, rel: 'noreferrer noopener' } : { href, target: '_blank', rel: 'noreferrer noopener' };
+}
+
+/** A link that opens an Instagram profile, in the app on Android. */
 export function instagramAppUrl(account: string): string {
-  const name = encodeURIComponent(account);
-  const web = `https://www.instagram.com/${name}/`;
-  if (typeof navigator === 'undefined' || !/Android/i.test(navigator.userAgent)) return web;
-  return `intent://www.instagram.com/${name}/#Intent;scheme=https;package=com.instagram.android;S.browser_fallback_url=${encodeURIComponent(web)};end`;
+  return appUrl(`https://www.instagram.com/${encodeURIComponent(account)}/`);
 }
 
 export function Avatar({ src, size = 32, alt = '', fill = false }: { src: string; size?: number; alt?: string; fill?: boolean }) {

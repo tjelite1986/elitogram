@@ -4,7 +4,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ApiError, del, get, patch, post, upload, type Tile } from '../api';
 import { readSavedPage, type SavedPage } from '../savedPage';
 import { Grid } from '../components/Grid';
-import { Modal, Sentinel, Switch, errorText, useConfirm, useInfinite, usePageTitle, useSession, useToast } from '../ui';
+import { Modal, Sentinel, Switch, outLink, errorText, useConfirm, useInfinite, usePageTitle, useSession, useToast } from '../ui';
 
 export interface PerformerMeta {
   tpdb_id: string;
@@ -391,7 +391,7 @@ export function Person() {
         {c.links.length > 0 && (
           <div className="links">
             {c.links.map((l) => (
-              <a key={l.url} href={l.url} target="_blank" rel="noreferrer noopener">
+              <a key={l.url} {...outLink(l.url)}>
                 {l.label || l.url.replace(/^https?:\/\//, '')}
               </a>
             ))}
@@ -1414,7 +1414,7 @@ function PerformerSection({ c, p, onUnlink, onChangeMatch, onReload }: { c: Crea
       )}
       {counts.length > 0 && <div className="muted" style={{ fontSize: 13, marginTop: 6 }}>{counts.join(' · ')}</div>}
       <div style={{ marginTop: 6 }}>
-        <a href={p.url} target="_blank" rel="noreferrer noopener">
+        <a {...outLink(p.url)}>
           Öppna {sourceName} ↗
         </a>
       </div>
@@ -1424,7 +1424,7 @@ function PerformerSection({ c, p, onUnlink, onChangeMatch, onReload }: { c: Crea
           <h4>Galleries · {galleries.length}</h4>
           <div className="srcGalleries">
             {galleries.map((g) => (
-              <a key={g.url} href={g.url} target="_blank" rel="noreferrer noopener" title={g.title}>
+              <a key={g.url} {...outLink(g.url)} title={g.title}>
                 {g.thumb && can('profiles') ? <img loading="lazy" src={previewImg(g.thumb)} alt="" onError={(e) => (e.currentTarget.style.visibility = 'hidden')} /> : <i />}
                 <span>{g.title}</span>
               </a>
@@ -1438,7 +1438,7 @@ function PerformerSection({ c, p, onUnlink, onChangeMatch, onReload }: { c: Crea
           <ul className="srcSites">
             {p.sites.map((s) => (
               <li key={s.url}>
-                <a href={s.url} target="_blank" rel="noreferrer noopener">
+                <a {...outLink(s.url)}>
                   {s.name}
                 </a>
                 <small>{hostOf(s.url)}</small>
