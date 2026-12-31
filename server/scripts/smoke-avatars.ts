@@ -43,12 +43,12 @@ const writeImage = async (rel: string, color: string) => {
   fs.mkdirSync(path.dirname(path.join(MEDIA, rel)), { recursive: true });
   await sharp({ create: { width: 64, height: 96, channels: 3, background: color } }).png().toFile(path.join(MEDIA, rel));
 };
-const mkPost = (creatorId: number, rel: string, kind: 'image' | 'video', opts: { adult?: number; deleted?: number; createdAt?: number; missing?: number } = {}) => {
+const mkPost = (creatorId: number, rel: string, kind: 'image' | 'video', opts: { adult?: number; deleted?: number; createdAt?: number; missing?: number; audience?: string } = {}) => {
   seq++;
   const pid = Number(
     db
-      .prepare("INSERT INTO posts (creator_id, caption, created_at, imported_at, adult, audience, deleted) VALUES (?, '', ?, ?, ?, 'unknown', ?)")
-      .run(creatorId, opts.createdAt ?? NOW + seq, NOW, opts.adult ?? 0, opts.deleted ?? 0).lastInsertRowid,
+      .prepare("INSERT INTO posts (creator_id, caption, created_at, imported_at, adult, audience, deleted) VALUES (?, '', ?, ?, ?, ?, ?)")
+      .run(creatorId, opts.createdAt ?? NOW + seq, NOW, opts.adult ?? 0, opts.audience ?? 'unknown', opts.deleted ?? 0).lastInsertRowid,
   );
   db.prepare('INSERT INTO media (post_id, position, kind, mime, path, size, sha256, missing, created_at) VALUES (?, 0, ?, ?, ?, 1, ?, ?, ?)').run(
     pid, kind, kind === 'image' ? 'image/png' : 'video/mp4', rel, `sha-${seq}`, opts.missing ?? 0, NOW,
@@ -82,6 +82,30 @@ expect('its source names the newest post that is neither 18+ nor deleted', new R
 expect('the picture shows that post', (await colourOf(ar.avatar_path!)) === RED);
 const meta = await sharp(path.join(MEDIA, ar.avatar_path!)).metadata();
 expect('the picture is a 320 px square', meta.width === 320 && meta.height === 320);
+
+// --- A crop of a post marked 18+ afterwards is locked with it -----------------
+const express = (await import('express')).default;
+const { media: mediaRoutes } = await import('../routes/media.js');
+const app = express();
+app.use((await import('cookie-parser')).default());
+app.use((req, _res, next) => {
+  (req as any).user = { id: 1, role: 'admin', permissions: [] };
+  next();
+});
+app.use('/m', mediaRoutes);
+const server = app.listen(0);
+const port = (server.address() as any).port;
+const pictureType = async (id: number) => (await fetch(`http://127.0.0.1:${port}/m/ca/${id}`)).headers.get('content-type') ?? '';
+expect('the picture is served as a picture', (await pictureType(a)).startsWith('image/webp'));
+db.prepare('UPDATE posts SET adult = 1 WHERE id = ?').run(newest);
+expect('once its post is 18+, a locked viewer gets the placeholder', (await pictureType(a)).startsWith('image/svg'));
+db.prepare('UPDATE posts SET adult = 0 WHERE id = ?').run(newest);
+expect('and the picture again when the post is not', (await pictureType(a)).startsWith('image/webp'));
+server.close();
+const r = mkCreator('rita');
+await writeImage('rita/held.png', '#00ff00');
+mkPost(r, 'rita/held.png', 'image', { audience: 'review' });
+expect('a post held for review never becomes the picture', (await avatarFromPosts(r)) === false && creator(r).avatar_path === null);
 
 // --- Never replaces ----------------------------------------------------------
 expect('a second call changes nothing', (await avatarFromPosts(a)) === false && creator(a).avatar_path === ar.avatar_path);
@@ -159,7 +183,7 @@ const withoutBefore = db.prepare('SELECT COUNT(*) FROM creators WHERE avatar_pat
 const result = await runAvatarBackfill(ctx);
 console.log('   job:', result);
 expect('the job gives every creator with a usable post a picture', late.every((id) => !!creator(id).avatar_path));
-expect('creators with nothing usable are left alone', creator(b).avatar_path === null && creator(e).avatar_path === null && creator(x).avatar_path === null);
+expect('creators with nothing usable are left alone', creator(b).avatar_path === null && creator(e).avatar_path === null && creator(x).avatar_path === null && creator(r).avatar_path === null);
 expect('the unreadable one is logged, not fatal', logs.some((l) => l.startsWith('gone:')) && creator(g).avatar_path === null);
 expect('the result counts what happened', result.startsWith(`${withoutBefore} creators without a picture: 0 from Instagram, 12 from their own posts, 1 failed; ${withoutBefore - 12} still without`));
 const again = await runAvatarBackfill(ctx);

@@ -11,8 +11,8 @@ export async function squareAvatar(srcAbs: string, prefix: string): Promise<stri
   return mediaRel(dest);
 }
 
-/** Posts a creator picture may be cropped from: live and not 18+. */
-export const AVATAR_SOURCE_POSTS = "p.deleted = 0 AND p.adult = 0 AND m.missing = 0 AND m.kind IN ('image', 'video')";
+/** Posts a creator picture may be cropped from: live, not 18+ and not held for review. */
+export const AVATAR_SOURCE_POSTS = "p.deleted = 0 AND p.adult = 0 AND p.audience <> 'review' AND m.missing = 0 AND m.kind IN ('image', 'video')";
 
 // How many of a creator's newest items are tried before giving up: one
 // unreadable file must not leave the profile without a picture.

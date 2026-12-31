@@ -144,7 +144,13 @@ function sendImageOr(req: Request, res: Response, rel: string | null, fallback: 
  */
 function creatorPictureInScope(req: Request, id: number, source: string | null): boolean {
   const scope = scopeOf(req);
-  if (!scope) return true;
+  if (!scope) {
+    // A picture cropped from a post that was marked 18+ afterwards stays
+    // behind the 18+ lock, like the post itself.
+    const from = /^post:(\d+)-/.exec(source ?? '');
+    if (!from || adultUnlocked(req)) return true;
+    return !db.prepare('SELECT 1 FROM media mx JOIN posts p ON p.id = mx.post_id WHERE mx.id = ? AND p.creator_id = ? AND p.adult = 1').get(Number(from[1]), id);
+  }
   if (!source) return false;
   if (source !== 'profile' && source !== 'chosen') {
     // 'post:<media identity>': an id alone is not enough, because SQLite reuses
