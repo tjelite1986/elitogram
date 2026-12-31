@@ -369,10 +369,40 @@ ${amTile('erroticaarchives', '/gallery/magnetic-teen-eliana-4619295/', 'https://
 <div class='c c-tile'><a class='c-link' href='/pics/erotica/' title='Erotica'><span class='c-media'><img src='https://pics.auntmia.com/thumbs/2026-04-11/stunning18/879250/c00_077.jpg' alt='Erotica' width='460' height='690' loading='lazy'><span class='c-tile-name'>Erotica</span></span></a></div>
 </div></div></main></body></html>`;
 
+const amSetTile = (img: string, i: number) => `<div class='c'><a class='c-link gal-i' href='${img}' data-i='${i}'><span class='c-media' style='--r:1.5'><img src='${img.replace('big.jpg', '.jpg')}' alt='A set' width='460' height='690' loading='lazy'></span></a></div>`;
+const AM_SET = 'https://www.auntmia.com/gallery/magnetic-teen-eliana-4619295/';
+const amSetHtml = (canonical = AM_SET) => `<!doctype html><html><head><title>A set</title><link rel="canonical" href="${canonical}">
+<script type="application/ld+json">{"@type":"ImageGallery","name":"Magnetic Eliana","datePublished":"2012-06-30"}</script></head><body><main>
+<h1 title="Errotica Archives: Magnetic Eliana &amp; her first set">Errotica Archives: Magnetic Eliana &amp; her first set</h1>
+<div id="feed"><div class='grid gal-grid' id='gal'>
+${amSetTile('https://pics.auntmia.com/thumbs/erroticaarchives/46377/f86_008big.jpg', 0)}
+${amSetTile('https://pics.auntmia.com/thumbs/erroticaarchives/46377/afc_007big.jpg', 1)}
+${amSetTile('https://evil.example.com/thumbs/x_001big.jpg', 2)}
+${amSetTile('https://pics.auntmia.com/thumbs/erroticaarchives/46377/f86_008big.jpg', 3)}
+${amSetTile('https://pics.auntmia.com/thumbs/erroticaarchives/46377/bad_009big.jpg', 4)}
+${amTile('', '/gallery/eliana-in-nature-1440807/', 'https://pics.auntmia.com/thumbs/femjoy/534487/a2e_054.jpg', 'Another set listed under this one', '2013-02-26')}
+</div></div></main></body></html>`;
+const amSeen: string[] = [];
+const amPicture = (seed: number) => sharp({ create: { width: 40 + seed, height: 60, channels: 3, background: { r: 200, g: 30 * seed, b: 90 } } }).jpeg().toBuffer();
+
 const seenAccept: string[] = [];
 const stub = http.createServer((req, res) => {
   const url = new URL(req.url || '/', 'http://stub');
   res.setHeader('content-type', 'text/html');
+  if (url.pathname === '/gallery/magnetic-teen-eliana-4619295/') {
+    amSeen.push(url.pathname);
+    return res.end(amSetHtml());
+  }
+  if (url.pathname.startsWith('/thumbs/erroticaarchives/46377/')) {
+    amSeen.push(url.pathname);
+    if (url.pathname.includes('bad_')) {
+      res.statusCode = 404;
+      return res.end('gone');
+    }
+    res.setHeader('content-type', 'image/jpeg');
+    void amPicture(url.pathname.includes('f86') ? 1 : 2).then((b) => res.end(b));
+    return;
+  }
   if (url.pathname.startsWith('/person.rme/')) return res.end(iafdHtml());
   if (url.pathname.startsWith('/boobs/')) return res.end(boobHtml());
   if (url.pathname.startsWith('/actor/')) return res.end(afdbHtml());
@@ -840,6 +870,47 @@ expect('attaching AuntMia stores one row under the canonical profile URL, with i
 const amWrong = await call('POST', `/api/creators/${elianaC}/performer/web/preview`, { adult: 1, body: { source: 'auntmia', url: 'https://www.auntmia.com/models/Katrin%201' } });
 const amMissing = await call('POST', `/api/creators/${elianaC}/performer/web/preview`, { adult: 1, body: { source: 'auntmia', url: 'https://www.auntmia.com/models/Nobody' } });
 expect("an AuntMia page that names another model and an unknown model are errors, not profiles", amWrong.status >= 400 && amMissing.status >= 400 && rowsOf(elianaC).length === 1);
+
+// AuntMia picture sets: one set downloaded as one keyed post.
+const { parseWebGalleryUrl } = await import('../websources.js');
+expect(
+  'AuntMia: a set URL validates under its number; a model page, a set without a number and another host are refused',
+  JSON.stringify(parseWebGalleryUrl('auntmia', 'https://auntmia.com/gallery/Magnetic-Teen-Eliana-4619295')) === JSON.stringify({ id: '4619295', url: AM_SET }) &&
+    parseWebGalleryUrl('auntmia', AM_URL) === null &&
+    parseWebGalleryUrl('auntmia', 'https://www.auntmia.com/gallery/no-number/') === null &&
+    parseWebGalleryUrl('auntmia', 'https://evil.example.com/gallery/magnetic-teen-eliana-4619295/') === null &&
+    parseWebGalleryUrl('pornpics', AM_SET) === null,
+);
+const amSet = WEB_SOURCES.auntmia.gallery!.parse(amSetHtml(), parseWebGalleryUrl('auntmia', AM_SET)!);
+expect(
+  "AuntMia: a set's title, date and its own full-size pictures once each, none from another host or another set",
+  amSet?.title === 'Errotica Archives: Magnetic Eliana & her first set' &&
+    amSet?.date === '2012-06-30' &&
+    JSON.stringify(amSet?.image_urls) === JSON.stringify(['https://pics.auntmia.com/thumbs/erroticaarchives/46377/f86_008big.jpg', 'https://pics.auntmia.com/thumbs/erroticaarchives/46377/afc_007big.jpg', 'https://pics.auntmia.com/thumbs/erroticaarchives/46377/bad_009big.jpg']),
+);
+expect("AuntMia: another set's page is not this set", WEB_SOURCES.auntmia.gallery!.parse(amSetHtml('https://www.auntmia.com/gallery/eliana-in-nature-1440807/'), parseWebGalleryUrl('auntmia', AM_SET)!) === null);
+const elianaSets = () => db.prepare("SELECT id, caption, source_key, source_url, created_at FROM posts WHERE source_key LIKE 'auntmia-gallery:%' AND deleted = 0").all() as any[];
+const amListed = (((await call('GET', `/api/creators/eliana.w`, { adult: 1 })).j?.performers ?? []) as any[])[0]?.galleries ?? [];
+expect('the listed AuntMia sets are marked downloadable and not yet downloaded', amListed.length === 2 && amListed.every((g: any) => g.downloadable === true && g.post_id === null));
+amSeen.length = 0;
+const amUnlisted = await call('POST', `/api/creators/${elianaC}/performer/web/gallery/download`, { adult: 1, body: { source: 'auntmia', url: 'https://www.auntmia.com/gallery/some-other-set-9999999/' } });
+const amOtherSource = await call('POST', `/api/creators/${elianaC}/performer/web/gallery/download`, { adult: 1, body: { source: 'pornpics', url: AM_SET } });
+const amUnlinked = await call('POST', `/api/creators/${dianaC}/performer/web/gallery/download`, { adult: 1, body: { source: 'auntmia', url: AM_SET } });
+expect('a set the linked profile does not list, a source without sets and an unlinked profile are refused before anything is fetched', amUnlisted.status === 400 && amOtherSource.status === 400 && amUnlinked.status === 404 && amSeen.length === 0 && elianaSets().length === 0);
+const amDl = await call('POST', `/api/creators/${elianaC}/performer/web/gallery/download`, { adult: 1, body: { source: 'auntmia', url: AM_SET } });
+const amPost = elianaSets();
+expect(
+  'downloading a listed set makes one post of the pictures that arrived, dated and captioned from the set page',
+  amDl.status === 200 && amDl.j?.already === false && amDl.j?.fetched === 2 && amDl.j?.total === 3 && amDl.j?.failed === 1 && amDl.j?.added === 2 &&
+    amPost.length === 1 && amPost[0].id === amDl.j?.post_id && amPost[0].source_key === 'auntmia-gallery:4619295' && amPost[0].source_url === AM_SET &&
+    amPost[0].caption === 'Errotica Archives: Magnetic Eliana & her first set\nAuntMia \u00b7 2012-06-30' && amPost[0].created_at === Date.parse('2012-06-30T12:00:00Z') &&
+    (db.prepare('SELECT COUNT(*) AS n FROM media WHERE post_id = ?').get(amPost[0].id) as any).n === 2,
+);
+const amSeenOnce = amSeen.length;
+const amAgain = await call('POST', `/api/creators/${elianaC}/performer/web/gallery/download`, { adult: 1, body: { source: 'auntmia', url: AM_SET } });
+expect('a second download of the same set points at the existing post and fetches nothing', amAgain.status === 200 && amAgain.j?.already === true && amAgain.j?.post_id === amDl.j?.post_id && amSeen.length === amSeenOnce && elianaSets().length === 1);
+const amListedAfter = (((await call('GET', `/api/creators/eliana.w`, { adult: 1 })).j?.performers ?? []) as any[])[0]?.galleries ?? [];
+expect('the downloaded set is listed with its post', amListedAfter.find((g: any) => g.url === AM_SET)?.post_id === amDl.j?.post_id && amListedAfter.filter((g: any) => g.post_id).length === 1);
 // --- Instagram: read through gallery-dl with the session cookie -----------------
 const IG_URL = 'https://www.instagram.com/diana.g_official/';
 expect('Instagram: a profile URL validates, lowercased; posts, reels and site pages are refused', parseWebUrl('instagram', 'https://instagram.com/Diana.G_official')?.url === IG_URL && ['https://www.instagram.com/p/Cabc123/', 'https://www.instagram.com/reels/', 'https://www.instagram.com/explore/', 'https://www.instagram.com/accounts/login/', 'https://www.instagram.com/diana/tagged/', 'https://www.instagram.com/', 'https://www.instagram.com/.hidden/'].every((u) => parseWebUrl('instagram', u) === null));

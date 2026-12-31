@@ -612,6 +612,13 @@
   grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
   gap: 8px;
 }
+.srcGallery {
+  min-width: 0;
+}
+.srcGallery .btn {
+  margin-top: 6px;
+  width: 100%;
+}
 .srcGalleries a {
   display: block;
   min-width: 0;

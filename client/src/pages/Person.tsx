@@ -30,7 +30,7 @@ export interface PerformerMeta {
   /** Locally cached gallery, served paths, poster first. Never a hotlink. */
   images: string[];
   /** Picture sets the source page lists; thumbnails are remote URLs for the image proxy. */
-  galleries?: { title: string; url: string; thumb: string | null }[];
+  galleries?: { title: string; url: string; thumb: string | null; downloadable?: boolean; post_id?: number | null }[];
   /** True when the source refuses server requests: a refresh needs a page saved in the browser. */
   saved_page?: boolean;
   fetched_at: number | null;
@@ -1362,6 +1362,22 @@ function PerformerSection({ c, p, onUnlink, onChangeMatch, onReload }: { c: Crea
   const infoRows = INFO_ROWS.filter(([, key]) => p.extras[key]);
   const hasInfo = infoRows.length > 0 || p.aliases.length > 0 || p.studios.length > 0;
   const galleries = p.galleries ?? [];
+  const nav = useNavigate();
+  const [setBusy, setSetBusy] = useState<string | null>(null);
+  const [setPosts, setSetPosts] = useState<Record<string, number>>({});
+  // A picture set becomes one post on this profile; a second download only points at it.
+  const downloadSet = async (url: string) => {
+    setSetBusy(url);
+    try {
+      const r = await post<{ already: boolean; post_id: number; fetched?: number; total?: number }>(`/api/creators/${c.id}/performer/web/gallery/download`, { source: p.source, url });
+      setSetPosts((m) => ({ ...m, [url]: r.post_id }));
+      toast({ text: r.already ? 'That picture set is already downloaded' : `Downloaded ${r.fetched} of ${r.total} pictures as one post` });
+    } catch (err) {
+      toast({ text: errorText(err), error: true });
+    } finally {
+      setSetBusy(null);
+    }
+  };
   const pageInput = useRef<HTMLInputElement>(null);
   const counts = [
     p.counts.scenes != null ? `${p.counts.scenes.toLocaleString('en-US')} scenes on ${sourceName}` : null,
@@ -1432,12 +1448,28 @@ function PerformerSection({ c, p, onUnlink, onChangeMatch, onReload }: { c: Crea
         <section className="srcSection">
           <h4>Galleries · {galleries.length}</h4>
           <div className="srcGalleries">
-            {galleries.map((g) => (
-              <a key={g.url} {...outLink(g.url)} title={g.title}>
-                {g.thumb && can('profiles') ? <img loading="lazy" src={previewImg(g.thumb)} alt="" onError={(e) => (e.currentTarget.style.visibility = 'hidden')} /> : <i />}
-                <span>{g.title}</span>
-              </a>
-            ))}
+            {galleries.map((g) => {
+              const postId = setPosts[g.url] ?? g.post_id ?? null;
+              return (
+                <div key={g.url} className="srcGallery">
+                  <a {...outLink(g.url)} title={g.title}>
+                    {g.thumb && can('profiles') ? <img loading="lazy" src={previewImg(g.thumb)} alt="" onError={(e) => (e.currentTarget.style.visibility = 'hidden')} /> : <i />}
+                    <span>{g.title}</span>
+                  </a>
+                  {g.downloadable &&
+                    can('profiles') &&
+                    (postId ? (
+                      <button className="btn secondary small" onClick={() => nav(`/p/${postId}`)}>
+                        Open post
+                      </button>
+                    ) : (
+                      <button className="btn secondary small" disabled={setBusy !== null} onClick={() => void downloadSet(g.url)}>
+                        {setBusy === g.url ? 'Downloading…' : 'Download'}
+                      </button>
+                    ))}
+                </div>
+              );
+            })}
           </div>
         </section>
       )}
