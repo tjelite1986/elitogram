@@ -5,7 +5,7 @@ import { Carousel } from '../components/Carousel';
 import { MentionInput } from '../components/MentionInput';
 import { authorLink, useLike } from '../components/PostCard';
 import { Icon } from '../icons';
-import { Avatar, Caption, Modal, errorText, shouldIgnoreKey, timeAgo, useConfirm, usePageTitle, useToast } from '../ui';
+import { Avatar, Caption, Modal, appUrl, errorText, shouldIgnoreKey, timeAgo, useConfirm, usePageTitle, useToast } from '../ui';
 
 interface Comment {
   id: number;
@@ -172,7 +172,7 @@ function PostView({ id }: { id: number }) {
             {post.adult && <span className="pill adult" style={{ marginLeft: 6 }}>18+</span>}
           </div>
           {post.source_url && (
-            <a className="icon-btn" href={post.source_url} target="_blank" rel="noreferrer noopener" aria-label="Original">
+            <a className="icon-btn" href={appUrl(post.source_url)} target="_blank" rel="noreferrer noopener" aria-label="Original">
               <Icon name="external" />
             </a>
           )}
