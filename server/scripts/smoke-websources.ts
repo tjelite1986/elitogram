@@ -974,6 +974,21 @@ expect(
     /not the IAFD page/.test(iafdBare),
 );
 
+// A saved page is an upload: no input may make a parser run long.
+const hostile = (unit: string) => `<html><body><h1>Name</h1>${unit.repeat(Math.ceil(1_000_000 / unit.length))}`;
+let slowest = 0;
+for (const key of ['iafd', 'tmdb', 'babepedia', 'indexxx']) {
+  const def = WEB_SOURCES[key];
+  const ref = { id: 'x', url: `https://${[...def.hosts][0]}/x` };
+  for (const unit of ['<h1>', '<', '<script', '<style>', '<a ', '<a href="/distrib.rme/', '<a href="https://', '<img ', '<link ', '<br ', '&']) {
+    const t0 = Date.now();
+    def.parse(hostile(unit), ref);
+    def.savedPageMatches?.(hostile(unit), ref);
+    slowest = Math.max(slowest, Date.now() - t0);
+  }
+}
+expect(`a 1 MB page built to stall a saved-page parser is read in under two seconds (slowest ${slowest} ms)`, slowest < 2000);
+
 // --- Pornhub -------------------------------------------------------------------------
 const PH_URL = 'https://www.pornhub.com/pornstar/reya-lovenlight';
 const phRef = parseWebUrl('pornhub', PH_URL)!;

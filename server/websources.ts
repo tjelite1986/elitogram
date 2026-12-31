@@ -130,7 +130,30 @@ const splitList = (v: string | null, cap: number): string[] =>
     .filter((a) => a && a.length <= 60)
     .slice(0, cap);
 
-const stripTags = (s2: string): string => s2.replace(/<[^>]*>/g, ' ');
+// A tag never contains "<": stopping there keeps a run of unclosed "<" linear.
+const stripTags = (s2: string): string => s2.replace(/<[^<>]*>/g, ' ');
+
+/**
+ * `html` without its script, style and noscript blocks. One pass: an
+ * opening tag is matched to the next closing tag of its own name, and a
+ * block that is never closed is left as it is (its tag is stripped later).
+ */
+function dropBlocks(html: string): string {
+  const open = /<(script|style|noscript)/gi;
+  const close = /<\/(script|style|noscript)>/gi;
+  let out = '';
+  let at = 0;
+  for (let m = open.exec(html); m; m = open.exec(html)) {
+    close.lastIndex = open.lastIndex;
+    let end = close.exec(html);
+    while (end && end[1].toLowerCase() !== m[1].toLowerCase()) end = close.exec(html);
+    if (!end) break;
+    out += `${html.slice(at, m.index)} `;
+    at = close.lastIndex;
+    open.lastIndex = at;
+  }
+  return out + html.slice(at);
+}
 
 const clean = (v: unknown, max = 300): string | null => {
   const s = typeof v === 'string' ? decodeEntities(v).replace(/\s+/g, ' ').trim() : '';
@@ -139,11 +162,10 @@ const clean = (v: unknown, max = 300): string | null => {
 
 /** Page HTML -> plain text lines (block tags become line breaks). */
 function textLines(html: string): string[] {
-  const noScripts = html.replace(/<(script|style|noscript)[\s\S]*?<\/\1>/gi, ' ');
-  const withBreaks = noScripts
-    .replace(/<br\s*\/?>/gi, '\n')
+  const withBreaks = dropBlocks(html)
+    .replace(/<br\s{0,20}\/?>/gi, '\n')
     .replace(/<\/(p|div|li|tr|td|th|h[1-6]|section|article)>/gi, '\n')
-    .replace(/<[^>]*>/g, ' ');
+    .replace(/<[^<>]*>/g, ' ');
   return decodeEntities(withBreaks)
     .split('\n')
     .map((l) => l.replace(/\s+/g, ' ').trim())
@@ -404,7 +426,10 @@ const iafd: WebSourceDef = {
     return null;
   },
   parse(html, ref) {
-    const name = h1Of(html);
+    // Every pattern here is length-bounded and stays inside one tag or one
+    // text run: the input may be an upload.
+    const h1 = /<h1\b[^<>]{0,200}>([^<>]{1,200})<\/h1>/i.exec(html);
+    const name = h1 ? clean(h1[1], 120) : null;
     if (!name) return null;
     const meta = emptyMeta(ref, name);
     const lines = textLines(html);
@@ -433,7 +458,7 @@ const iafd: WebSourceDef = {
     meta.aliases = all(f, 'aka').filter((a) => a.length <= 60).slice(0, 20);
     // The Databases list links the performer's page on sister databases
     // (EGAFD for European performers); keep them as external sites.
-    for (const m of html.matchAll(/<a[^>]+href=["'](https?:\/\/[^"']+)["'][^>]*>([^<]{2,40})<\/a>/gi)) {
+    for (const m of html.matchAll(/<a\b[^<>]{0,300}\bhref=["'](https?:\/\/[^"'<>]{1,300})["'][^<>]{0,300}>([^<>]{2,40})<\/a>/gi)) {
       const site = /egafd/i.test(m[1]) || /egafd/i.test(m[2]) ? absUrl(m[1], ref.url) : null;
       if (site && new URL(site).pathname.length > 1) pushSite(meta, clean(m[2], 40) ?? 'EGAFD', site);
     }
@@ -443,9 +468,9 @@ const iafd: WebSourceDef = {
     // not imported).
     const credits = /Performer Credits \((\d+)\)/.exec(html);
     if (credits) putExtra(meta, 'credits', credits[1]);
-    const dists = [...html.matchAll(/<a href="\/distrib\.rme\/[^"]*">([^<]+)<\/a>/gi)].map((m) => clean(m[1], 60)).filter((d): d is string => !!d);
+    const dists = [...html.matchAll(/<a href="\/distrib\.rme\/[^"<>]{0,200}">([^<>]{1,100})<\/a>/gi)].map((m) => clean(m[1], 60)).filter((d): d is string => !!d);
     meta.studios = [...new Set(dists)].slice(0, 80);
-    const shot = /<img[^>]+src=["'](https:\/\/www\.iafd\.com\/graphics\/headshots\/[^"']+\.jpe?g)["']/i.exec(html);
+    const shot = /<img\b[^<>]{0,300}\bsrc=["'](https:\/\/www\.iafd\.com\/graphics\/headshots\/[^"'<>]{1,200}\.jpe?g)["']/i.exec(html);
     if (shot) {
       meta.image_url = shot[1];
       meta.image_urls = [shot[1]];
