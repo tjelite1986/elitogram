@@ -205,7 +205,34 @@ export function appUrl(url: string): string {
   if (u.protocol !== 'https:' && u.protocol !== 'http:') return url;
   if (!IG_HOSTS.has(u.hostname.toLowerCase())) return url;
   const web = `https://www.instagram.com${u.pathname}${u.search}`;
-  return `intent://www.instagram.com${u.pathname}${u.search}#Intent;scheme=https;package=com.instagram.android;S.browser_fallback_url=${encodeURIComponent(web)};end`;
+  const tail = `#Intent;package=com.instagram.android;S.browser_fallback_url=${encodeURIComponent(web)};end`;
+  // The app's own scheme goes straight to the native screen. An https link is
+  // one the app may hand to its built-in browser, which shows the login wall.
+  const parts = u.pathname.split('/').filter(Boolean);
+  if (parts.length === 1 && !IG_RESERVED.has(parts[0].toLowerCase()) && /^[A-Za-z0-9._]+$/.test(parts[0])) {
+    return `intent://user?username=${parts[0]}${tail.replace('#Intent;', '#Intent;scheme=instagram;')}`;
+  }
+  if (parts.length === 2 && IG_MEDIA.has(parts[0].toLowerCase())) {
+    const id = instagramMediaId(parts[1]);
+    if (id) return `intent://media?id=${id}${tail.replace('#Intent;', '#Intent;scheme=instagram;')}`;
+  }
+  return `intent://www.instagram.com${u.pathname}${u.search}${tail.replace('#Intent;', '#Intent;scheme=https;')}`;
+}
+
+const IG_RESERVED = new Set(['p', 'reel', 'reels', 'tv', 'explore', 'accounts', 'stories', 'direct', 'about', 'legal', 'developer', 'web']);
+const IG_MEDIA = new Set(['p', 'reel', 'reels', 'tv']);
+const IG_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+
+/** A post's numeric id is its shortcode read as a base-64 number. Private posts carry a longer code and are refused. */
+function instagramMediaId(shortcode: string): string | null {
+  if (shortcode.length < 5 || shortcode.length > 11) return null;
+  let id = 0n;
+  for (const ch of shortcode) {
+    const v = IG_ALPHABET.indexOf(ch);
+    if (v < 0) return null;
+    id = id * 64n + BigInt(v);
+  }
+  return id.toString();
 }
 
 /** A link that opens an Instagram profile, in the app on Android. */
