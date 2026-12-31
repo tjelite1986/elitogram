@@ -2,10 +2,10 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import sharp from 'sharp';
 import { config } from '../config.js';
 import { db, now } from '../db/index.js';
-import { APP_DIRS, mediaAbs, mediaIdentity, mediaRel, uniqueTarget } from '../media/files.js';
+import { APP_DIRS, mediaAbs } from '../media/files.js';
+import { AVATAR_SOURCE_POSTS, avatarFromPosts, squareAvatar } from '../media/avatars.js';
 import { dHash } from '../media/probe.js';
 import { sweepOrphanImageFiles } from '../media/workImages.js';
 import { BACKFILL_CURSOR_KEY, indexPost, metadataBackfillApply, unstackPost, type BackfillPassReport } from '../library.js';
@@ -148,7 +148,7 @@ export async function purgePosts(ids: number[]): Promise<{ posts: number; files:
   let kept = 0;
   let posts = 0;
   for (const id of ids) {
-    const p = db.prepare('SELECT id FROM posts WHERE id = ? AND deleted = 1').get(id);
+    const p = db.prepare('SELECT p.id, (p.adult = 1 OR COALESCE(c.adult, 0) = 1) AS adult FROM posts p LEFT JOIN creators c ON c.id = p.creator_id WHERE p.id = ? AND p.deleted = 1').get(id) as { id: number; adult: number } | undefined;
     if (!p) continue;
     const media = db.prepare('SELECT id, path FROM media WHERE post_id = ?').all(id) as any[];
     const unlink: string[] = [];
@@ -160,6 +160,11 @@ export async function purgePosts(ids: number[]): Promise<{ posts: number; files:
       // A creator picture cropped from this post loses its source and turns neutral in scoped reads.
       for (const m of media) {
         const ref = `post:${m.id}`;
+        // A crop of an 18+ post goes with it: without its source nothing could keep it behind the 18+ lock.
+        if (p.adult) {
+          db.prepare("UPDATE creators SET avatar_path = NULL WHERE avatar_source = ? OR avatar_source LIKE ? || '-%'").run(ref, ref);
+          db.prepare("UPDATE creators SET banner_path = NULL WHERE banner_source = ? OR banner_source LIKE ? || '-%'").run(ref, ref);
+        }
         db.prepare("UPDATE creators SET avatar_source = NULL WHERE avatar_source = ? OR avatar_source LIKE ? || '-%'").run(ref, ref);
         db.prepare("UPDATE creators SET banner_source = NULL WHERE banner_source = ? OR banner_source LIKE ? || '-%'").run(ref, ref);
       }
@@ -253,54 +258,59 @@ export async function runDbMaintenance(): Promise<string> {
 
 // --- Avatars ------------------------------------------------------------------
 
-export async function squareAvatar(srcAbs: string, prefix: string): Promise<string> {
-  const dest = await uniqueTarget(APP_DIRS.avatars, `${prefix}_${Date.now()}`, '.webp');
-  await sharp(srcAbs, { failOn: 'none' }).rotate().resize(320, 320, { fit: 'cover' }).webp({ quality: 82 }).toFile(dest);
-  return mediaRel(dest);
-}
+const IG_AVATAR_TRIES = 10;
 
-/** Fills missing creator avatars: Instagram profile picture when a cookie is set, otherwise the newest image post that is not 18+. */
+
+export { squareAvatar };
+
+/**
+ * Fills missing creator pictures. Instagram's profile picture is tried first
+ * for a few linked creators when a cookie is set; every creator still without
+ * one then gets its newest image (or video frame) that is not 18+.
+ */
 export async function runAvatarBackfill(ctx: JobContext): Promise<string> {
-  const list = db.prepare(`SELECT id, handle, ig_handle FROM creators WHERE deleted = 0 AND avatar_path IS NULL AND origin IS NOT 'mention' LIMIT 200`).all() as any[];
+  const missing = db.prepare('SELECT COUNT(*) FROM creators WHERE deleted = 0 AND avatar_path IS NULL').pluck().get() as number;
   let fromIg = 0;
   let fromPost = 0;
-  let igTries = 0;
+  let failed = 0;
+  // A random handful per run: a fixed first few that keep failing would block the rest for good.
+  const linked = db.prepare(`SELECT id, handle, ig_handle FROM creators WHERE deleted = 0 AND avatar_path IS NULL AND origin IS NOT 'mention' AND ig_handle IS NOT NULL ORDER BY RANDOM() LIMIT ${IG_AVATAR_TRIES}`).all() as any[];
+  for (const c of linked) {
+    if (ctx.stopped()) break;
+    const ck = cookieFor(c.handle);
+    if (!ck || !('cookie' in ck)) continue;
+    const dir = mediaAbs(`${APP_DIRS.tmp}/avatar-${c.id}-${Date.now()}`);
+    await fsp.mkdir(dir, { recursive: true });
+    try {
+      await runProc(config.galleryDlBin, ['--cookies', ck.path, '-D', dir, '--range', '1', `https://www.instagram.com/${c.ig_handle}/avatar/`], { timeoutMs: 120_000 });
+      const file = (await fsp.readdir(dir)).find((f) => /\.(jpe?g|png|webp)$/i.test(f));
+      if (file) {
+        db.prepare("UPDATE creators SET avatar_path = ?, avatar_source = 'profile' WHERE id = ?").run(await squareAvatar(path.join(dir, file), `c${c.id}`), c.id);
+        fromIg++;
+      }
+    } catch (err) {
+      ctx.log(`${c.handle}: ${(err as Error).message}`);
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true });
+      await sleep(20_000 + Math.random() * 20_000, ctx);
+    }
+  }
+  // Everyone with something usable, in one run: no cap, so a large import is
+  // caught up at once and creators with nothing usable never fill the batch.
+  const list = db
+    .prepare(`SELECT c.id, c.handle FROM creators c WHERE c.deleted = 0 AND c.avatar_path IS NULL AND EXISTS (SELECT 1 FROM posts p JOIN media m ON m.post_id = p.id WHERE p.creator_id = c.id AND ${AVATAR_SOURCE_POSTS})`)
+    .all() as any[];
   for (const c of list) {
     if (ctx.stopped()) break;
-    if (c.ig_handle && igTries < 10) {
-      const ck = cookieFor(c.handle);
-      if (ck && 'cookie' in ck) {
-        igTries++;
-        const dir = mediaAbs(`${APP_DIRS.tmp}/avatar-${c.id}-${Date.now()}`);
-        await fsp.mkdir(dir, { recursive: true });
-        try {
-          await runProc(config.galleryDlBin, ['--cookies', ck.path, '-D', dir, '--range', '1', `https://www.instagram.com/${c.ig_handle}/avatar/`], { timeoutMs: 120_000 });
-          const file = (await fsp.readdir(dir)).find((f) => /\.(jpe?g|png|webp)$/i.test(f));
-          if (file) {
-            db.prepare("UPDATE creators SET avatar_path = ?, avatar_source = 'profile' WHERE id = ?").run(await squareAvatar(path.join(dir, file), `c${c.id}`), c.id);
-            fromIg++;
-            continue;
-          }
-        } catch (err) {
-          ctx.log(`${c.handle}: ${(err as Error).message}`);
-        } finally {
-          await fsp.rm(dir, { recursive: true, force: true });
-          await sleep(20_000 + Math.random() * 20_000, ctx);
-        }
-      }
-    }
-    const m = db
-      .prepare("SELECT m.id, m.path, m.sha256, m.created_at FROM media m JOIN posts p ON p.id = m.post_id WHERE p.creator_id = ? AND p.deleted = 0 AND p.adult = 0 AND m.kind = 'image' AND m.missing = 0 ORDER BY p.created_at DESC LIMIT 1")
-      .get(c.id) as any;
-    if (!m) continue;
     try {
-      db.prepare('UPDATE creators SET avatar_path = ?, avatar_source = ? WHERE id = ?').run(await squareAvatar(mediaAbs(m.path), `c${c.id}`), `post:${mediaIdentity(m)}`, c.id);
-      fromPost++;
+      if (await avatarFromPosts(c.id)) fromPost++;
     } catch (err) {
+      failed++;
       ctx.log(`${c.handle}: ${(err as Error).message}`);
     }
   }
-  return `${list.length} creators without avatar: ${fromIg} from Instagram, ${fromPost} from their newest image`;
+  const left = db.prepare('SELECT COUNT(*) FROM creators WHERE deleted = 0 AND avatar_path IS NULL').pluck().get() as number;
+  return `${missing} creators without a picture: ${fromIg} from Instagram, ${fromPost} from their own posts${failed ? `, ${failed} failed` : ''}; ${left} still without (no usable post)`;
 }
 
 // --- Downloaders --------------------------------------------------------------

@@ -17,7 +17,7 @@ import { tpdbStatus } from './tpdb.js';
 import { squareAvatar } from '../jobs/maintenance.js';
 import { cachePerformerImages, fetchPerformerImage, onPerformerImgHost, removePerformerImageFiles, performerImageFile } from '../media/performerImages.js';
 import { startWorkImageCaching, removeWorkImageFiles, uniqueImageStamp } from '../media/workImages.js';
-import { acceptsSavedPage, takesSavedImages, getWebPerformer, isWebSource, MAX_GALLERIES, parseSavedPage, parseWebUrl, WEB_SOURCES, WebSourceError, type WebGallery, type WebMeta } from '../websources.js';
+import { acceptsSavedPage, takesSavedImages, getWebGallery, getWebGalleryImage, getWebPerformer, hasGalleryDownload, isWebSource, MAX_GALLERIES, parseSavedPage, parseWebGalleryUrl, parseWebUrl, WEB_SOURCES, WebSourceError, type WebGallery, type WebMeta } from '../websources.js';
 import { hubIdentitySiblings, hubMetaRows, hubPersonForCreator, hubWorkRows } from '../hub.js';
 import { config } from '../config.js';
 
@@ -150,7 +150,16 @@ function performerJson(m: any): Record<string, unknown> {
     galleries: (Array.isArray(rawExtras.galleries) ? rawExtras.galleries : [])
       .filter((g: any) => g && typeof g.title === 'string' && typeof g.url === 'string' && /^https?:\/\//.test(g.url))
       .slice(0, MAX_GALLERIES)
-      .map((g: any) => ({ title: g.title, url: g.url, thumb: typeof g.thumb === 'string' && g.thumb.startsWith('https://') ? g.thumb : null })),
+      .map((g: any) => {
+        // A set this source lets the app download: whether it already is a post here.
+        const set = hasGalleryDownload(m.source) ? parseWebGalleryUrl(m.source, g.url) : null;
+        return {
+          title: g.title,
+          url: g.url,
+          thumb: typeof g.thumb === 'string' && g.thumb.startsWith('https://') ? g.thumb : null,
+          ...(set ? { downloadable: true, post_id: galleryPostOf(m.source, set.id)?.id ?? null } : {}),
+        };
+      }),
     // Whether a refresh of this source needs a page saved in the browser.
     saved_page: acceptsSavedPage(m.source),
     // Locally cached gallery (served paths, poster first) -- never a hotlink.
@@ -159,7 +168,7 @@ function performerJson(m: any): Record<string, unknown> {
   };
 }
 
-const SOURCE_ORDER = "CASE source WHEN 'tpdb' THEN 0 WHEN 'iafd' THEN 1 WHEN 'boobpedia' THEN 2 WHEN 'thenude' THEN 3 WHEN 'afdb' THEN 4 WHEN 'europornstar' THEN 5 WHEN 'pornteengirl' THEN 6 WHEN 'eurobabeindex' THEN 7 WHEN 'babepedia' THEN 8 WHEN 'indexxx' THEN 9 WHEN 'metart' THEN 10 WHEN 'metartmagazine' THEN 11 WHEN 'pornpics' THEN 12 WHEN 'instagram' THEN 13 WHEN 'tiktok' THEN 14 ELSE 15 END";
+const SOURCE_ORDER = "CASE source WHEN 'tpdb' THEN 0 WHEN 'iafd' THEN 1 WHEN 'boobpedia' THEN 2 WHEN 'thenude' THEN 3 WHEN 'afdb' THEN 4 WHEN 'europornstar' THEN 5 WHEN 'pornteengirl' THEN 6 WHEN 'eurobabeindex' THEN 7 WHEN 'babepedia' THEN 8 WHEN 'indexxx' THEN 9 WHEN 'metart' THEN 10 WHEN 'metartmagazine' THEN 11 WHEN 'pornpics' THEN 12 WHEN 'auntmia' THEN 13 WHEN 'instagram' THEN 14 WHEN 'tiktok' THEN 15 ELSE 16 END";
 
 export function performerOf(creatorId: number): Record<string, unknown> | null {
   const m = db
@@ -583,9 +592,17 @@ creators.get('/creators/:handle/posts', ah(async (req, res) => {
   } else if (kind) {
     only += matches ? ` AND ${matched} AND w.kind = '${kind}')` : ' AND 0';
   }
+  // ?mentions=1 adds the posts of other authors whose caption names one of
+  // these profiles with an @, so a picture is found on every profile it
+  // mentions. Photos and Videos only: a matched work belongs to its owner.
+  // The rows are the ones /mentioned lists, and each still passes visible().
+  const withMentions = req.query.mentions === '1' && kind !== 'scene' && kind !== 'movie';
+  const from = withMentions
+    ? `p.id IN (SELECT id FROM posts WHERE creator_id IN (${marks}) UNION SELECT post_id FROM post_mentions WHERE creator_id IN (${marks}))`
+    : `p.creator_id IN (${marks})`;
   const rows = db
-    .prepare(`SELECT p.id, p.created_at ${POST_FROM} WHERE p.creator_id IN (${marks}) AND ${visible(req)} ${only} AND ${cur.sql} ORDER BY p.created_at DESC, p.id DESC LIMIT ${limit}`)
-    .all(...ids, ...cur.args) as any[];
+    .prepare(`SELECT p.id, p.created_at ${POST_FROM} WHERE ${from} AND ${visible(req)} ${only} AND ${cur.sql} ORDER BY p.created_at DESC, p.id DESC LIMIT ${limit}`)
+    .all(...ids, ...(withMentions ? ids : []), ...cur.args) as any[];
   const items = gridTiles(rows);
   // An owned scene or movie is shown as its work, not as a bare file: the
   // tile carries the matched title, year, studio and the work's picture
@@ -1276,6 +1293,119 @@ creators.post(
     await storePerformerMeta(c, { ...webStored(source, meta), image_bytes: savedImagesOf(source, req.body) });
     const fresh = db.prepare('SELECT * FROM creators WHERE id = ?').get(c.id) as any;
     res.json({ ok: true, performer: performerOf(c.id), creator: creatorJson(req, fresh) });
+  }),
+);
+
+// --- Picture sets of a linked web source -----------------------------------------
+// A set the linked profile page lists, downloaded as ONE keyed post on the
+// creator: its pictures at full size, in the page's order. The key
+// (<source>-gallery:<set id>) makes a second download of the same set a
+// no-op that points at the existing post. Only a set stored on the
+// creator's own link of that source can be downloaded, so the route never
+// fetches a page the profile does not list.
+
+function galleryPostKey(source: string, setId: string): string {
+  return `${source}-gallery:${setId}`;
+}
+
+function galleryPostOf(source: string, setId: string): { id: number } | undefined {
+  return db.prepare('SELECT id FROM posts WHERE source_key = ? AND deleted = 0').get(galleryPostKey(source, setId)) as { id: number } | undefined;
+}
+
+// One set is a bounded job: at most MAX_GALLERY_IMAGES pictures (the page
+// parser's cap), this many bytes in all, and this long. Pictures go to
+// disk as they arrive, so the set is never held in memory.
+const GALLERY_SET_MAX_BYTES = 200 * 1024 * 1024;
+const GALLERY_SET_DEADLINE_MS = 4 * 60_000;
+/** Sets being downloaded right now, by post key: a second request waits for nothing and is refused. */
+const gallerySetsInFlight = new Set<string>();
+
+creators.post(
+  '/creators/:id/performer/web/gallery/download',
+  refuseScoped,
+  requirePerm('profiles'),
+  ah(async (req, res) => {
+    const c = loadCreatorById(req, intParam(req.params.id));
+    if (!c.adult) throw new HttpError(400, 'Picture sets are only available on an 18+ profile');
+    const source = str(req.body?.source, 20).trim();
+    if (!isWebSource(source) || !hasGalleryDownload(source)) throw new HttpError(400, 'This source has no downloadable picture sets');
+    const label = WEB_SOURCES[source].label;
+    const ref = parseWebGalleryUrl(source, str(req.body?.url, 2048).trim());
+    if (!ref) throw new HttpError(400, `That is not a ${label} picture set`);
+    const link = db.prepare('SELECT extras FROM creator_performer_meta WHERE creator_id = ? AND source = ?').get(c.id, source) as { extras: string | null } | undefined;
+    if (!link) throw new HttpError(404, `This profile is not linked to ${label}`);
+    let listed: unknown = [];
+    try {
+      listed = JSON.parse(link.extras || '{}')?.galleries;
+    } catch {
+      /* an unreadable extras bag lists no sets */
+    }
+    const stored = (Array.isArray(listed) ? listed : []).find((g: any) => g && typeof g.url === 'string' && parseWebGalleryUrl(source, g.url)?.id === ref.id) as { title?: unknown } | undefined;
+    if (!stored) throw new HttpError(400, `That picture set is not listed on the linked ${label} profile`);
+    const existing = galleryPostOf(source, ref.id);
+    if (existing) {
+      res.json({ ok: true, already: true, post_id: existing.id });
+      return;
+    }
+    const key = galleryPostKey(source, ref.id);
+    if (gallerySetsInFlight.has(key)) throw new HttpError(409, 'That picture set is already being downloaded');
+    gallerySetsInFlight.add(key);
+    const dir = mediaAbs(`${APP_DIRS.tmp}/webgallery-${c.id}-${source}-${ref.id}-${Date.now()}`);
+    try {
+      let page: Awaited<ReturnType<typeof getWebGallery>>;
+      try {
+        page = await getWebGallery(source, ref.url);
+      } catch (e) {
+        if (e instanceof WebSourceError) throw new HttpError(webStatus(e), e.message);
+        throw e;
+      }
+      await fsp.mkdir(dir, { recursive: true });
+      const deadline = Date.now() + GALLERY_SET_DEADLINE_MS;
+      const files = [] as { abs: string; name: string }[];
+      let bytes = 0;
+      let failed = 0;
+      for (const url of page.image_urls) {
+        // Out of time or over the byte budget: the rest of the set counts as not fetched.
+        if (Date.now() > deadline || bytes >= GALLERY_SET_MAX_BYTES) {
+          failed++;
+          continue;
+        }
+        const buf = await getWebGalleryImage(source, url);
+        const sniff = buf ? sniffBuffer(buf) : null;
+        if (!buf || !sniff || sniff.kind !== 'image' || bytes + buf.length > GALLERY_SET_MAX_BYTES) {
+          failed++;
+          continue;
+        }
+        bytes += buf.length;
+        const name = `picture-${String(files.length + 1).padStart(2, '0')}${sniff.ext}`;
+        const abs = `${dir}/${name}`;
+        await fsp.writeFile(abs, buf);
+        files.push({ abs, name });
+      }
+      if (!files.length) throw new HttpError(502, 'None of the pictures could be downloaded; nothing was created');
+      const caption = [page.title, [label, page.date].filter(Boolean).join(' \u00b7 ')].join('\n').slice(0, 5000);
+      const createdAt = page.date ? Date.parse(`${page.date}T12:00:00Z`) : NaN;
+      const result = await createPost({
+        author: { creatorId: c.id },
+        // posts.uploader_id references users: a caller without a user
+        // row (API clients) stores null instead of failing the insert.
+        uploaderId: (req as any).user?.id && db.prepare('SELECT 1 FROM users WHERE id = ?').get((req as any).user.id) ? (req as any).user.id : null,
+        caption,
+        createdAt: Number.isFinite(createdAt) ? createdAt : undefined,
+        sourceUrl: page.url,
+        sourceKey: key,
+        adult: true,
+        audience: 'unknown',
+        files,
+      });
+      if (!result.postId) {
+        throw new HttpError(502, `The downloaded pictures could not be stored (${result.rejected.map((r) => r.reason).join('; ') || 'rejected'}); nothing was created`);
+      }
+      res.json({ ok: true, already: false, post_id: result.postId, fetched: files.length, total: page.image_urls.length, failed, added: result.added });
+    } finally {
+      gallerySetsInFlight.delete(key);
+      await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    }
   }),
 );
 

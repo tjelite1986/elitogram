@@ -30,7 +30,7 @@ export interface PerformerMeta {
   /** Locally cached gallery, served paths, poster first. Never a hotlink. */
   images: string[];
   /** Picture sets the source page lists; thumbnails are remote URLs for the image proxy. */
-  galleries?: { title: string; url: string; thumb: string | null }[];
+  galleries?: { title: string; url: string; thumb: string | null; downloadable?: boolean; post_id?: number | null }[];
   /** True when the source refuses server requests: a refresh needs a page saved in the browser. */
   saved_page?: boolean;
   fetched_at: number | null;
@@ -50,6 +50,7 @@ const SOURCE_NAMES: Record<string, string> = {
   metart: 'MetArt',
   metartmagazine: 'MetArt Magazine',
   pornpics: 'PornPics',
+  auntmia: 'AuntMia',
   instagram: 'Instagram',
   tiktok: 'TikTok',
 };
@@ -81,6 +82,7 @@ const LINK_SOURCES: { key: string; label: string; placeholder: string }[] = [
   { key: 'metart', label: 'MetArt', placeholder: 'https://www.metart.com/model/diana-g' },
   { key: 'metartmagazine', label: 'MetArt Magazine', placeholder: 'https://www.metartmagazine.com/models/diana-g/' },
   { key: 'pornpics', label: 'PornPics', placeholder: 'https://www.pornpics.com/pornstars/foxy-di/' },
+  { key: 'auntmia', label: 'AuntMia', placeholder: 'https://www.auntmia.com/models/Eliana' },
   { key: 'instagram', label: 'Instagram', placeholder: 'https://www.instagram.com/handle/' },
   { key: 'tiktok', label: 'TikTok', placeholder: 'https://www.tiktok.com/@handle' },
 ];
@@ -102,6 +104,7 @@ const SOURCE_HOSTS: Record<string, string> = {
   'metart.com': 'metart',
   'metartmagazine.com': 'metartmagazine',
   'pornpics.com': 'pornpics',
+  'auntmia.com': 'auntmia',
   'instagram.com': 'instagram',
   'tiktok.com': 'tiktok',
 };
@@ -130,6 +133,8 @@ export interface Creator {
   adult: boolean;
   audience?: 'adult' | 'splus' | 'general' | 'unknown';
   post_count: number;
+  /** Visible posts of other authors whose caption mentions this profile. */
+  mentioned_count?: number;
   follower_count: number;
   following: boolean;
   ig_handle: string | null;
@@ -195,7 +200,11 @@ export function Person() {
   const sameHandle = c?.handle.toLowerCase() === handle.toLowerCase();
   const linked = (sameHandle && c?.linked) || [];
   const combined = linked.length > 0 && !ownOnly && !selecting;
-  const grid = useInfinite<Tile>(tab === 'media' ? `/api/creators/${encodeURIComponent(handle)}/posts?kind=${mediaKind}${onlyStacks ? '&stacked=1' : ''}${combined ? '&combined=1' : ''}` : null);
+  // Posts of other profiles whose caption names this one with an @ are part of
+  // the grid too, under the same rule: not while selecting or on "this profile only".
+  const mentionedCount = (sameHandle && c?.mentioned_count) || 0;
+  const withMentions = mentionedCount > 0 && !ownOnly && !selecting;
+  const grid = useInfinite<Tile>(tab === 'media' ? `/api/creators/${encodeURIComponent(handle)}/posts?kind=${mediaKind}${onlyStacks ? '&stacked=1' : ''}${combined ? '&combined=1' : ''}${withMentions ? '&mentions=1' : ''}` : null);
   const nav = useNavigate();
   const toast = useToast();
   const confirm = useConfirm();
@@ -465,7 +474,7 @@ export function Person() {
         <div className="uvTools">
           <h2 className="uvTitle">{mediaNames[mediaKind]}</h2>
           {ownedWork && (['scene','movie'] as const).map(kind => <button key={kind} className={`btn small ${mediaKind===kind?'':'secondary'}`} onClick={()=>setTab({kind})}>{kind==='scene'?'Scener':'Filmer'}</button>)}
-          {linked.length > 0 && (
+          {(linked.length > 0 || mentionedCount > 0) && (
             <button className={`btn small${ownOnly || selecting ? '' : ' secondary'}`} aria-pressed={ownOnly || selecting} disabled={selecting} onClick={() => setOwnOnly(!ownOnly)}>
               This profile only
             </button>
@@ -1353,6 +1362,22 @@ function PerformerSection({ c, p, onUnlink, onChangeMatch, onReload }: { c: Crea
   const infoRows = INFO_ROWS.filter(([, key]) => p.extras[key]);
   const hasInfo = infoRows.length > 0 || p.aliases.length > 0 || p.studios.length > 0;
   const galleries = p.galleries ?? [];
+  const nav = useNavigate();
+  const [setBusy, setSetBusy] = useState<string | null>(null);
+  const [setPosts, setSetPosts] = useState<Record<string, number>>({});
+  // A picture set becomes one post on this profile; a second download only points at it.
+  const downloadSet = async (url: string) => {
+    setSetBusy(url);
+    try {
+      const r = await post<{ already: boolean; post_id: number; fetched?: number; total?: number }>(`/api/creators/${c.id}/performer/web/gallery/download`, { source: p.source, url });
+      setSetPosts((m) => ({ ...m, [url]: r.post_id }));
+      toast({ text: r.already ? 'That picture set is already downloaded' : `Downloaded ${r.fetched} of ${r.total} pictures as one post` });
+    } catch (err) {
+      toast({ text: errorText(err), error: true });
+    } finally {
+      setSetBusy(null);
+    }
+  };
   const pageInput = useRef<HTMLInputElement>(null);
   const counts = [
     p.counts.scenes != null ? `${p.counts.scenes.toLocaleString('en-US')} scenes on ${sourceName}` : null,
@@ -1423,12 +1448,28 @@ function PerformerSection({ c, p, onUnlink, onChangeMatch, onReload }: { c: Crea
         <section className="srcSection">
           <h4>Galleries · {galleries.length}</h4>
           <div className="srcGalleries">
-            {galleries.map((g) => (
-              <a key={g.url} {...outLink(g.url)} title={g.title}>
-                {g.thumb && can('profiles') ? <img loading="lazy" src={previewImg(g.thumb)} alt="" onError={(e) => (e.currentTarget.style.visibility = 'hidden')} /> : <i />}
-                <span>{g.title}</span>
-              </a>
-            ))}
+            {galleries.map((g) => {
+              const postId = setPosts[g.url] ?? g.post_id ?? null;
+              return (
+                <div key={g.url} className="srcGallery">
+                  <a {...outLink(g.url)} title={g.title}>
+                    {g.thumb && can('profiles') ? <img loading="lazy" src={previewImg(g.thumb)} alt="" onError={(e) => (e.currentTarget.style.visibility = 'hidden')} /> : <i />}
+                    <span>{g.title}</span>
+                  </a>
+                  {g.downloadable &&
+                    can('profiles') &&
+                    (postId ? (
+                      <button className="btn secondary small" onClick={() => nav(`/p/${postId}`)}>
+                        Open post
+                      </button>
+                    ) : (
+                      <button className="btn secondary small" disabled={setBusy !== null} onClick={() => void downloadSet(g.url)}>
+                        {setBusy === g.url ? 'Downloading…' : 'Download'}
+                      </button>
+                    ))}
+                </div>
+              );
+            })}
           </div>
         </section>
       )}
