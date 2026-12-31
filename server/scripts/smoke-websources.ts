@@ -326,6 +326,49 @@ ${mamThumb('dark-haired-chick-takes-off-her-skimpy-lingerie-to', '/thumbs/13/800
 ${mamThumb('fetching-brunette-with-round-ass-goes-on-all-fours', '/thumbs/16/873.jpg', 'Fetching brunette &amp; a round chair')}
 </div></body></html>`;
 
+// --- AuntMia fixture (modelled on the real Eliana page, 31 Dec 2026) -------------
+const amTile = (site: string, href: string, img: string, alt: string, date: string) =>
+  `<div class='c' data-g='${site}'><a class='c-link' href='${href}'><span class='c-media' style='--r:1.5'><img src='${img}' alt='${alt}' width='460' height='690' loading='lazy' id='0_1'><time class='c-date' datetime='${date}'>30 Jun 2012</time></span></a><span class='c-badges'><span class='c-badge c-b-ch'>Site</span></span></div>`;
+const amHtml = (canonical = 'https://www.auntmia.com/models/Eliana') => `<!doctype html><html><head><title>Eliana Nude - Naked Pics &amp; XXX Photos</title>
+<link rel="canonical" href="${canonical}"></head><body><main><div class="wrap m-model"><div class="mhero">
+<div class="mh-face">
+      <img src="https://pics.auntmia.com/thumbs/erroticaarchives/45952/4cc_021.jpg" alt="Eliana" width="300" height="450">
+      <a class="minfo-jump mj-face" href="#model-info">Model info</a></div>
+<div class="mh-body"><div class="mh-title"><h1>Eliana<span class="h1-sub"> Nude Pics</span></h1></div>
+<div class="facts">
+  <a class="fact" href="/pornstars/belgian/"><img class="flag" src="/flags/be.png" alt="Belgian" width="20" height="15"> <i>Nationality</i><b>Belgian</b></a>
+  <a class="fact" href="/pornstars/white/"> <i>Race</i><b>White</b></a>
+  <a class="fact" href="/pornstars/babe/"> <i>Age</i><b>Babe</b></a>
+  <a class="fact" href="/pornstars/slim/"> <i>Body</i><b>Slim</b></a>
+  <a class="fact" href="/pornstars/fake-tits/"><i>Breasts</i><b>Fake</b></a>
+  <span class="fact fact-plain"><i>Born</i><b><time datetime="1989-07-15">July 15, 1989</time> · 37</b></span><span class="fact fact-plain"><i>Height</i><b>178 cm</b></span></div>
+<p class="mh-lead">Eliana is an Ukrainian model, born July 15, 1989 in Ukraine. She has modeled for Femjoy &amp; Met Art.</p>
+</div></div>
+<div id="feed"><div class='grid gal-grid' id='gal'>
+${amTile('erroticaarchives', '/gallery/magnetic-teen-eliana-4619295/', 'https://pics.auntmia.com/thumbs/erroticaarchives/46377/46d_038.jpg', 'Magnetic Eliana &amp; her first set', '2012-06-30')}
+${amTile('femjoy', '/gallery/eliana-in-nature-1440807/', 'https://evil.example.com/thumbs/x.jpg', 'Eliana in nature', '2013-02-26')}
+<div class='c c-wide'><div class="minfo-box" id="model-info">
+ <h2>About Eliana</h2>
+ <div class="mprof"><div class="pfgrid"><div class="pf"><i>Born</i><b><time datetime="1989-07-15">July 15, 1989</time> (37)</b></div><div class="pf"><i>Birthplace</i><b>Ukraine</b></div><div class="pf"><i>Height</i><b>178 cm · 5′10″</b></div><div class="pf"><i>Weight</i><b>55 kg · 121 lb</b></div><div class="pf"><i>Measurements</i><b>34B-24-35</b></div><div class="pf"><i>Hair</i><b>Black</b></div><div class="pf"><i>Eyes</i><b>Brown</b></div><div class="pf"><i>Nationality</i><b>Ukraine</b></div><div class="pf"><i>Career</i><b>2011–2014</b></div></div><div class="mi-row"><span class="mi-k">Known as</span><span class="mi-v">Influencer</span></div><div class="mi-row"><span class="mi-k">Tattoos</span><span class="mi-v mi-clamp">2 — left upper back, right stomach</span></div><div class="mi-row"><span class="mi-k">Official</span><span class="mi-v mlinks"><a href="https://x.com/eliana" rel="nofollow noopener" target="_blank">X</a><a href="javascript:alert(1)" rel="nofollow">Bad</a></span></div><div class="mi-row"><span class="mi-k">Profile source</span><span class="mi-v mlinks"><a href="https://www.babepedia.com/babe/Eliana_Salgueiro" rel="nofollow noopener" target="_blank">Babepedia</a></span></div></div>
+ <div class="mi-row"><span class="mi-k">Sites</span>
+  <div class="mchips">
+   <a class="mchip on" href="/models/Eliana"><span>All galleries</span></a> <a class="mchip" href="/search/eliana-femjoy/"><img src="https://pics.auntmia.com/thumbs/femjoy/534487/a2e_054.jpg" alt="" loading="lazy" width="34" height="34"><span>Femjoy</span></a> <a class="mchip" href="/search/eliana-met-art/"><span>Met Art</span></a> </div>
+ </div>
+ <div class="mi-row"><span class="mi-k">Genres</span>
+  <div class="mchips"><a class="mchip" href="/search/eliana-solo/"><span>Solo</span></a> <a class="mchip" href="/search/eliana-feet/"><span>Feet</span></a></div>
+ </div>
+ <div class="mi-row"><span class="mi-k">Topics</span>
+  <div class="mchips"><span class="mchip"><span>Belgian</span></span> <a class="mchip" href="/pics/white/"><span>White</span></a></div>
+ </div>
+ <div class="mi-row"><span class="mi-k">Also known as</span>
+  <div class="taglist plain"><span>Jenifer M</span><span>Stacie A</span><span>Eliana</span></div>
+ </div>
+ <div class="mi-rev"><section class="rev" id="reviews"><h2>Comments <span class="rev-n">0</span></h2><span>No comments yet.</span></section></div>
+</div></div>
+${amTile('erroticaarchives', '/gallery/magnetic-teen-eliana-4619295/', 'https://pics.auntmia.com/thumbs/erroticaarchives/46377/46d_039.jpg', 'A repeat of the first set', '2012-06-30')}
+<div class='c c-tile'><a class='c-link' href='/pics/erotica/' title='Erotica'><span class='c-media'><img src='https://pics.auntmia.com/thumbs/2026-04-11/stunning18/879250/c00_077.jpg' alt='Erotica' width='460' height='690' loading='lazy'><span class='c-tile-name'>Erotica</span></span></a></div>
+</div></div></main></body></html>`;
+
 const seenAccept: string[] = [];
 const stub = http.createServer((req, res) => {
   const url = new URL(req.url || '/', 'http://stub');
@@ -361,6 +404,13 @@ const stub = http.createServer((req, res) => {
     return res.end(maJson());
   }
   if (url.pathname === '/models/diana-g/') return res.end(mamHtml());
+  // AuntMia files a model under her name as written and redirects other spellings there.
+  if (url.pathname === '/models/eliana') {
+    res.writeHead(301, { location: '/models/Eliana' });
+    return res.end();
+  }
+  if (url.pathname === '/models/Eliana') return res.end(amHtml());
+  if (url.pathname === '/models/Katrin%201') return res.end(amHtml());
   if (url.pathname === '/sbandoindex/dianag.html') return res.end(ebiHtml());
   if (url.pathname === '/@miss_laurenlouise') return res.end(tiktokHtml());
   if (url.pathname.startsWith('/babe/') || url.pathname.startsWith('/m/')) {
@@ -373,7 +423,7 @@ const stub = http.createServer((req, res) => {
 });
 await new Promise<void>((resolve) => stub.listen(0, '127.0.0.1', resolve));
 stubPort = (stub.address() as any).port;
-for (const key of ['IAFD', 'BOOBPEDIA', 'AFDB', 'EUROPORNSTAR', 'PORNTEENGIRL', 'EUROBABEINDEX', 'BABEPEDIA', 'INDEXXX', 'PORNPICS', 'METART', 'METARTMAGAZINE', 'TIKTOK']) process.env[`WEBSRC_${key}_BASE`] = `http://127.0.0.1:${stubPort}`;
+for (const key of ['IAFD', 'BOOBPEDIA', 'AFDB', 'EUROPORNSTAR', 'PORNTEENGIRL', 'EUROBABEINDEX', 'BABEPEDIA', 'INDEXXX', 'PORNPICS', 'METART', 'METARTMAGAZINE', 'AUNTMIA', 'TIKTOK']) process.env[`WEBSRC_${key}_BASE`] = `http://127.0.0.1:${stubPort}`;
 
 // Instagram is read through gallery-dl with a session cookie: a stand-in
 // downloader answers from fixtures, and records the arguments it was given.
@@ -731,6 +781,65 @@ expect('the new sources are listed in priority order under their profile URLs, w
 const ppMissing = await call('POST', `/api/creators/${dianaC}/performer/web/preview`, { adult: 1, body: { source: 'pornpics', url: 'https://www.pornpics.com/?q=zzqqxx' } });
 const maMissing = await call('POST', `/api/creators/${dianaC}/performer/web/preview`, { adult: 1, body: { source: 'metart', url: 'https://www.metart.com/model/no-such-model' } });
 expect('a PornPics search with no results and an unknown MetArt model are errors, not profiles', ppMissing.status >= 400 && ppMissing.status !== 409 && maMissing.status >= 400 && maMissing.status !== 409);
+
+// --- AuntMia ---------------------------------------------------------------------
+const AM_URL = 'https://www.auntmia.com/models/Eliana';
+expect(
+  'AuntMia: a model URL validates under her hyphenated lowercase id, in any spelling and from a later gallery page',
+  JSON.stringify(parseWebUrl('auntmia', AM_URL)) === JSON.stringify({ id: 'eliana', url: AM_URL }) &&
+    JSON.stringify(parseWebUrl('auntmia', 'https://auntmia.com/models/Alyx%20Star/2/')) === JSON.stringify({ id: 'alyx-star', url: 'https://www.auntmia.com/models/Alyx%20Star' }) &&
+    parseWebUrl('auntmia', 'https://www.auntmia.com/models/alyx-star')?.id === 'alyx-star',
+);
+expect(
+  'AuntMia: the model list, a gallery, a category, http and another host are refused',
+  parseWebUrl('auntmia', 'https://www.auntmia.com/models/') === null &&
+    parseWebUrl('auntmia', 'https://www.auntmia.com/gallery/magnetic-teen-eliana-4619295/') === null &&
+    parseWebUrl('auntmia', 'https://www.auntmia.com/pornstars/belgian/') === null &&
+    parseWebUrl('auntmia', 'http://www.auntmia.com/models/Eliana') === null &&
+    parseWebUrl('auntmia', 'https://www.auntmia.com.evil.example/models/Eliana') === null &&
+    parseWebUrl('auntmia', 'https://www.auntmia.com/models/%E0%A4%A') === null,
+);
+const am = WEB_SOURCES.auntmia.parse(amHtml(), parseWebUrl('auntmia', AM_URL)!);
+expect(
+  'AuntMia: name, picture, bio and the profile box; the box wins over the header where both state a value',
+  am?.name === 'Eliana' &&
+    am?.image_url === 'https://pics.auntmia.com/thumbs/erroticaarchives/45952/4cc_021.jpg' &&
+    am?.bio === 'Eliana is an Ukrainian model, born July 15, 1989 in Ukraine. She has modeled for Femjoy & Met Art.' &&
+    am?.born === '1989-07-15' &&
+    am?.birthplace === 'Ukraine' &&
+    am?.nationality === 'Ukraine' &&
+    JSON.stringify(am?.extras) ===
+      JSON.stringify({ ethnicity: 'White', body_type: 'Slim', breasts: 'Enhanced', height: '178 cm', weight: '55 kg', measurements: '34B-24-35', hair: 'Black', eye: 'Brown', years_active: '2011-2014', professions: 'Influencer', tattoos: '2 — left upper back, right stomach', activities: 'Solo, Feet' }),
+);
+expect(
+  'AuntMia: aliases without her own name, the sites she modelled for, and only https links to her other pages',
+  JSON.stringify(am?.aliases) === JSON.stringify(['Jenifer M', 'Stacie A']) &&
+    JSON.stringify(am?.studios) === JSON.stringify(['Femjoy', 'Met Art']) &&
+    JSON.stringify(am?.sites) === JSON.stringify([{ name: 'X', url: 'https://x.com/eliana' }, { name: 'Babepedia', url: 'https://www.babepedia.com/babe/Eliana_Salgueiro' }]),
+);
+expect(
+  'AuntMia: her sets once each with their date, no category tile, and no thumbnail from another host',
+  JSON.stringify(am?.galleries) ===
+    JSON.stringify([
+      { title: 'Magnetic Eliana & her first set (2012-06-30)', url: 'https://www.auntmia.com/gallery/magnetic-teen-eliana-4619295/', thumb: 'https://pics.auntmia.com/thumbs/erroticaarchives/46377/46d_038.jpg' },
+      { title: 'Eliana in nature (2013-02-26)', url: 'https://www.auntmia.com/gallery/eliana-in-nature-1440807/', thumb: null },
+    ]),
+);
+expect(
+  "AuntMia: another model's page, a page without a canonical URL and a page without a model heading are no profile",
+  WEB_SOURCES.auntmia.parse(amHtml('https://www.auntmia.com/models/Katrin%201'), parseWebUrl('auntmia', AM_URL)!) === null &&
+    WEB_SOURCES.auntmia.parse(amHtml().replace(/<link rel="canonical"[^>]*>/, ''), parseWebUrl('auntmia', AM_URL)!) === null &&
+    WEB_SOURCES.auntmia.parse('<html><head><link rel="canonical" href="https://www.auntmia.com/models/Eliana"></head><body><h1>404</h1></body></html>', parseWebUrl('auntmia', AM_URL)!) === null,
+);
+const elianaC = seed('eliana.w', 1, '');
+const amPreview = await call('POST', `/api/creators/${elianaC}/performer/web/preview`, { adult: 1, body: { source: 'auntmia', url: 'https://www.auntmia.com/models/eliana' } });
+expect('an AuntMia preview follows the redirect to the name as written and stores nothing', amPreview.status === 200 && amPreview.j?.candidate?.name === 'Eliana' && amPreview.j?.candidate?.source_id === 'eliana' && amPreview.j?.candidate?.source_url === AM_URL && rowsOf(elianaC).length === 0);
+const amAttach = await call('POST', `/api/creators/${elianaC}/performer/web`, { adult: 1, body: { source: 'auntmia', url: 'https://www.auntmia.com/models/eliana' } });
+const elianaPs = ((await call('GET', `/api/creators/eliana.w`, { adult: 1 })).j?.performers ?? []) as any[];
+expect('attaching AuntMia stores one row under the canonical profile URL, with its galleries', amAttach.status === 200 && JSON.stringify(elianaPs.map((p) => [p.source, p.url, p.galleries?.length])) === JSON.stringify([['auntmia', AM_URL, 2]]));
+const amWrong = await call('POST', `/api/creators/${elianaC}/performer/web/preview`, { adult: 1, body: { source: 'auntmia', url: 'https://www.auntmia.com/models/Katrin%201' } });
+const amMissing = await call('POST', `/api/creators/${elianaC}/performer/web/preview`, { adult: 1, body: { source: 'auntmia', url: 'https://www.auntmia.com/models/Nobody' } });
+expect("an AuntMia page that names another model and an unknown model are errors, not profiles", amWrong.status >= 400 && amMissing.status >= 400 && rowsOf(elianaC).length === 1);
 // --- Instagram: read through gallery-dl with the session cookie -----------------
 const IG_URL = 'https://www.instagram.com/diana.g_official/';
 expect('Instagram: a profile URL validates, lowercased; posts, reels and site pages are refused', parseWebUrl('instagram', 'https://instagram.com/Diana.G_official')?.url === IG_URL && ['https://www.instagram.com/p/Cabc123/', 'https://www.instagram.com/reels/', 'https://www.instagram.com/explore/', 'https://www.instagram.com/accounts/login/', 'https://www.instagram.com/diana/tagged/', 'https://www.instagram.com/', 'https://www.instagram.com/.hidden/'].every((u) => parseWebUrl('instagram', u) === null));

@@ -1,6 +1,7 @@
 /**
  * Web performer sources: IAFD, Boobpedia, Adult Film Database,
- * EuroPornstar, PornTeenGirl, Eurobabeindex, Babepedia, Indexxx and TikTok --
+ * EuroPornstar, PornTeenGirl, Eurobabeindex, Babepedia, Indexxx, AuntMia and
+ * TikTok --
  * performer profile pages the editor links by pasting the profile URL,
  * exactly like TheNude (server/thenude.ts).
  *
@@ -1348,6 +1349,136 @@ const metartmagazine: WebSourceDef = {
   },
 };
 
+// AuntMia: https://www.auntmia.com/models/<Name> -- a gallery index with a
+// profile box per model. A model is filed under her name as written
+// ("Alyx%20Star", "Katrin%201"); the site redirects every other spelling
+// of it there, so the id is the lowercase hyphenated one ("alyx-star").
+const AM_HOSTS = new Set(['www.auntmia.com', 'auntmia.com']);
+const AM_IMG_HOSTS = new Set(['pics.auntmia.com']);
+
+function auntmiaRef(u: URL): WebRef | null {
+  // A model's later gallery pages (/models/<Name>/2/) are the same profile.
+  const m = /^\/models\/([^/]{1,300})(?:\/\d{1,4})?\/?$/.exec(u.pathname);
+  if (!m) return null;
+  let written: string;
+  try {
+    written = decodeURIComponent(m[1]).replace(/\s+/g, ' ').trim();
+  } catch {
+    return null;
+  }
+  if (!/^[A-Za-z0-9][A-Za-z0-9 -]{0,99}$/.test(written)) return null;
+  const id = written.toLowerCase().replace(/[ -]+/g, '-').replace(/-$/, '');
+  return id ? { id, url: `https://www.auntmia.com/models/${encodeURIComponent(written)}` } : null;
+}
+
+const auntmia: WebSourceDef = {
+  key: 'auntmia',
+  label: 'AuntMia',
+  hosts: AM_HOSTS,
+  parseUrl(raw) {
+    const u = urlOf(raw, AM_HOSTS);
+    return u ? auntmiaRef(u) : null;
+  },
+  parse(html, ref) {
+    const h1 = /<h1>([^<>]{1,120})<span class="h1-sub">/i.exec(html);
+    const name = h1 ? clean(h1[1], 120) : null;
+    if (!name) return null;
+    // The page names its own model; a page of another model is no profile here.
+    const canonical = urlOf(canonicalHref(html) ?? '', AM_HOSTS);
+    const own = canonical ? auntmiaRef(canonical) : null;
+    if (!own || own.id !== ref.id) return null;
+    const meta = emptyMeta(ref, name);
+    meta.source_url = own.url;
+
+    const face = /<div class="mh-face">\s{0,60}<img\s{1,10}src="([^"<>]{1,300})"/i.exec(html);
+    const faceUrl = face ? ownImageUrl(face[1], ref.url, AM_IMG_HOSTS) : null;
+    if (faceUrl) {
+      meta.image_url = faceUrl;
+      meta.image_urls = [faceUrl];
+    }
+    meta.bio = clean(stripTags(/<p class="mh-lead">([^]{1,3000}?)<\/p>/i.exec(html)?.[1] ?? ''), 2000);
+
+    // The header strip: classifications the profile box does not repeat.
+    const head = new Map<string, string>();
+    const factsAt = html.indexOf('<div class="facts">');
+    if (factsAt >= 0) {
+      for (const m of html.slice(factsAt, factsAt + 4000).split('class="mh-lead"')[0].matchAll(/<i>([^<>]{1,30})<\/i><b>([^<>]{1,60})<\/b>/gi)) {
+        const value = clean(m[2], 60);
+        if (value && !head.has(m[1].trim().toLowerCase())) head.set(m[1].trim().toLowerCase(), value);
+      }
+    }
+    putExtra(meta, 'ethnicity', head.get('race') ?? null);
+    putExtra(meta, 'body_type', head.get('body') ?? null);
+    const breasts = head.get('breasts') ?? null;
+    if (breasts) putExtra(meta, /^(fake|natural)$/i.test(breasts) ? 'breasts' : 'breast_size', /^fake$/i.test(breasts) ? 'Enhanced' : breasts);
+
+    // The profile box: a grid of labelled values, then labelled rows.
+    const infoAt = html.indexOf('id="model-info"');
+    const info = infoAt >= 0 ? html.slice(infoAt, infoAt + 60_000).split('class="mi-rev"')[0] : '';
+    const grid = new Map<string, string>();
+    for (const m of info.matchAll(/<div class="pf"><i>([^<>]{1,40})<\/i><b>([^]{0,400}?)<\/b><\/div>/gi)) {
+      const value = clean(stripTags(m[2]), 200);
+      if (value && !grid.has(m[1].trim().toLowerCase())) grid.set(m[1].trim().toLowerCase(), value);
+    }
+    // "178 cm · 5′10″": the metric half.
+    const metric = (v: string | undefined): string | null => clean((v ?? '').split('·')[0], 30);
+    const b = bornOf(grid.get('born') ?? null);
+    meta.born = b.born;
+    putExtra(meta, 'born_text', b.born ? null : b.bornText);
+    meta.birthplace = grid.get('birthplace') ?? null;
+    meta.nationality = grid.get('nationality') ?? head.get('nationality') ?? null;
+    putExtra(meta, 'height', metric(grid.get('height')));
+    putExtra(meta, 'weight', metric(grid.get('weight')));
+    putExtra(meta, 'measurements', grid.get('measurements') ?? null);
+    putExtra(meta, 'hair', grid.get('hair') ?? null);
+    putExtra(meta, 'eye', grid.get('eyes') ?? null);
+    putExtra(meta, 'years_active', grid.get('career')?.replace(/[\u2013\u2014]/g, '-') ?? null);
+
+    const chips = (body: string, cap: number): string[] => {
+      const out: string[] = [];
+      for (const m of body.matchAll(/<span>([^<>]{1,80})<\/span>/gi)) {
+        const text = clean(m[1], 60);
+        if (text && out.length < cap && !out.some((x) => x.toLowerCase() === text.toLowerCase())) out.push(text);
+      }
+      return out;
+    };
+    for (const part of info.split('<div class="mi-row">').slice(1)) {
+      const label = /^\s{0,40}<span class="mi-k">([^<>]{1,40})<\/span>/i.exec(part);
+      if (!label) continue;
+      const key = label[1].trim().toLowerCase();
+      const body = part.slice(label[0].length);
+      if (key === 'tattoos' || key === 'piercings') {
+        putExtra(meta, key, clean(stripTags(body), 200));
+      } else if (key === 'known as') {
+        putExtra(meta, 'professions', clean(stripTags(body), 200));
+      } else if (key === 'official' || key === 'profile source') {
+        // Her own pages and her pages in other databases, linked as the page links them.
+        for (const m of body.matchAll(/<a\s{1,10}href="(https:\/\/[^"<>]{1,600})"[^<>]{0,200}>([^<>]{1,90})<\/a>/gi)) pushSite(meta, clean(m[2], 90), absUrl(m[1], ref.url));
+      } else if (key === 'sites') {
+        meta.studios = chips(body, 41).filter((x) => x.toLowerCase() !== 'all galleries').slice(0, 40);
+      } else if (key === 'genres') {
+        const genres = chips(body, 12);
+        putExtra(meta, 'activities', genres.length ? genres.join(', ') : null);
+      } else if (key === 'also known as') {
+        meta.aliases = chips(body, 21).filter((x) => x.toLowerCase() !== name.toLowerCase()).slice(0, 20);
+      }
+    }
+
+    // Her sets: the grid also carries category tiles and adverts, which are not sets.
+    const galAt = html.search(/\bid=['"]gal['"]/);
+    if (galAt >= 0) {
+      for (const m of html.slice(galAt).matchAll(/<div class=['"]c['"] data-g=['"][^'"<>]{0,80}['"]>\s{0,20}<a class=['"]c-link['"] href=['"](\/gallery\/[^'"<>]{1,300})['"]>[^]{0,200}?<img src=['"]([^'"<>]{1,300})['"] alt=(?:'([^'<>]{1,300})'|"([^"<>]{1,300})")(?:[^<>]{0,200}>\s{0,20}<time class=['"]c-date['"] datetime=['"](\d{4}-\d{2}-\d{2})['"])?/gi)) {
+        if (meta.galleries.length >= MAX_GALLERIES) break;
+        const url = absUrl(m[1], 'https://www.auntmia.com/');
+        const title = clean(m[3] ?? m[4], 180);
+        if (!url || !title || meta.galleries.some((g) => g.url === url)) continue;
+        meta.galleries.push({ title: m[5] ? `${title} (${m[5]})` : title, url, thumb: ownImageUrl(m[2], ref.url, AM_IMG_HOSTS) });
+      }
+    }
+    return meta;
+  },
+};
+
 export const WEB_SOURCES: Record<string, WebSourceDef> = {
   iafd,
   boobpedia,
@@ -1360,6 +1491,7 @@ export const WEB_SOURCES: Record<string, WebSourceDef> = {
   pornpics,
   metart,
   metartmagazine,
+  auntmia,
   instagram,
   tiktok,
 };

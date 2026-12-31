@@ -50,6 +50,7 @@ const SOURCE_NAMES: Record<string, string> = {
   metart: 'MetArt',
   metartmagazine: 'MetArt Magazine',
   pornpics: 'PornPics',
+  auntmia: 'AuntMia',
   instagram: 'Instagram',
   tiktok: 'TikTok',
 };
@@ -81,6 +82,7 @@ const LINK_SOURCES: { key: string; label: string; placeholder: string }[] = [
   { key: 'metart', label: 'MetArt', placeholder: 'https://www.metart.com/model/diana-g' },
   { key: 'metartmagazine', label: 'MetArt Magazine', placeholder: 'https://www.metartmagazine.com/models/diana-g/' },
   { key: 'pornpics', label: 'PornPics', placeholder: 'https://www.pornpics.com/pornstars/foxy-di/' },
+  { key: 'auntmia', label: 'AuntMia', placeholder: 'https://www.auntmia.com/models/Eliana' },
   { key: 'instagram', label: 'Instagram', placeholder: 'https://www.instagram.com/handle/' },
   { key: 'tiktok', label: 'TikTok', placeholder: 'https://www.tiktok.com/@handle' },
 ];
@@ -102,6 +104,7 @@ const SOURCE_HOSTS: Record<string, string> = {
   'metart.com': 'metart',
   'metartmagazine.com': 'metartmagazine',
   'pornpics.com': 'pornpics',
+  'auntmia.com': 'auntmia',
   'instagram.com': 'instagram',
   'tiktok.com': 'tiktok',
 };
