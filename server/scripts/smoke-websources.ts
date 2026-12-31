@@ -386,6 +386,107 @@ const amSeen: string[] = [];
 const amPicture = (seed: number) => sharp({ create: { width: 40 + seed, height: 60, channels: 3, background: { r: 200, g: 30 * seed, b: 90 } } }).jpeg().toBuffer();
 
 const seenAccept: string[] = [];
+// --- TMDB fixture (cut from the real person page, 31 Dec 2026) -------------------
+const tmdbHtml = (id = '5142586', ld = true) => `<!DOCTYPE html><html lang="en"><head><title>Reya Lovenlight — The Movie Database (TMDB)</title>
+    <link rel="canonical" href="https://www.themoviedb.org/person/${id}-reya-lovenlight">
+      <meta property="og:title" content="Reya Lovenlight"></head><body>
+        <section id="original_header" class="images inner">
+            <div class="image_content profile">
+                      <img class="profile w-full" src="https://media.themoviedb.org/t/p/w300_and_h450_face/eAGODN8N4gRkGPhDK0kmrOj1Fz3.jpg" srcset="https://media.themoviedb.org/t/p/w300_and_h450_face/eAGODN8N4gRkGPhDK0kmrOj1Fz3.jpg 1x" alt="Reya Lovenlight">
+            </div>
+        </section>
+    <div class="social_links"><div><a class="social_link" title="Visit Instagram" href="https://instagram.com/reyalovenlight" target="_blank" rel="noopener"><span class="glyphicons_v2 instagram"></span></a></div><div><a class="social_link" href="https://www.themoviedb.org/login">x</a></div></div>
+  <h3><bdi>Personal Info</bdi></h3>
+  <section class="facts">
+    <p><strong><bdi>Known For</bdi></strong> Acting</p>
+    <p><strong><bdi>Known Credits</bdi></strong> 7</p>
+    <p><strong><bdi>Gender</bdi></strong> Female</p>
+      <p><strong><bdi>Adult Actor</bdi></strong> True</p>
+    <p class="full">
+      <strong><bdi>Birthday</bdi></strong>
+        January  1, 1974 (53 years old)
+    </p>
+    <p class="full"><strong><bdi>Place of Birth</bdi></strong> United States</p>
+      <details class="also_known_as" open>
+        <summary class="full false">
+          <strong><bdi>Also Known As</bdi></strong>
+        </summary>
+        <ul>
+            <li>-</li>
+        </ul>
+      </details>
+  </section>
+  <section class="content_score"><h4 class="flex" dir="auto">Content Score</h4></section>
+          <section>
+            <div class="title" dir="auto">
+              <h2 class="title"><a href="/person/${id}-reya-lovenlight">Reya Lovenlight</a></h2>
+            </div>
+          </section>
+        <section class="full_wrapper biography">
+          <h3 dir="auto">Biography</h3>
+          <div dir="auto" class="biography false">
+              <p>We don't have a biography for Reya Lovenlight.</p>
+          </div>
+        </section>
+${ld ? `<script type="application/ld+json">{"@context":"https://schema.org","@type":"Person","name":"Reya Lovenlight","url":"https://www.themoviedb.org/person/${id}-reya-lovenlight","birthDate":"1974-01-01","gender":"Female","image":"https://image.tmdb.org/t/p/w500/eAGODN8N4gRkGPhDK0kmrOj1Fz3.jpg","jobTitle":["Actor"],"sameAs":["https://www.imdb.com/name/nm16500325","https://www.wikidata.org/wiki/Q131383924"]}</script>` : ''}
+</body></html>`;
+
+// --- Pornhub fixture (cut from the real pornstar page, 31 Dec 2026) ---------------
+const phHtml = (kind = 'pornstar') => `<!DOCTYPE html><html><head><title>Reya Lovenlight Porn Videos - Verified Pornstar Profile &#124; Pornhub</title>
+    <link rel="canonical" href="https://www.pornhub.com/${kind}/reya-lovenlight" /></head><body>
+	<div class="withCover" itemscope itemtype="http://schema.org/Person">
+			<div id="avatarPicture">
+					                    <img id="getAvatar" src="https://ei.phncdn.com/(m=bLWsSeKlbyaT)(mh=ed5WQAFXnYBkvkAW)927247d6-39ca-40b9-aa78-8537b1831d22.jpg" class="jcrop-preview" alt="Reya Lovenlight"/>
+			</div>
+			<div class="coverImage">
+                                <img id="coverPictureDefault" src="https://evil.example.com/cover.jpg" width="100%" alt="Reya Lovenlight"/>
+							<h1 itemprop="name">
+								Reya Lovenlight							</h1>
+    	<div class="tooltipTrig infoBox videoViews" data-title="Video views: 14,564,740"><span class="big">14.6M</span></div>
+    	<div class="tooltipTrig infoBox subscribers" data-title="Subscribers: 10,089"><span class="big">10.1K</span></div>
+			</div>
+                        <section class="aboutMeSection sectionDimensions">
+                                                            <div class="title">About Reya Lovenlight</div>
+                                <div>
+                                    A grown woman. I do what I want.                                </div>
+                                                    </section>
+                                                    <div class="featuredIn">
+                                Featured in:
+                                                                <a href="/channels/aunt-judys-xxx" target="_blank">
+                                    Aunt Judys XXX</a>                                                                <a href="/channels/naughtyamerica" target="_blank">
+                                    Naughty America</a>                                                            </div>
+                                            <ul class="socialList js-highestChild">
+                                                                                        <li>
+                                    <a class="js-ckeckExternalSource" href="https://x.com/reyalovenlight" target="_blank" rel="nofollow">
+                                        <i class="ph-icon-twitterX js-checkExternalSourceTwitter"></i><span class="socialText js-checkExternalSourceTwitter">Twitter</span>
+                                    </a>
+                                </li>
+                                                        <li>
+                                <a href="https://www.tiktok.com/@www.tiktok.com/@reyalovenlight" class="js-ckeckExternalSource" target="_blank" rel="nofollow">
+                                    <svg class="social tiktokIcon js-checkExternalSourceTiktok" role="img"></svg><span class="socialText js-checkExternalSourceTiktok">Tiktok</span>
+                                </a>
+                            </li>
+                                                    </ul>
+                                    <div class="infoPiece"><span>Relationship status:</span>
+                    <span class="smallInfo">Single</span></div>
+                                                    <div class="infoPiece"><span>Born:</span>
+                    <span itemprop="birthDate" class="smallInfo">Jul 15, 1990</span></div>
+                                                                    <div class="infoPiece"><span>Gender:</span>
+                    <span itemprop="gender" class="smallInfo">Female</span></div>
+                                                    <div class="infoPiece"><span>Birth Place:</span>
+                    <span itemprop="birthPlace" class="smallInfo">United States of America</span></div>
+                                                                                    <div class="infoPiece"><span>Measurements:</span>
+                        <span class="smallInfo">34D-28-40</span></div>
+                                                                    <div class="infoPiece"><span>Height:</span>
+                        <span itemprop="height" class="smallInfo">5 ft 8 in (173 cm)</span></div>
+                                                    <div class="infoPiece"><span>Background:</span>
+                        <span class="smallInfo">American</span></div>
+                                                    <div class="infoPiece"><span>Hair Color:</span>
+                        <span class="smallInfo">Blonde</span></div>
+		<div class="showingCounter pornstarVideosCounter">
+			Showing 1-12 of 27		</div>
+</div></body></html>`;
+
 const stub = http.createServer((req, res) => {
   const url = new URL(req.url || '/', 'http://stub');
   res.setHeader('content-type', 'text/html');
@@ -404,6 +505,19 @@ const stub = http.createServer((req, res) => {
     return;
   }
   if (url.pathname.startsWith('/person.rme/')) return res.end(iafdHtml());
+  // TMDB answers its browser check with 403 once it has seen a few requests.
+  if (url.pathname === '/person/403') {
+    res.statusCode = 403;
+    return res.end('<html><head><title>Just a moment...</title></head></html>');
+  }
+  if (url.pathname === '/person/5142586') {
+    res.writeHead(301, { location: '/person/5142586-reya-lovenlight' });
+    return res.end();
+  }
+  if (url.pathname.startsWith('/person/')) return res.end(tmdbHtml());
+  if (url.pathname === '/pornstar/reya-lovenlight') return res.end(phHtml());
+  if (url.pathname === '/model/reya-lovenlight') return res.end(phHtml('model'));
+  if (url.pathname.startsWith('/pornstar/')) return res.end('<html><head><link rel="canonical" href="https://www.pornhub.com/pornstars" /></head><body><h1>Pornstars</h1></body></html>');
   if (url.pathname.startsWith('/boobs/')) return res.end(boobHtml());
   if (url.pathname.startsWith('/actor/')) return res.end(afdbHtml());
   if (url.pathname === '/Veronica-Da-Souza/') return res.end(epsHtml());
@@ -453,7 +567,7 @@ const stub = http.createServer((req, res) => {
 });
 await new Promise<void>((resolve) => stub.listen(0, '127.0.0.1', resolve));
 stubPort = (stub.address() as any).port;
-for (const key of ['IAFD', 'BOOBPEDIA', 'AFDB', 'EUROPORNSTAR', 'PORNTEENGIRL', 'EUROBABEINDEX', 'BABEPEDIA', 'INDEXXX', 'PORNPICS', 'METART', 'METARTMAGAZINE', 'AUNTMIA', 'TIKTOK']) process.env[`WEBSRC_${key}_BASE`] = `http://127.0.0.1:${stubPort}`;
+for (const key of ['IAFD', 'BOOBPEDIA', 'AFDB', 'EUROPORNSTAR', 'PORNTEENGIRL', 'EUROBABEINDEX', 'BABEPEDIA', 'INDEXXX', 'PORNPICS', 'METART', 'METARTMAGAZINE', 'AUNTMIA', 'TMDB', 'PORNHUB', 'TIKTOK']) process.env[`WEBSRC_${key}_BASE`] = `http://127.0.0.1:${stubPort}`;
 
 // Instagram is read through gallery-dl with a session cookie: a stand-in
 // downloader answers from fixtures, and records the arguments it was given.
@@ -502,7 +616,9 @@ const { db } = await import('../db/index.js');
 const { creators } = await import('../routes/creators.js');
 const { media } = await import('../routes/media.js');
 const { setAdultUnlock } = await import('../auth.js');
-const { parseWebUrl, parseSavedPage, WEB_SOURCES } = await import('../websources.js');
+const { parseWebUrl, parseSavedPage, savedPageOnly, WEB_SOURCES } = await import('../websources.js');
+// What the browser sends of a saved page (the client module, loaded by path: it sits outside the server tree).
+const { slimHtml } = (await import(path.resolve(process.cwd(), 'client/src/savedPage.ts'))) as { slimHtml: (html: string) => string };
 
 let failed = 0;
 let passed = 0;
@@ -664,7 +780,7 @@ try {
 expect("a saved page of another profile is refused", /not the Babepedia page/.test(otherPage));
 let notSaved = '';
 try {
-  parseSavedPage('iafd', IAFD_URL, iafdHtml());
+  parseSavedPage('boobpedia', BOOB_URL, boobHtml());
 } catch (e: any) {
   notSaved = String(e?.message);
 }
@@ -811,6 +927,95 @@ expect('the new sources are listed in priority order under their profile URLs, w
 const ppMissing = await call('POST', `/api/creators/${dianaC}/performer/web/preview`, { adult: 1, body: { source: 'pornpics', url: 'https://www.pornpics.com/?q=zzqqxx' } });
 const maMissing = await call('POST', `/api/creators/${dianaC}/performer/web/preview`, { adult: 1, body: { source: 'metart', url: 'https://www.metart.com/model/no-such-model' } });
 expect('a PornPics search with no results and an unknown MetArt model are errors, not profiles', ppMissing.status >= 400 && ppMissing.status !== 409 && maMissing.status >= 400 && maMissing.status !== 409);
+
+// --- TMDB --------------------------------------------------------------------------
+const TMDB_URL = 'https://www.themoviedb.org/person/5142586-reya-lovenlight';
+const tmdbUrlRef = parseWebUrl('tmdb', TMDB_URL)!;
+expect(
+  'TMDB: a person URL validates under its numeric id, with or without the name, and nothing else does',
+  JSON.stringify(tmdbUrlRef) === JSON.stringify({ id: '5142586', url: TMDB_URL }) &&
+    parseWebUrl('tmdb', 'https://themoviedb.org/person/5142586?language=sv-SE')?.url === 'https://www.themoviedb.org/person/5142586' &&
+    parseWebUrl('tmdb', 'https://www.themoviedb.org/movie/5142586-x') === null &&
+    parseWebUrl('tmdb', 'https://www.themoviedb.org/person/abc') === null &&
+    parseWebUrl('tmdb', 'https://evil.example.com/person/5142586') === null,
+);
+const tmdbMeta = WEB_SOURCES.tmdb.parse(tmdbHtml(), tmdbUrlRef);
+expect(
+  'TMDB: name, birthday, birthplace, gender, credits and the links it keeps',
+  tmdbMeta?.name === 'Reya Lovenlight' && tmdbMeta.born === '1974-01-01' && tmdbMeta.birthplace === 'United States' && tmdbMeta.gender === 'Female' && tmdbMeta.extras.credits === '7' && tmdbMeta.counts.movies === 7 && tmdbMeta.extras.professions === 'Acting' &&
+    JSON.stringify(tmdbMeta.sites.map((x) => x.name)) === JSON.stringify(['IMDb', 'Wikidata', 'Instagram']),
+);
+expect('TMDB: the picture is the original on the image CDN; no alias and no biography are invented', tmdbMeta?.image_url === 'https://image.tmdb.org/t/p/original/eAGODN8N4gRkGPhDK0kmrOj1Fz3.jpg' && tmdbMeta.aliases.length === 0 && tmdbMeta.bio === null);
+const tmdbPlain = WEB_SOURCES.tmdb.parse(tmdbHtml('5142586', false), tmdbUrlRef);
+expect('TMDB: a page without its structured data still gives the profile', tmdbPlain?.born === '1974-01-01' && tmdbPlain.gender === 'Female' && tmdbPlain.image_url === tmdbMeta?.image_url && tmdbPlain.sites.length === 1);
+expect("TMDB: another person's page and the browser check are no profile", WEB_SOURCES.tmdb.parse(tmdbHtml('99'), tmdbUrlRef) === null && WEB_SOURCES.tmdb.parse('<html><head><title>Just a moment...</title></head></html>', tmdbUrlRef) === null);
+const tmdbC = seed('reya.tmdb', 1, '');
+const tmdbPreview = await call('POST', `/api/creators/${tmdbC}/performer/web/preview`, { adult: 1, body: { source: 'tmdb', url: 'https://www.themoviedb.org/person/5142586' } });
+expect('TMDB: a preview fetches the page, following the redirect to the named URL', tmdbPreview.status === 200 && tmdbPreview.j?.candidate?.name === 'Reya Lovenlight');
+const tmdbBlocked = await call('POST', `/api/creators/${tmdbC}/performer/web/preview`, { adult: 1, body: { source: 'tmdb', url: 'https://www.themoviedb.org/person/403' } });
+expect('TMDB: a refused request answers 409 and asks for a saved page', tmdbBlocked.status === 409 && /save the page/.test(tmdbBlocked.j?.error ?? ''));
+const tmdbSaved = await call('POST', `/api/creators/${tmdbC}/performer/web/preview`, { adult: 1, body: { source: 'tmdb', url: TMDB_URL, html: slimHtml(tmdbHtml()) } });
+const tmdbSavedOther = await call('POST', `/api/creators/${tmdbC}/performer/web/preview`, { adult: 1, body: { source: 'tmdb', url: TMDB_URL, html: tmdbHtml('99') } });
+expect('TMDB: a saved page is read with its structured data kept, and only for its own profile', tmdbSaved.status === 200 && tmdbSaved.j?.candidate?.sites === 3 && tmdbSavedOther.status >= 400);
+expect('a source that is tried with a request first does not carry the saved-page flag', savedPageOnly('babepedia') && !savedPageOnly('tmdb') && !savedPageOnly('iafd') && !savedPageOnly('boobpedia'));
+
+// --- IAFD from a saved page ----------------------------------------------------------
+const iafdSaved = (head: string) => iafdHtml().replace('</title>', `</title>${head}`);
+let iafdBare = '';
+try {
+  parseSavedPage('iafd', IAFD_URL, iafdHtml());
+} catch (e: any) {
+  iafdBare = String(e?.message);
+}
+expect(
+  'IAFD: a saved page is accepted when it names the profile as canonical or og:url, and refused otherwise',
+  parseSavedPage('iafd', IAFD_URL, iafdSaved(`<link rel="canonical" href="${IAFD_URL}">`)).name === 'Veronica Da Souza' &&
+    parseSavedPage('iafd', IAFD_URL, iafdSaved(`<meta property="og:url" content="${IAFD_URL}">`)).image_url !== null &&
+    /not the IAFD page/.test(iafdBare),
+);
+
+// A saved page is an upload: no input may make a parser run long.
+const hostile = (unit: string) => `<html><body><h1>Name</h1>${unit.repeat(Math.ceil(1_000_000 / unit.length))}`;
+let slowest = 0;
+for (const key of ['iafd', 'tmdb', 'babepedia', 'indexxx']) {
+  const def = WEB_SOURCES[key];
+  const ref = { id: 'x', url: `https://${[...def.hosts][0]}/x` };
+  for (const unit of ['<h1>', '<', '<script', '<style>', '<a ', '<a href="/distrib.rme/', '<a href="https://', '<img ', '<link ', '<br ', '&']) {
+    const t0 = Date.now();
+    def.parse(hostile(unit), ref);
+    def.savedPageMatches?.(hostile(unit), ref);
+    slowest = Math.max(slowest, Date.now() - t0);
+  }
+}
+expect(`a 1 MB page built to stall a saved-page parser is read in under two seconds (slowest ${slowest} ms)`, slowest < 2000);
+
+// --- Pornhub -------------------------------------------------------------------------
+const PH_URL = 'https://www.pornhub.com/pornstar/reya-lovenlight';
+const phRef = parseWebUrl('pornhub', PH_URL)!;
+expect(
+  'Pornhub: pornstar and model URLs validate, on a language edition too; a video URL does not',
+  JSON.stringify(phRef) === JSON.stringify({ id: 'reya-lovenlight', url: PH_URL }) &&
+    JSON.stringify(parseWebUrl('pornhub', 'https://de.pornhub.com/model/Some_One/videos')) === JSON.stringify({ id: 'model/some_one', url: 'https://www.pornhub.com/model/some_one' }) &&
+    parseWebUrl('pornhub', 'https://www.pornhub.com/view_video.php?viewkey=1') === null &&
+    parseWebUrl('pornhub', 'https://pornhub.com.evil.example.com/pornstar/x') === null,
+);
+const phMeta = WEB_SOURCES.pornhub.parse(phHtml(), phRef);
+expect(
+  'Pornhub: name, an abbreviated birthday as a full date, origin, body and counts',
+  phMeta?.name === 'Reya Lovenlight' && phMeta.born === '1990-07-15' && phMeta.birthplace === 'United States of America' && phMeta.nationality === 'American' && phMeta.gender === 'Female' && phMeta.extras.measurements === '34D-28-40' && phMeta.extras.hair === 'Blonde' &&
+    phMeta.extras.followers === '10089' && phMeta.counts.scenes === 27 && phMeta.bio === 'A grown woman. I do what I want.',
+);
+expect(
+  'Pornhub: channels, social links with the doubled TikTok prefix repaired, and only pictures on its own CDN',
+  JSON.stringify(phMeta?.studios) === JSON.stringify(['Aunt Judys XXX', 'Naughty America']) &&
+    JSON.stringify(phMeta?.sites) === JSON.stringify([{ name: 'Twitter', url: 'https://x.com/reyalovenlight' }, { name: 'Tiktok', url: 'https://www.tiktok.com/@reyalovenlight' }]) &&
+    JSON.stringify(phMeta?.image_urls) === JSON.stringify(['https://ei.phncdn.com/(m=bLWsSeKlbyaT)(mh=ed5WQAFXnYBkvkAW)927247d6-39ca-40b9-aa78-8537b1831d22.jpg']),
+);
+expect('Pornhub: a page that moved to /model/ is stored under the URL the page names', WEB_SOURCES.pornhub.parse(phHtml('model'), phRef)?.source_url === 'https://www.pornhub.com/model/reya-lovenlight');
+const phC = seed('reya.ph', 1, '');
+const phPreview = await call('POST', `/api/creators/${phC}/performer/web/preview`, { adult: 1, body: { source: 'pornhub', url: PH_URL } });
+const phMissing = await call('POST', `/api/creators/${phC}/performer/web/preview`, { adult: 1, body: { source: 'pornhub', url: 'https://www.pornhub.com/pornstar/nobody-here' } });
+expect('Pornhub: a preview fetches the page; a name that only gives the pornstar list is an error', phPreview.status === 200 && phPreview.j?.candidate?.name === 'Reya Lovenlight' && phMissing.status >= 400 && phMissing.status !== 409);
 
 // --- AuntMia ---------------------------------------------------------------------
 const AM_URL = 'https://www.auntmia.com/models/Eliana';
