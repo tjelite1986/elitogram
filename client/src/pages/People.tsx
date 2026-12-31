@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { post } from '../api';
 import { Icon } from '../icons';
-import { Avatar, Sentinel, errorText, instagramAppUrl, useConfirm, useInfinite, usePageTitle, useSession, useToast } from '../ui';
+import { Avatar, Sentinel, errorText, instagramAppUrl, outLink, useConfirm, useInfinite, usePageTitle, useSession, useToast } from '../ui';
 
 interface CreatorRow {
   id: number;
@@ -206,7 +206,7 @@ export function People() {
                 {card(c)}
               </Link>
               {c.instagram && (
-                <a className="person-open" href={instagramAppUrl(c.instagram)} target="_blank" rel="noreferrer noopener" aria-label={`Open @${c.instagram} in Instagram`} title={`Open @${c.instagram} in Instagram`}>
+                <a className="person-open" {...outLink(instagramAppUrl(c.instagram))} aria-label={`Open @${c.instagram} in Instagram`} title={`Open @${c.instagram} in Instagram`}>
                   <Icon name="external" />
                 </a>
               )}

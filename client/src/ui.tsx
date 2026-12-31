@@ -235,6 +235,16 @@ function instagramMediaId(shortcode: string): string | null {
   return id.toString();
 }
 
+/**
+ * Anchor attributes for an outside link. A link that launches an app must
+ * navigate in place: opened in a new tab, an installed PWA hands it to a
+ * browser view, which loads the web fallback instead of starting the app.
+ */
+export function outLink(url: string): { href: string; target?: string; rel: string } {
+  const href = appUrl(url);
+  return href.startsWith('intent:') ? { href, rel: 'noreferrer noopener' } : { href, target: '_blank', rel: 'noreferrer noopener' };
+}
+
 /** A link that opens an Instagram profile, in the app on Android. */
 export function instagramAppUrl(account: string): string {
   return appUrl(`https://www.instagram.com/${encodeURIComponent(account)}/`);
