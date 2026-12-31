@@ -208,6 +208,17 @@ function imageUrlOf(raw: string, base: URL): string | null {
   }
 }
 
+/** True for a TheNude picture URL that is page decoration rather than a picture of the model. */
+export function isSiteChromeImage(url: string): boolean {
+  let pathname: string;
+  try {
+    pathname = new URL(url).pathname;
+  } catch {
+    return true;
+  }
+  return /\/templates\//i.test(pathname) || /\.(png|gif)$/i.test(pathname);
+}
+
 function imageUrlsOf(html: string, pageUrl: URL): string[] {
   const out: string[] = [];
   const push = (raw: string | null | undefined) => {
@@ -216,6 +227,11 @@ function imageUrlsOf(html: string, pageUrl: URL): string[] {
     if (!url || out.includes(url)) return;
     if (/\.(jpe?g|png|webp|gif|avif)(\?|#|$)/i.test(url) === false && !url.includes('/img/')) return;
     if (/(logo|icon|sprite|blank|pixel|spacer|banner|button)/i.test(url)) return;
+    // Site chrome, not the model: the template's own graphics (the strap
+    // line, which used to become the poster) and every PNG/GIF on the page
+    // (country flags, rank medals, RTA and safe-browsing badges). The
+    // model's pictures are JPEGs under /models/.
+    if (isSiteChromeImage(url)) return;
     out.push(url);
   };
   const og = /<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i.exec(html) || /<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i.exec(html);

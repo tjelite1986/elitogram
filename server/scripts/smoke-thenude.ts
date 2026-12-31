@@ -64,6 +64,10 @@ const eufratHtml = () => `<html><head><title>Eufrat nude aka Eufrat A &amp; Jana
 <li>X-ART (Eufrat)</li>
 </ul>
 <img src="http://127.0.0.1:${stubPort}/img/e2.jpg">
+<img src="http://127.0.0.1:${stubPort}/templates/beta/images/strap-line-trans.png?ver=1549890977">
+<img src="http://127.0.0.1:${stubPort}/img/flags/gb.gif">
+<img src="http://127.0.0.1:${stubPort}/img/rta.png">
+<img src="http://127.0.0.1:${stubPort}/templates/beta/img/promo.jpg">
 <img src="http://127.0.0.1:${stubPort}/img/not-image.jpg">
 </body></html>`;
 
@@ -207,6 +211,7 @@ expect('the THENUDE biography wins over the other bios', !!meta?.bio && meta.bio
 expect('cover counts land in extras', meta?.extras.covers === '1433' && meta?.extras.photosets === '991' && meta?.extras.videos === '442');
 expect('studios come from the Model Pages list', !!meta && meta.studios.includes('METART') && meta.studios.includes('FEMJOY'));
 expect('image URLs are collected, poster first', !!meta && meta.image_urls.length >= 2 && meta.image_urls[0].includes('/img/e1.jpg'));
+expect('site chrome (template graphics, PNG and GIF) is never collected', !!meta && !meta.image_urls.some((u) => /templates|\.png|\.gif/.test(u)));
 
 const favRows = parseThenudeFavouritesHtml(favouritesHtml());
 expect('the favourites fixture parses 5 rows', favRows.length === 5);
