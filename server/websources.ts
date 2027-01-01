@@ -1,7 +1,7 @@
 /**
  * Web performer sources: IAFD, Boobpedia, Adult Film Database,
- * EuroPornstar, PornTeenGirl, Eurobabeindex, Babepedia, Indexxx, AuntMia and
- * TikTok --
+ * EuroPornstar, PornTeenGirl, Eurobabeindex, Babepedia, Indexxx, AuntMia,
+ * BabesAndStars, IAmXXX and TikTok --
  * performer profile pages the editor links by pasting the profile URL,
  * exactly like TheNude (server/thenude.ts).
  *
@@ -90,6 +90,12 @@ export interface WebGalleryPage {
   /** ISO date the set was published, when the page states one. */
   date: string | null;
   image_urls: string[];
+  /**
+   * The performers the set's own page names, when it names any (the
+   * import-from-link flow finds or creates their profiles from this).
+   * Each id is the performer's slug on the source, name as printed.
+   */
+  performers?: { id: string; name: string }[];
 }
 
 export const MAX_GALLERIES = 40;
@@ -1571,6 +1577,185 @@ const auntmia: WebSourceDef = {
   },
 };
 
+/** "Kristina Fey" -> "kristina-fey": how the gallery sites spell a name in a URL. */
+const slugOfName = (name: string): string =>
+  name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+
+/**
+ * A page's full-size picture sequence, grouped by the folder pair the
+ * pictures share (match groups 1 and 2 are the folder, 3 the number): a
+ * set page also shows other sets (one preview each), so the set itself
+ * is the largest group. Its matches come back in numbered order.
+ */
+function largestNumberedGroup(matches: Iterable<RegExpMatchArray>): RegExpMatchArray[] {
+  const groups = new Map<string, Map<number, RegExpMatchArray>>();
+  for (const m of matches) {
+    const key = `${m[1]}/${m[2]}`;
+    if (!groups.has(key)) groups.set(key, new Map());
+    groups.get(key)!.set(Number(m[3]), m);
+  }
+  let best: Map<number, RegExpMatchArray> | null = null;
+  for (const g of groups.values()) if (!best || g.size > best.size) best = g;
+  if (!best) return [];
+  return [...best.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([, m]) => m)
+    .slice(0, MAX_GALLERY_IMAGES);
+}
+
+// BabesAndStars: https://www.babesandstars.com/k/<slug>/ -- a gallery index
+// per performer; one set is /k/<slug>/<code>/, and the set's page carries
+// its pictures at full size under /galleries/<a>/<b>/<NN>.jpg, next to a
+// 460x preview and a t thumbnail of each (only the bare numbered files are
+// the set). The set's title names the performer before its first colon.
+const BAS_HOSTS = new Set(['www.babesandstars.com']);
+const basSlug = (v: string): string | null => (/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(v) && v.length <= 100 ? v : null);
+function basProfileRef(u: URL | null): WebRef | null {
+  const m = u ? /^\/k\/([a-z0-9][a-z0-9-]{0,99})\/?$/.exec(u.pathname) : null;
+  const id = m ? basSlug(m[1].toLowerCase()) : null;
+  return id ? { id, url: `https://www.babesandstars.com/k/${id}/` } : null;
+}
+function basGalleryRef(u: URL | null): WebRef | null {
+  const m = u ? /^\/k\/([a-z0-9][a-z0-9-]{0,99})\/([a-z0-9]{3,12})\/?$/i.exec(u.pathname) : null;
+  if (!m) return null;
+  const slug = basSlug(m[1].toLowerCase());
+  if (!slug) return null;
+  const code = m[2].toLowerCase();
+  // The set id joins slug and code: it keys the downloaded post, so the
+  // same set is never stored twice, whoever's profile it came from.
+  return { id: `${slug}--${code}`, url: `https://www.babesandstars.com/k/${slug}/${code}/` };
+}
+const babesandstars: WebSourceDef = {
+  key: 'babesandstars',
+  label: 'BabesAndStars',
+  hosts: BAS_HOSTS,
+  parseUrl(raw) {
+    return basProfileRef(urlOf(raw, BAS_HOSTS));
+  },
+  parse(html, ref) {
+    const h1 = /<h1[^>]*\bid="bas-profile-name"[^>]*>([^<]{1,160})<\/h1>/i.exec(html)?.[1];
+    const titleName = /<title>([^<]{1,200})<\/title>/i.exec(html)?.[1]?.replace(/\s+Porn Pics.*$/i, '');
+    const name = clean(h1 ?? titleName, 120);
+    // The page must be this performer's own index, not another's.
+    if (!name || slugOfName(name) !== ref.id) return null;
+    const meta = emptyMeta(ref, name);
+    const og = /<meta[^>]{0,200}?\bproperty="og:image"[^>]{0,200}?\bcontent="([^"<>]{1,500})"/i.exec(html)?.[1];
+    meta.image_url = og ? ownImageUrl(og, ref.url, BAS_HOSTS) : null;
+    if (meta.image_url) meta.image_urls.push(meta.image_url);
+    for (const m of html.matchAll(/<a\s{1,10}href="(\/k\/[a-z0-9-]{1,100}\/[a-z0-9]{3,12}\/)"[^<>]{0,200}>\s{0,20}<img\b[^<>]{0,600}?\bsrc="([^"<>]{1,400})"[^<>]{0,600}?\balt="([^"<>]{1,300})"/gi)) {
+      if (meta.galleries.length >= MAX_GALLERIES) break;
+      const url = absUrl(m[1], ref.url);
+      const title = clean(m[3], 200);
+      if (!url || !title || !url.startsWith(ref.url)) continue;
+      if (meta.galleries.some((g) => g.url === url)) continue;
+      meta.galleries.push({ title, url, thumb: ownImageUrl(m[2], ref.url, BAS_HOSTS) });
+    }
+    return meta;
+  },
+  gallery: {
+    parseUrl(raw) {
+      return basGalleryRef(urlOf(raw, BAS_HOSTS));
+    },
+    parse(html, ref) {
+      const canonical = urlOf(canonicalHref(html) ?? '', BAS_HOSTS);
+      const own = canonical ? basGalleryRef(canonical) : null;
+      if (!own || own.id !== ref.id) return null;
+      const title = clean(/<title>([^<]{1,400})<\/title>/i.exec(html)?.[1]?.replace(/\s*-\s*BabesAndStars\.com\s*$/i, ''), 300);
+      if (!title) return null;
+      const image_urls = largestNumberedGroup(html.matchAll(/(?:https:\/\/www\.babesandstars\.com)?\/galleries\/(\d{1,8})\/(\d{1,8})\/(\d{2,3})\.jpg/gi)).map(
+        (m) => `https://www.babesandstars.com/galleries/${m[1]}/${m[2]}/${m[3]}.jpg`,
+      );
+      if (!image_urls.length) return null;
+      const [slug] = ref.id.split('--');
+      const namePart = title.split(':')[0];
+      const performers = slug && namePart && slugOfName(namePart) === slug ? [{ id: slug, name: clean(namePart, 120)! }] : [];
+      return { id: ref.id, url: own.url, title, date: null, image_urls, performers };
+    },
+  },
+};
+
+// IAmXXX: https://www.iamxxx.com/<slug>/ -- a model index per performer.
+// A post page (a long descriptive slug) carries the scene's stills on the
+// CDN under /photos/<hash>/<a>/<b>/<NN>.jpg -- the hash differs per
+// picture, the <a>/<b> pair is the set -- and names its models in
+// "model chip" links. Categories are root paths too, so a profile slug
+// must look like a person's name (one or two hyphenated words, short)
+// and a post slug never does.
+const IAM_HOSTS = new Set(['www.iamxxx.com', 'iamxxx.com']);
+const IAM_IMG_HOSTS = new Set(['cdn.iamxxx.com']);
+const iamNameSlug = (v: string): string | null => (/^[a-z0-9]+(?:-[a-z0-9]+){1,2}$/.test(v) && v.length <= 40 ? v : null);
+function iamProfileRef(u: URL | null): WebRef | null {
+  const m = u ? /^\/([a-z0-9][a-z0-9-]{0,60})\/?$/.exec(u.pathname) : null;
+  const id = m ? iamNameSlug(m[1].toLowerCase()) : null;
+  return id ? { id, url: `https://www.iamxxx.com/${id}/` } : null;
+}
+function iamPostRef(u: URL | null): WebRef | null {
+  const m = u ? /^\/([a-z0-9][a-z0-9-]{0,220})\/?$/.exec(u.pathname) : null;
+  if (!m) return null;
+  const id = m[1].toLowerCase();
+  if (id.length < 20 || (id.match(/-/g) ?? []).length < 2 || iamNameSlug(id)) return null;
+  return { id, url: `https://www.iamxxx.com/${id}/` };
+}
+const iamxxx: WebSourceDef = {
+  key: 'iamxxx',
+  label: 'IAmXXX',
+  hosts: IAM_HOSTS,
+  parseUrl(raw) {
+    return iamProfileRef(urlOf(raw, IAM_HOSTS));
+  },
+  parse(html, ref) {
+    const rawTitle = /<title>([^<]{1,200})<\/title>/i.exec(html)?.[1] ?? '';
+    const name = clean(
+      rawTitle
+        .replace(/\s*-\s*IamXXX\.com\s*$/i, '')
+        .replace(/\s+Porn Pics\s*$/i, ''),
+      120,
+    );
+    if (!name || slugOfName(name) !== ref.id) return null;
+    const meta = emptyMeta(ref, name);
+    const og = /<meta[^>]{0,200}?\bproperty="og:image"[^>]{0,200}?\bcontent="([^"<>]{1,500})"/i.exec(html)?.[1];
+    meta.image_url = og ? ownImageUrl(og, ref.url, IAM_IMG_HOSTS) : null;
+    if (meta.image_url) meta.image_urls.push(meta.image_url);
+    for (const m of html.matchAll(/<a\s{1,10}href="(\/[a-z0-9-]{20,220}\/)"[^<>]{0,200}>\s{0,20}<img\b[^<>]{0,600}?\bdata-src="([^"<>]{1,400})"[^<>]{0,600}?\balt="([^"<>]{1,300})"/gi)) {
+      if (meta.galleries.length >= MAX_GALLERIES) break;
+      const url = absUrl(m[1], ref.url);
+      const title = clean(m[3], 200);
+      if (!url || !title || !iamPostRef(urlOf(url, IAM_HOSTS))) continue;
+      if (meta.galleries.some((g) => g.url === url)) continue;
+      meta.galleries.push({ title, url, thumb: ownImageUrl(m[2], ref.url, IAM_IMG_HOSTS) });
+    }
+    return meta;
+  },
+  gallery: {
+    parseUrl(raw) {
+      return iamPostRef(urlOf(raw, IAM_HOSTS));
+    },
+    parse(html, ref) {
+      const canonical = urlOf(canonicalHref(html) ?? '', IAM_HOSTS);
+      const own = canonical ? iamPostRef(canonical) : null;
+      if (!own || own.id !== ref.id) return null;
+      const title = clean(/<title>([^<]{1,400})<\/title>/i.exec(html)?.[1]?.replace(/\s*-\s*IamXXX\.com\s*$/i, ''), 300);
+      if (!title) return null;
+      // The page's models, named by its own chips -- never guessed from
+      // the title: a post without chips names nobody.
+      const performers: { id: string; name: string }[] = [];
+      for (const m of html.matchAll(/<a\s{1,10}class="gallery-chip model-chip"\s{1,10}href="\/([a-z0-9-]{1,60})\/"[^<>]{0,200}?>(?:<img\b[^<>]{0,400}?>)?\s{0,10}([^<]{1,120})/gi)) {
+        const id = iamNameSlug(m[1].toLowerCase());
+        const name = clean(m[2], 120);
+        if (id && name && slugOfName(name) === id && !performers.some((p) => p.id === id)) performers.push({ id, name });
+      }
+      // An IAmXXX picture's URL carries its own hash, so the page's own
+      // URLs are kept, not rebuilt from the folder.
+      const image_urls = largestNumberedGroup(html.matchAll(/https:\/\/cdn\.iamxxx\.com\/photos\/[a-f0-9]{32}\/(\d{1,8})\/(\d{1,8})\/(\d{2,3})\.jpg/gi)).map((m) => m[0]);
+      if (!image_urls.length) return null;
+      return { id: ref.id, url: own.url, title, date: null, image_urls, performers };
+    },
+  },
+};
+
 // TMDB: https://www.themoviedb.org/person/<id>-<slug>. The page answers a
 // plain request, but the site puts a browser check in front of it after a
 // few of them, so a page saved in the editor's browser is accepted too.
@@ -1785,6 +1970,8 @@ export const WEB_SOURCES: Record<string, WebSourceDef> = {
   metart,
   metartmagazine,
   auntmia,
+  babesandstars,
+  iamxxx,
   tmdb,
   pornhub,
   instagram,
