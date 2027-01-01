@@ -1664,6 +1664,7 @@ function PerformerDialog({ c, linked, initialSource, onClose, onDone }: { c: Cre
   // A source that refuses server requests answers 409: the dialog then
   // asks for the page as saved in the editor's own browser.
   const [needsPage, setNeedsPage] = useState(false);
+  const [pageDrag, setPageDrag] = useState(false);
   const [savedPage, setSavedPage] = useState<SavedPage | null>(null);
   const toast = useToast();
 
@@ -1921,7 +1922,26 @@ function PerformerDialog({ c, linked, initialSource, onClose, onDone }: { c: Cre
                 For performers ThePornDB does not carry, or as an extra source next to it. The server fetches and parses the page; nothing is stored until you confirm. Each source is stored separately and never overwrites another source's values.
               </p>
               {needsPage && (
-                <label style={{ marginTop: 12, display: 'block' }}>
+                <label
+                  style={{
+                    marginTop: 12,
+                    display: 'block',
+                    padding: pageDrag ? 10 : 0,
+                    border: pageDrag ? '2px dashed var(--accent, #6ea8fe)' : '2px dashed transparent',
+                    borderRadius: 8,
+                  }}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setPageDrag(true);
+                  }}
+                  onDragLeave={() => setPageDrag(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setPageDrag(false);
+                    const file = e.dataTransfer.files?.[0];
+                    if (file && !busy) void previewSavedPage(file);
+                  }}
+                >
                   <span className="label">Saved {sourceNameOf(linkSource)} page (.html or .mhtml)</span>
                   <input
                     type="file"
@@ -1934,7 +1954,7 @@ function PerformerDialog({ c, linked, initialSource, onClose, onDone }: { c: Cre
                     }}
                   />
                   <span className="hint" style={{ display: 'block', marginTop: 4 }}>
-                    {sourceNameOf(linkSource)} only answers a real browser. Open the profile URL above in your browser, save the page (Chrome: menu → Download page) and choose the saved file here.
+                    {sourceNameOf(linkSource)} only answers a real browser, so this one file is still uploaded by hand: open the profile in your browser, save the page as .mhtml or a complete page (Chrome: menu → Save page / Download page), then drop the saved file here or choose it above.
                   </span>
                 </label>
               )}
