@@ -9,12 +9,13 @@
  * checked as source strings, the production build is the real proof).
  * G1/G4 -- EuroPornstar and MetArt Magazine picture sets save through
  * both flows (web import and per-profile download), full size only,
- * one post per set, re-import a no-op. G2/G3/G5 are canaries: those
- * sources deliberately have NO gallery adapter -- PornTeenGirl hosts
- * no sets (its tiles link out to affiliates), EuroBabeIndex galleries
- * live on third-party TGP hosts outside the source's host binding, and
- * MetArt's API serves no reachable full-size photo (only a 213x320
- * thumbnail), so a set adapter would break the full-size rule.
+ * one post per set, re-import a no-op. G2/G3/G5 were canaries in this
+ * batch (no gallery adapters, for the reasons in the batch report);
+ * the completion batch, ordered later the same day, built them --
+ * PornTeenGirl as a resolver onto the MetArt network,
+ * EuroBabeIndex as a guarded generic TGP importer, and MetArt behind
+ * a member session -- so the canaries below now assert the adapters
+ * exist, and smoke-completion.ts carries their behaviour.
  * Fixtures are modelled on the real pages (checked against them
  * 1 Jan 2027); route flows run against local stub servers via the
  * WEBSRC_<KEY>_BASE overrides, so nothing leaves the machine.
@@ -240,10 +241,10 @@ expect(
 );
 expect('MetArt Magazine: the performer comes from the page’s model link', mamPage?.performers?.[0]?.id === 'abbie-chan' && mamPage?.performers?.[0]?.name === 'Abbie Chan');
 
-// --- G2/G3/G5 canaries: deliberately no gallery adapter ------------------------------------------------------
-expect('PornTeenGirl has no set adapter (it hosts no sets; its tiles link out)', !WEB_SOURCES.pornteengirl.gallery);
-expect('EuroBabeIndex has no set adapter (its galleries live on third-party hosts)', !WEB_SOURCES.eurobabeindex.gallery);
-expect('MetArt has no set adapter (its API serves no reachable full-size photo)', !WEB_SOURCES.metart.gallery);
+// --- G2/G3/G5: built by the completion batch (superseded canaries; behaviour in smoke-completion.ts) ------------
+expect('PornTeenGirl has the resolver adapter (its tiles route to the MetArt network)', !!WEB_SOURCES.pornteengirl.gallery);
+expect('EuroBabeIndex has the hosted-TGP adapter (guarded generic fetch)', !!WEB_SOURCES.eurobabeindex.gallery);
+expect('MetArt has the network-API adapter (member session for full sizes)', !!WEB_SOURCES.metart.gallery);
 
 // --- App under test -------------------------------------------------------------------------------------------
 const USERS: Record<string, any> = {
