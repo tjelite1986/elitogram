@@ -265,6 +265,9 @@ button.tile { border: 0; padding: 0; cursor: pointer; font: inherit; }
 /* ---------- People ---------- */
 .people { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 16px 12px; padding: 12px; }
 .people-cols { margin-top: 8px; gap: 6px; flex-wrap: wrap; font-size: 13px; }
+.explore-controls { gap: 6px; margin: 10px 0 2px; align-items: center; }
+.explore-controls .row { gap: 6px; }
+.explore-controls .btn.small { min-height: 36px; }
 .people-cols .btn.small { min-width: 36px; min-height: 36px; }
 .person { display: grid; gap: 3px; min-width: 0; align-content: start; }
 .person-pic { position: relative; display: block; aspect-ratio: 1 / 1; border-radius: 12px; overflow: hidden; background: var(--bg-2); margin-bottom: 3px; }

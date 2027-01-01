@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { get, type Post } from '../api';
+import { exploreApiQuery, explorePageQuery, parseExploreFilters } from '../exploreQuery';
 import { FeedViewer } from '../components/FeedViewer';
 import { PostCard } from '../components/PostCard';
 import { Icon } from '../icons';
@@ -26,9 +27,13 @@ export function ExploreFeed() {
   const { id } = useParams();
   const anchorId = Number(id);
   const [params] = useSearchParams();
-  const q = params.get('q') ?? '';
+  // The grid's full filter set (search, hashtag, kind, orientation) rides
+  // in the URL and drives this view too, so the feed shows exactly the
+  // posts the grid showed, in the same order.
+  const filters = useMemo(() => parseExploreFilters(params), [params]);
   const nav = useNavigate();
-  const base = `/api/explore-feed${q ? `?q=${encodeURIComponent(q)}` : ''}`;
+  const base = `/api/explore-feed${exploreApiQuery(filters)}`;
+  const exploreUrl = `/explore${explorePageQuery(filters)}`;
   const sep = base.includes('?') ? '&' : '?';
   const [items, setItems] = useState<Post[]>([]);
   const [next, setNext] = useState<string | null>(null);
@@ -121,7 +126,7 @@ export function ExploreFeed() {
   const back = () => {
     // Arriving from the grid there is history to pop; a direct link has not.
     if ((window.history.state as { idx?: number } | null)?.idx) nav(-1);
-    else nav(`/explore${q ? `?q=${encodeURIComponent(q)}` : ''}`);
+    else nav(exploreUrl);
   };
 
   return (
@@ -150,12 +155,12 @@ export function ExploreFeed() {
               <button className="btn" onClick={() => setPinOpen(true)}>
                 Unlock 18+
               </button>{' '}
-              <Link to={`/explore${q ? `?q=${encodeURIComponent(q)}` : ''}`}>Back to Explore</Link>
+              <Link to={exploreUrl}>Back to Explore</Link>
             </>
           ) : (
             <>
               {error === 'Post not found' ? 'This post is not available in Explore.' : error}{' '}
-              <Link to={`/explore${q ? `?q=${encodeURIComponent(q)}` : ''}`}>Back to Explore</Link>
+              <Link to={exploreUrl}>Back to Explore</Link>
             </>
           )}
         </div>
