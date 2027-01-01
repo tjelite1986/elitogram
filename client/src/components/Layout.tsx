@@ -4,7 +4,7 @@ import { Avatar, useSession } from '../ui';
 import { AdultToggle } from './PinPrompt';
 
 export function Layout() {
-  const { me, unread } = useSession();
+  const { me, unread, can } = useSession();
   const loc = useLocation();
   const reels = loc.pathname.startsWith('/videos');
   if (!me) return null;
@@ -13,6 +13,7 @@ export function Layout() {
     { to: '/explore', icon: 'search', label: 'Explore' },
     { to: '/videos', icon: 'reels', label: 'Videos' },
     { to: '/people', icon: 'users', label: 'People' },
+    ...(can('profiles') ? [{ to: '/review', icon: 'eye', label: 'Review' }] : []),
     { to: '/notifications', icon: 'bell', label: 'Notifications', badge: unread },
     { to: '/create', icon: 'plus', label: 'Create' },
     { to: '/liked', icon: 'heart', label: 'Liked' },
