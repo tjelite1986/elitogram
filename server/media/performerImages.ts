@@ -37,7 +37,7 @@ export function performerImageFile(servedPath: string): string | null {
  * any subdomain). The preview proxy fetches from these only; a download
  * that starts elsewhere may still be redirected onto one of them.
  */
-export const PERFORMER_IMG_HOSTS = ['theporndb.net', 'thenude.com', 'iafd.com', 'boobpedia.com', 'adultfilmdatabase.com', 'europornstar.com', 'pornteengirl.com', 'eurobabeindex.com', 'babepedia.com', 'pornpics.com', 'metartnetwork.com', 'metartmagazine.com', 'auntmia.com', 'babesandstars.com', 'iamxxx.com', 'eroticbeauties.net', 'eporner.com', 'tmdb.org', 'themoviedb.org', 'phncdn.com', 'cdninstagram.com', 'fbcdn.net', 'tiktokcdn.com', 'tiktokcdn-eu.com', 'tiktokcdn-us.com'];
+export const PERFORMER_IMG_HOSTS = ['theporndb.net', 'thenude.com', 'iafd.com', 'boobpedia.com', 'adultfilmdatabase.com', 'europornstar.com', 'pornteengirl.com', 'eurobabeindex.com', 'babepedia.com', 'pornpics.com', 'metartnetwork.com', 'metartmagazine.com', 'ametart.com', 'auntmia.com', 'babesandstars.com', 'iamxxx.com', 'eroticbeauties.net', 'eporner.com', 'tmdb.org', 'themoviedb.org', 'phncdn.com', 'cdninstagram.com', 'fbcdn.net', 'tiktokcdn.com', 'tiktokcdn-eu.com', 'tiktokcdn-us.com'];
 
 export function onPerformerImgHost(hostname: string): boolean {
   const host = hostname.toLowerCase();

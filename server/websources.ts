@@ -1662,6 +1662,36 @@ const metartmagazine: WebSourceDef = {
     }
     return meta;
   },
+  profileUrl: (id) => `https://www.metartmagazine.com/models/${id}/`,
+  gallery: {
+    parseUrl(raw) {
+      const u = urlOf(raw, MAM_HOSTS);
+      if (!u) return null;
+      const m = /^\/gallery\/([a-z0-9][a-z0-9-]{0,200})\/?$/i.exec(u.pathname);
+      return m ? { id: m[1].toLowerCase(), url: `https://www.metartmagazine.com/gallery/${m[1].toLowerCase()}/` } : null;
+    },
+    parse(html, ref) {
+      const title = clean(/<title>([^<]{1,400})<\/title>/i.exec(html)?.[1]?.replace(/\s*-\s*ametart\.com\s*$/i, ''), 300);
+      if (!title) return null;
+      // The set's pictures are served full size by the sister host
+      // ametart.com as /photos/<a>/<b>/<nn>.jpg; the same page thumbs
+      // them (and other sets) under /thumbs/. The set itself is the
+      // largest numbered group on the photos host.
+      const image_urls = largestNumberedGroup(
+        html.matchAll(/https:\/\/www\.ametart\.com\/photos\/(\d{1,8})\/(\d{1,8})\/(\d{1,4})\.jpg/gi),
+      ).map((m) => m[0]);
+      if (!image_urls.length) return null;
+      // The page links the model's own index page; that link is the
+      // performer, with the name as printed there.
+      const performers: { id: string; name: string }[] = [];
+      for (const m of html.matchAll(/<a\b[^<>]{0,300}\bhref=["']\/models\/([a-z0-9][a-z0-9-]{0,99})\/["'][^<>]{0,200}>([^<>]{1,120})<\/a>/gi)) {
+        const name = clean(m[2], 120);
+        const id = m[1].toLowerCase();
+        if (name && !performers.some((p) => p.id === id)) performers.push({ id, name });
+      }
+      return { id: ref.id, url: ref.url, title, date: null, image_urls, performers };
+    },
+  },
 };
 
 // AuntMia: https://www.auntmia.com/models/<Name> -- a gallery index with a
