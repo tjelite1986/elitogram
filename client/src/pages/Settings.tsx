@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, NavLink, useNavigate, useParams } from 'react-router-dom';
 import { del, get, patch, post, upload } from '../api';
 import { Avatar, Switch, errorText, timeAgo, useConfirm, usePageTitle, useSession, useToast } from '../ui';
+import { WebImportForm } from '../components/WebImport';
 
 const TABS = [
   { key: 'profile', label: 'My profile' },
@@ -303,6 +304,14 @@ function ImportTab() {
   };
   return (
     <>
+      <div className="card">
+        <h3>New profile from a link</h3>
+        <p className="muted">
+          Paste a BabesAndStars gallery page or an IAmXXX post page: the set's pictures are saved as one post on the performer's profile, which is created
+          from the page when she has none.
+        </p>
+        <WebImportForm />
+      </div>
       <div className="card">
         <h3>Drop folder</h3>
         <p className="muted">

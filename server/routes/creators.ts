@@ -6,7 +6,7 @@ import { creatorAudience, creatorScopeSql, parseCreatorClassify, refuseScoped, s
 import { parseCursor, cursorSql, nextCursor, gridTiles, mentionOriginVisibleSql, mentionTargetSql, POST_FROM, visible, orientSql } from '../views.js';
 import { parseUpload } from '../media/upload.js';
 import { APP_DIRS, isReservedName, mediaAbs, mediaRel, placeFile, sniffBuffer, sniffFile, validateHandle } from '../media/files.js';
-import { addMediaToPost, createCreator, createPost, creatorIdentityRev, findCreatorByName, indexPost, MediaRejected, moveMediaToAuthor, reindexCreator, returnMediaHome, withMoveLock } from '../library.js';
+import { addMediaToPost, createCreator, createPost, creatorIdentityRev, findCreatorByHandle, findCreatorByName, indexPost, MediaRejected, moveMediaToAuthor, reindexCreator, returnMediaHome, withMoveLock } from '../library.js';
 import { notify } from '../notify.js';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -17,7 +17,7 @@ import { tpdbStatus } from './tpdb.js';
 import { squareAvatar } from '../jobs/maintenance.js';
 import { cachePerformerImages, fetchPerformerImage, onPerformerImgHost, removePerformerImageFiles, performerImageFile } from '../media/performerImages.js';
 import { startWorkImageCaching, removeWorkImageFiles, uniqueImageStamp } from '../media/workImages.js';
-import { acceptsSavedPage, savedPageOnly, takesSavedImages, getWebGallery, getWebGalleryImage, getWebPerformer, hasGalleryDownload, isWebSource, MAX_GALLERIES, parseSavedPage, parseWebGalleryUrl, parseWebUrl, WEB_SOURCES, WebSourceError, type WebGallery, type WebMeta } from '../websources.js';
+import { acceptsSavedPage, savedPageOnly, takesSavedImages, getWebGallery, getWebGalleryImage, getWebPerformer, hasGalleryDownload, isWebSource, MAX_GALLERIES, parseSavedPage, parseWebGalleryUrl, parseWebUrl, WEB_SOURCES, WebSourceError, type WebGallery, type WebGalleryPage, type WebMeta } from '../websources.js';
 import { hubIdentitySiblings, hubMetaRows, hubPersonForCreator, hubWorkRows } from '../hub.js';
 import { config } from '../config.js';
 
@@ -168,7 +168,7 @@ function performerJson(m: any): Record<string, unknown> {
   };
 }
 
-const SOURCE_ORDER = "CASE source WHEN 'tpdb' THEN 0 WHEN 'iafd' THEN 1 WHEN 'boobpedia' THEN 2 WHEN 'thenude' THEN 3 WHEN 'afdb' THEN 4 WHEN 'europornstar' THEN 5 WHEN 'pornteengirl' THEN 6 WHEN 'eurobabeindex' THEN 7 WHEN 'babepedia' THEN 8 WHEN 'indexxx' THEN 9 WHEN 'metart' THEN 10 WHEN 'metartmagazine' THEN 11 WHEN 'pornpics' THEN 12 WHEN 'auntmia' THEN 13 WHEN 'tmdb' THEN 14 WHEN 'pornhub' THEN 15 WHEN 'instagram' THEN 16 WHEN 'tiktok' THEN 17 ELSE 18 END";
+const SOURCE_ORDER = "CASE source WHEN 'tpdb' THEN 0 WHEN 'iafd' THEN 1 WHEN 'boobpedia' THEN 2 WHEN 'thenude' THEN 3 WHEN 'afdb' THEN 4 WHEN 'europornstar' THEN 5 WHEN 'pornteengirl' THEN 6 WHEN 'eurobabeindex' THEN 7 WHEN 'babepedia' THEN 8 WHEN 'indexxx' THEN 9 WHEN 'metart' THEN 10 WHEN 'metartmagazine' THEN 11 WHEN 'pornpics' THEN 12 WHEN 'auntmia' THEN 13 WHEN 'tmdb' THEN 14 WHEN 'pornhub' THEN 15 WHEN 'instagram' THEN 16 WHEN 'tiktok' THEN 17 WHEN 'babesandstars' THEN 19 WHEN 'iamxxx' THEN 20 ELSE 21 END";
 
 export function performerOf(creatorId: number): Record<string, unknown> | null {
   const m = db
@@ -1331,6 +1331,38 @@ const GALLERY_SET_DEADLINE_MS = 4 * 60_000;
 /** Sets being downloaded right now, by post key: a second request waits for nothing and is refused. */
 const gallerySetsInFlight = new Set<string>();
 
+/**
+ * Downloads a set's pictures into a staging folder, in the page's order.
+ * A picture that will not download, is not an image, or falls outside the
+ * byte budget or the deadline counts as failed, never fatal: the caller
+ * decides what a partial (or empty) staging means for its post.
+ */
+async function stageGalleryPictures(source: string, page: WebGalleryPage, dir: string): Promise<{ files: { abs: string; name: string }[]; failed: number }> {
+  const deadline = Date.now() + GALLERY_SET_DEADLINE_MS;
+  const files = [] as { abs: string; name: string }[];
+  let bytes = 0;
+  let failed = 0;
+  for (const url of page.image_urls) {
+    // Out of time or over the byte budget: the rest of the set counts as not fetched.
+    if (Date.now() > deadline || bytes >= GALLERY_SET_MAX_BYTES) {
+      failed++;
+      continue;
+    }
+    const buf = await getWebGalleryImage(source, url);
+    const sniff = buf ? sniffBuffer(buf) : null;
+    if (!buf || !sniff || sniff.kind !== 'image' || bytes + buf.length > GALLERY_SET_MAX_BYTES) {
+      failed++;
+      continue;
+    }
+    bytes += buf.length;
+    const name = `picture-${String(files.length + 1).padStart(2, '0')}${sniff.ext}`;
+    const abs = `${dir}/${name}`;
+    await fsp.writeFile(abs, buf);
+    files.push({ abs, name });
+  }
+  return { files, failed };
+}
+
 creators.post(
   '/creators/:id/performer/web/gallery/download',
   refuseScoped,
@@ -1371,28 +1403,7 @@ creators.post(
         throw e;
       }
       await fsp.mkdir(dir, { recursive: true });
-      const deadline = Date.now() + GALLERY_SET_DEADLINE_MS;
-      const files = [] as { abs: string; name: string }[];
-      let bytes = 0;
-      let failed = 0;
-      for (const url of page.image_urls) {
-        // Out of time or over the byte budget: the rest of the set counts as not fetched.
-        if (Date.now() > deadline || bytes >= GALLERY_SET_MAX_BYTES) {
-          failed++;
-          continue;
-        }
-        const buf = await getWebGalleryImage(source, url);
-        const sniff = buf ? sniffBuffer(buf) : null;
-        if (!buf || !sniff || sniff.kind !== 'image' || bytes + buf.length > GALLERY_SET_MAX_BYTES) {
-          failed++;
-          continue;
-        }
-        bytes += buf.length;
-        const name = `picture-${String(files.length + 1).padStart(2, '0')}${sniff.ext}`;
-        const abs = `${dir}/${name}`;
-        await fsp.writeFile(abs, buf);
-        files.push({ abs, name });
-      }
+      const { files, failed } = await stageGalleryPictures(source, page, dir);
       if (!files.length) throw new HttpError(502, 'None of the pictures could be downloaded; nothing was created');
       const caption = [page.title, [label, page.date].filter(Boolean).join(' \u00b7 ')].join('\n').slice(0, 5000);
       const createdAt = page.date ? Date.parse(`${page.date}T12:00:00Z`) : NaN;
@@ -1416,6 +1427,201 @@ creators.post(
     } finally {
       gallerySetsInFlight.delete(key);
       await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }),
+);
+
+// --- Import a picture set from a pasted link -------------------------------------
+// The gallery download above starts from a profile that is already linked.
+// This flow starts from the set's own page (a BabesAndStars gallery or an
+// IAmXXX post): a preview parses the page and names its performers, and
+// only the confirm saves anything -- it finds the performer's profile by
+// their link on that source, or creates the profile from the page's own
+// slug and name, registers the link, and downloads the set as one keyed
+// post (the same source key as the gallery download, so the two flows can
+// never store a set twice). A page that names no performer is never
+// guessed at: the editor picks the profile it belongs to, by hand.
+
+const WEB_IMPORT_SOURCES = ['babesandstars', 'iamxxx'];
+
+function detectWebImport(rawUrl: string): { source: string; ref: { id: string; url: string } } | null {
+  for (const source of WEB_IMPORT_SOURCES) {
+    const ref = parseWebGalleryUrl(source, rawUrl);
+    if (ref) return { source, ref };
+  }
+  return null;
+}
+
+const creatorBrief = (c: any): { id: number; handle: string; display_name: string; adult: boolean } => ({
+  id: c.id,
+  handle: c.handle,
+  display_name: c.display_name,
+  adult: !!c.adult,
+});
+
+/** The live creator a source's performer is linked to, when anyone is. */
+function linkedCreatorOf(source: string, sourceId: string): any | null {
+  const row = db.prepare('SELECT creator_id FROM creator_performer_meta WHERE source = ? AND source_id = ?').get(source, sourceId) as { creator_id: number } | undefined;
+  if (!row) return null;
+  return (db.prepare('SELECT * FROM creators WHERE id = ? AND deleted = 0').get(row.creator_id) as any) ?? null;
+}
+
+/**
+ * Profiles a performer's name matches exactly (display name, or the
+ * performer's slug as a handle). Shown in the preview as suggestions
+ * only: the import never lands on one unless the editor picks it.
+ */
+function nameSuggestions(name: string, slug: string, excludeId?: number): { id: number; handle: string; display_name: string; adult: boolean }[] {
+  const rows = db
+    .prepare('SELECT * FROM creators WHERE deleted = 0 AND (lower(display_name) = lower(?) OR handle = ?) ORDER BY adult DESC, id LIMIT 5')
+    .all(name, slug) as any[];
+  return rows.filter((c) => c.id !== excludeId).map(creatorBrief);
+}
+
+async function fetchImportPage(source: string, url: string): Promise<WebGalleryPage> {
+  try {
+    return await getWebGallery(source, url);
+  } catch (e) {
+    if (e instanceof WebSourceError) throw new HttpError(webStatus(e), e.message);
+    throw e;
+  }
+}
+
+creators.post(
+  '/web-import/preview',
+  refuseScoped,
+  requirePerm('profiles'),
+  ah(async (req, res) => {
+    if (!adultUnlocked(req)) throw new HttpError(403, 'Performer sources are 18+ data: unlock 18+ to use them');
+    const det = detectWebImport(str(req.body?.url, 2048).trim());
+    if (!det) throw new HttpError(400, 'Paste a BabesAndStars gallery page or an IAmXXX post page');
+    const page = await fetchImportPage(det.source, det.ref.url);
+    const existing = galleryPostOf(det.source, det.ref.id);
+    const performers = (page.performers ?? []).map((p) => {
+      const linked = linkedCreatorOf(det.source, p.id);
+      return { id: p.id, name: p.name, linked_creator: linked ? creatorBrief(linked) : null, suggestions: nameSuggestions(p.name, p.id, linked?.id) };
+    });
+    // Started from a profile, the import is anchored to it; the anchor is
+    // read through the same checks as every other profile write.
+    let anchor: ReturnType<typeof creatorBrief> | null = null;
+    const anchorId = Number(req.body?.creator_id);
+    if (Number.isInteger(anchorId) && anchorId > 0) anchor = creatorBrief(loadCreatorById(req, anchorId));
+    res.json({
+      source: det.source,
+      label: WEB_SOURCES[det.source].label,
+      page: { url: page.url, title: page.title, image_count: page.image_urls.length, images: page.image_urls.slice(0, 6) },
+      performers,
+      anchor_creator: anchor,
+      already_post_id: existing?.id ?? null,
+    });
+  }),
+);
+
+creators.post(
+  '/web-import/confirm',
+  refuseScoped,
+  requirePerm('profiles'),
+  ah(async (req, res) => {
+    if (!adultUnlocked(req)) throw new HttpError(403, 'Performer sources are 18+ data: unlock 18+ to use them');
+    const det = detectWebImport(str(req.body?.url, 2048).trim());
+    if (!det) throw new HttpError(400, 'Paste a BabesAndStars gallery page or an IAmXXX post page');
+    const { source, ref } = det;
+    const label = WEB_SOURCES[source].label;
+    const existing = galleryPostOf(source, ref.id);
+    if (existing) {
+      res.json({ ok: true, already: true, post_id: existing.id });
+      return;
+    }
+    const key = galleryPostKey(source, ref.id);
+    if (gallerySetsInFlight.has(key)) throw new HttpError(409, 'That picture set is already being downloaded');
+    gallerySetsInFlight.add(key);
+    try {
+      // The page is fetched again: nothing the preview claimed is trusted.
+      const page = await fetchImportPage(source, ref.url);
+      const done = galleryPostOf(source, ref.id);
+      if (done) {
+        res.json({ ok: true, already: true, post_id: done.id });
+        return;
+      }
+      const performers = page.performers ?? [];
+      const chosenId = str(req.body?.performer_id, 120).trim();
+      const chosen = performers.find((p) => p.id === chosenId) ?? performers[0] ?? null;
+
+      // Find the profile: the anchor the editor started from, else the
+      // profile this performer is already linked to, else a new profile
+      // made from the page's own slug and name.
+      let c: any = null;
+      let created = false;
+      const anchorId = Number(req.body?.creator_id);
+      if (Number.isInteger(anchorId) && anchorId > 0) {
+        c = loadCreatorById(req, anchorId);
+        if (!c.adult) throw new HttpError(400, 'Picture sets can only be imported onto an 18+ profile');
+      } else if (chosen) {
+        c = linkedCreatorOf(source, chosen.id);
+        if (!c) {
+          try {
+            const id = createCreator(chosen.id, { displayName: chosen.name, adult: true });
+            created = true;
+            c = db.prepare('SELECT * FROM creators WHERE id = ?').get(id) as any;
+          } catch (e) {
+            // The slug is already a profile's handle (or was, and is
+            // restored by createCreator): that profile is the slug's own.
+            const byHandle = e instanceof MediaRejected ? findCreatorByHandle(chosen.id) : undefined;
+            if (!byHandle) throw e instanceof MediaRejected ? new HttpError(400, e.message) : e;
+            c = db.prepare('SELECT * FROM creators WHERE id = ?').get(byHandle.id) as any;
+          }
+        }
+      }
+      if (!c) throw new HttpError(400, 'This page names no performer: pick the profile the set belongs to first');
+
+      // Register the source link, when the set's performer is known and
+      // the profile is not already linked to a different one. A link that
+      // cannot be fetched is reported, not fatal: the pictures still land.
+      let link: 'attached' | 'existing' | 'none' | 'failed' = 'none';
+      if (chosen) {
+        const mine = db.prepare('SELECT source_id FROM creator_performer_meta WHERE creator_id = ? AND source = ?').get(c.id, source) as { source_id: string } | undefined;
+        if (mine && mine.source_id !== chosen.id) throw new HttpError(409, `This profile is already linked to another ${label} performer`);
+        if (mine) link = 'existing';
+        else {
+          try {
+            refusePerformerTaken(c.id, source, chosen.id, `${source}:${chosen.id}`);
+            const profileUrl = source === 'babesandstars' ? `https://www.babesandstars.com/k/${chosen.id}/` : `https://www.iamxxx.com/${chosen.id}/`;
+            const meta = await getWebPerformer(source, profileUrl);
+            refusePerformerTaken(c.id, source, meta.source_id, `${source}:${meta.source_id}`);
+            await storePerformerMeta(c, webStored(source, meta));
+            link = 'attached';
+          } catch (e) {
+            if (e instanceof HttpError) throw e;
+            link = 'failed';
+          }
+        }
+      }
+
+      const dir = mediaAbs(`${APP_DIRS.tmp}/webgallery-${c.id}-${source}-${ref.id}-${Date.now()}`);
+      try {
+        await fsp.mkdir(dir, { recursive: true });
+        const { files, failed } = await stageGalleryPictures(source, page, dir);
+        if (!files.length) throw new HttpError(502, 'None of the pictures could be downloaded; nothing was created');
+        const caption = [page.title, label].join('\n').slice(0, 5000);
+        const result = await createPost({
+          author: { creatorId: c.id },
+          uploaderId: (req as any).user?.id && db.prepare('SELECT 1 FROM users WHERE id = ?').get((req as any).user.id) ? (req as any).user.id : null,
+          caption,
+          sourceUrl: page.url,
+          sourceKey: key,
+          adult: true,
+          audience: 'unknown',
+          files,
+        });
+        if (!result.postId) {
+          throw new HttpError(502, `The downloaded pictures could not be stored (${result.rejected.map((r) => r.reason).join('; ') || 'rejected'}); nothing was created`);
+        }
+        res.json({ ok: true, already: false, post_id: result.postId, creator: creatorBrief(c), creator_created: created, link, fetched: files.length, total: page.image_urls.length, failed, added: result.added });
+      } finally {
+        await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+      }
+    } finally {
+      gallerySetsInFlight.delete(key);
     }
   }),
 );
