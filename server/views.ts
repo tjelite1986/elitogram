@@ -13,6 +13,24 @@ export function visible(req: Request, includeDeleted = false): string {
     AND EXISTS (SELECT 1 FROM media mx WHERE mx.post_id = p.id AND mx.missing = 0)`;
 }
 
+/** First visible media item of post `p`, for kind and orientation filters. */
+const FIRST_MEDIA = 'SELECT {col} FROM media mf WHERE mf.post_id = p.id AND mf.missing = 0 ORDER BY mf.position, mf.id LIMIT 1';
+
+/**
+ * Optional orientation facet: `orient` (portrait|landscape|square, from the
+ * first media item; within 10% counts as square). Unknown values are ignored.
+ * Shared by the Explore facets and the profile post lists, so the rule is
+ * stated once and can never drift between them.
+ */
+export function orientSql(query: Record<string, unknown>): string {
+  const w = `(${FIRST_MEDIA.replace('{col}', 'mf.width')})`;
+  const h = `(${FIRST_MEDIA.replace('{col}', 'mf.height')})`;
+  if (query.orient === 'portrait') return `${h} > ${w} * 1.1`;
+  if (query.orient === 'landscape') return `${w} > ${h} * 1.1`;
+  if (query.orient === 'square') return `${w} > 0 AND ${h} > 0 AND ${w} <= ${h} * 1.1 AND ${h} <= ${w} * 1.1`;
+  return '1=1';
+}
+
 export interface Cursor {
   t: number;
   id: number;

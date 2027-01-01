@@ -3,7 +3,7 @@ import { db, now } from '../db/index.js';
 import { adultUnlocked, can, requirePerm, splusFilter, splusHidden } from '../auth.js';
 import { ah, HttpError, intParam, str } from '../http.js';
 import { creatorAudience, creatorScopeSql, parseCreatorClassify, refuseScoped, scopeOf, scopeSql } from '../audience.js';
-import { parseCursor, cursorSql, nextCursor, gridTiles, mentionOriginVisibleSql, mentionTargetSql, POST_FROM, visible } from '../views.js';
+import { parseCursor, cursorSql, nextCursor, gridTiles, mentionOriginVisibleSql, mentionTargetSql, POST_FROM, visible, orientSql } from '../views.js';
 import { parseUpload } from '../media/upload.js';
 import { APP_DIRS, isReservedName, mediaAbs, mediaRel, placeFile, sniffBuffer, sniffFile, validateHandle } from '../media/files.js';
 import { addMediaToPost, createCreator, createPost, creatorIdentityRev, findCreatorByName, indexPost, MediaRejected, moveMediaToAuthor, reindexCreator, returnMediaHome, withMoveLock } from '../library.js';
@@ -195,10 +195,12 @@ function creatorJson(req: Request, c: any) {
   const counts = db
     .prepare(`SELECT COUNT(*) AS posts FROM posts p LEFT JOIN creators c ON c.id = p.creator_id WHERE p.creator_id = ? AND ${visible(req)}`)
     .get(c.id) as any;
+  // The count states what /creators/:handle/mentioned lists, so the two can
+  // never disagree: posts of other authors only, never the creator's own.
   const mentioned = db
-    .prepare(`SELECT COUNT(*) FROM post_mentions pm ${POST_FROM.replace('FROM posts p', 'JOIN posts p ON p.id = pm.post_id')} WHERE pm.creator_id = ? AND ${visible(req)}`)
+    .prepare(`SELECT COUNT(*) FROM post_mentions pm ${POST_FROM.replace('FROM posts p', 'JOIN posts p ON p.id = pm.post_id')} WHERE pm.creator_id = ? AND (p.creator_id IS NULL OR p.creator_id <> ?) AND ${visible(req)}`)
     .pluck()
-    .get(c.id) as number;
+    .get(c.id, c.id) as number;
   if (c.limited) {
     return {
       id: c.id,
@@ -592,6 +594,8 @@ creators.get('/creators/:handle/posts', ah(async (req, res) => {
   } else if (kind) {
     only += matches ? ` AND ${matched} AND w.kind = '${kind}')` : ' AND 0';
   }
+  // ?orient=portrait|landscape|square applies the shared orientation facet
+  // (facetSql's orient half), from the first media item of each post.
   // ?mentions=1 adds the posts of other authors whose caption names one of
   // these profiles with an @, so a picture is found on every profile it
   // mentions. Photos and Videos only: a matched work belongs to its owner.
@@ -601,7 +605,7 @@ creators.get('/creators/:handle/posts', ah(async (req, res) => {
     ? `p.id IN (SELECT id FROM posts WHERE creator_id IN (${marks}) UNION SELECT post_id FROM post_mentions WHERE creator_id IN (${marks}))`
     : `p.creator_id IN (${marks})`;
   const rows = db
-    .prepare(`SELECT p.id, p.created_at ${POST_FROM} WHERE ${from} AND ${visible(req)} ${only} AND ${cur.sql} ORDER BY p.created_at DESC, p.id DESC LIMIT ${limit}`)
+    .prepare(`SELECT p.id, p.created_at ${POST_FROM} WHERE ${from} AND ${visible(req)} ${only} AND ${orientSql(req.query)} AND ${cur.sql} ORDER BY p.created_at DESC, p.id DESC LIMIT ${limit}`)
     .all(...ids, ...(withMentions ? ids : []), ...cur.args) as any[];
   const items = gridTiles(rows);
   // An owned scene or movie is shown as its work, not as a bare file: the
@@ -633,10 +637,17 @@ creators.get('/creators/:handle/mentioned', (req, res) => {
   const c = loadCreator(req, req.params.handle, { allowLimited: true });
   const cur = cursorSql(parseCursor(req.query.cursor));
   const limit = 36;
+  // The Media tab's filters apply to the mentioned posts too, under the same
+  // rules as the creator's own list: ?kind=image|video keeps the posts that
+  // hold at least one item of that kind, ?stacked=1 keeps only the posts
+  // with more than one item, and ?orient=… is the shared orientation facet.
+  const kind = req.query.kind === 'image' || req.query.kind === 'video' ? req.query.kind : null;
+  let only = kind ? ` AND EXISTS (SELECT 1 FROM media m WHERE m.post_id = p.id AND m.kind = '${kind}')` : '';
+  if (req.query.stacked === '1') only += ' AND (SELECT COUNT(*) FROM media m WHERE m.post_id = p.id) > 1';
   const rows = db
     .prepare(
       `SELECT p.id, p.created_at FROM post_mentions pm ${POST_FROM.replace('FROM posts p', 'JOIN posts p ON p.id = pm.post_id')}
-       WHERE pm.creator_id = ? AND (p.creator_id IS NULL OR p.creator_id <> ?) AND ${visible(req)} AND ${cur.sql}
+       WHERE pm.creator_id = ? AND (p.creator_id IS NULL OR p.creator_id <> ?) AND ${visible(req)}${only} AND ${orientSql(req.query)} AND ${cur.sql}
        ORDER BY p.created_at DESC, p.id DESC LIMIT ${limit}`,
     )
     .all(c.id, c.id, ...cur.args) as any[];
