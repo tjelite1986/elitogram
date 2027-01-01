@@ -3,7 +3,7 @@ import { db, now } from '../db/index.js';
 import { adultFilter, adultUnlocked, can, requirePerm, splusFilter, type SessionUser } from '../auth.js';
 import { ah, HttpError, intParam, str } from '../http.js';
 import { classifiedGeneral, creatorAudience, creatorScopeSql, effectiveAudience, isScoped, parseClassify, refuseScoped, scopeOf, scopeSql } from '../audience.js';
-import { POST_COLS, POST_FROM, visible, parseCursor, cursorSql, nextCursor, hydratePosts, gridTiles, mentionOriginVisibleSql } from '../views.js';
+import { POST_COLS, POST_FROM, visible, parseCursor, cursorSql, nextCursor, hydratePosts, gridTiles, mentionOriginVisibleSql, orientSql } from '../views.js';
 import { parseUpload } from '../media/upload.js';
 import { addMediaToPost, createPost, creatorIdentityRev, currentPostAudience, currentPostIsGeneral, findCreatorByHandle, findCreatorByName, indexPost, moveMediaToAuthor, linkMentionsSafely, parseMentions, returnMediaHome, setPostHashtags, setPostMentions, unstackPost, UnstackRefused, withMoveLock, type Author } from '../library.js';
 import { notify, notifyFollowers } from '../notify.js';
@@ -53,24 +53,18 @@ export function ftsQuery(q: string): string | null {
   return terms.length ? terms.map((t) => `"${t}"*`).join(' ') : null;
 }
 
-/** First visible media item of post `p`, for kind and orientation filters. */
-const FIRST_MEDIA = 'SELECT {col} FROM media mf WHERE mf.post_id = p.id AND mf.missing = 0 ORDER BY mf.position, mf.id LIMIT 1';
-
 /**
  * Optional explore facets: `kind` (image|video: any video in the post makes it
- * a video post) and `orient` (portrait|landscape|square, from the first item;
- * within 10% counts as square). Unknown values are ignored.
+ * a video post) and `orient` (the shared orientSql facet). Unknown values
+ * are ignored.
  */
 export function facetSql(query: Record<string, unknown>): string {
   const parts: string[] = [];
   const hasVideo = "EXISTS (SELECT 1 FROM media mv WHERE mv.post_id = p.id AND mv.missing = 0 AND mv.kind = 'video')";
   if (query.kind === 'video') parts.push(hasVideo);
   else if (query.kind === 'image') parts.push(`NOT ${hasVideo}`);
-  const w = `(${FIRST_MEDIA.replace('{col}', 'mf.width')})`;
-  const h = `(${FIRST_MEDIA.replace('{col}', 'mf.height')})`;
-  if (query.orient === 'portrait') parts.push(`${h} > ${w} * 1.1`);
-  else if (query.orient === 'landscape') parts.push(`${w} > ${h} * 1.1`);
-  else if (query.orient === 'square') parts.push(`${w} > 0 AND ${h} > 0 AND ${w} <= ${h} * 1.1 AND ${h} <= ${w} * 1.1`);
+  const orient = orientSql(query);
+  if (orient !== '1=1') parts.push(orient);
   return parts.length ? parts.join(' AND ') : '1=1';
 }
 
