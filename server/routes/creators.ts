@@ -5,7 +5,7 @@ import { ah, HttpError, intParam, str } from '../http.js';
 import { creatorAudience, creatorScopeSql, parseCreatorClassify, refuseScoped, scopeOf, scopeSql } from '../audience.js';
 import { parseCursor, cursorSql, nextCursor, gridTiles, mentionOriginVisibleSql, mentionTargetSql, POST_FROM, visible, orientSql } from '../views.js';
 import { parseUpload } from '../media/upload.js';
-import { APP_DIRS, isReservedName, mediaAbs, mediaRel, placeFile, sniffBuffer, sniffFile, validateHandle } from '../media/files.js';
+import { APP_DIRS, isReservedName, mediaAbs, mediaRel, placeFile, sha256File, sniffBuffer, sniffFile, validateHandle } from '../media/files.js';
 import { addMediaToPost, createCreator, createPost, creatorIdentityRev, findCreatorByHandle, findCreatorByName, indexPost, MediaRejected, moveMediaToAuthor, reindexCreator, returnMediaHome, withMoveLock } from '../library.js';
 import { notify } from '../notify.js';
 import fsp from 'node:fs/promises';
@@ -1113,7 +1113,77 @@ async function storePerformerMetaNow(c: any, meta: StoredPerformer, basedOn?: Li
   }
   // Files the new gallery replaced are retired; unlisted files stop serving.
   await removePerformerImageFiles(replaced.filter((p) => !images.includes(p)));
+  // Every picture the source brought also lands in the profile's library.
+  await librarySaveSourcePictures(c, meta, images, fetchedAt);
   reindexCreator(c.id);
+}
+
+/** The name a source's library posts carry: its label on the Källor tab. */
+function sourceLabelOf(source: string): string {
+  if (source === 'tpdb') return 'ThePornDB';
+  if (source === 'thenude') return 'TheNude';
+  return isWebSource(source) ? WEB_SOURCES[source].label : source;
+}
+
+/**
+ * Saves the pictures a performer store just cached into the creator's
+ * library: those her library does not already hold become ONE post under
+ * the source's label, through the same createPost pipeline a downloaded
+ * picture set uses (same attribution shape, same audience handling).
+ * Novelty is per picture, by bytes: a media row of one of her own posts
+ * with the same sha256, or a purged dedupe delete, keeps a picture out --
+ * so a refresh that brings nothing new creates nothing, and one that
+ * adds three pictures posts exactly those three. The cache files stay
+ * where they are; createPost is handed copies. Best effort: the link is
+ * already stored, so a failure here is logged, never thrown.
+ */
+async function librarySaveSourcePictures(c: any, meta: StoredPerformer, images: string[], fetchedAt: number): Promise<void> {
+  if (!images.length) return;
+  try {
+    const known = db.prepare('SELECT 1 FROM media m JOIN posts p ON p.id = m.post_id WHERE p.creator_id = ? AND m.sha256 = ? LIMIT 1');
+    const purged = db.prepare("SELECT 1 FROM dedupe_deletes WHERE sha256 = ? AND state = 'purged' AND kind = 'post' LIMIT 1");
+    const seen = new Set<string>();
+    const fresh: { abs: string; ext: string }[] = [];
+    for (const served of images) {
+      const file = performerImageFile(served);
+      if (!file) continue;
+      const abs = mediaAbs(path.join(APP_DIRS.performers, file));
+      const sha = await sha256File(abs).catch(() => null);
+      if (!sha || seen.has(sha)) continue;
+      seen.add(sha);
+      if (known.get(c.id, sha) || purged.get(sha)) continue;
+      fresh.push({ abs, ext: path.extname(file) });
+    }
+    if (!fresh.length) return;
+    const dir = mediaAbs(`${APP_DIRS.tmp}/srclib-${c.id}-${meta.source}-${Date.now()}`);
+    try {
+      await fsp.mkdir(dir, { recursive: true });
+      const files: { abs: string; name: string }[] = [];
+      for (let i = 0; i < fresh.length; i++) {
+        const name = `picture-${String(i + 1).padStart(2, '0')}${fresh[i].ext}`;
+        const staged = path.join(dir, name);
+        await fsp.copyFile(fresh[i].abs, staged);
+        files.push({ abs: staged, name });
+      }
+      await createPost({
+        author: { creatorId: c.id },
+        // posts.uploader_id references users: a store has no caller row to
+        // name (the refresh may be a job's), so it stores null, as the
+        // gallery download does for API clients.
+        uploaderId: null,
+        caption: sourceLabelOf(meta.source),
+        sourceUrl: meta.source === 'tpdb' ? tpdbPerformerUrl(meta) : meta.source_url,
+        sourceKey: `${meta.source}-performer-pictures:${meta.source_id}:${fetchedAt}`,
+        adult: true,
+        audience: 'unknown',
+        files,
+      });
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  } catch (err) {
+    console.error(`Source pictures for creator ${c.id} (${meta.source}) could not be saved to the library: ${(err as Error).message}`);
+  }
 }
 
 creators.post(
