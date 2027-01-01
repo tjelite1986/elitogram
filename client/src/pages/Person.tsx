@@ -4,6 +4,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ApiError, del, get, patch, post, upload, type Tile } from '../api';
 import { readSavedPage, type SavedPage } from '../savedPage';
 import { Grid } from '../components/Grid';
+import { WebImportForm } from '../components/WebImport';
 import { Modal, Sentinel, Switch, outLink, errorText, useConfirm, useInfinite, usePageTitle, useSession, useToast } from '../ui';
 
 export interface PerformerMeta {
@@ -51,6 +52,8 @@ const SOURCE_NAMES: Record<string, string> = {
   metartmagazine: 'MetArt Magazine',
   pornpics: 'PornPics',
   auntmia: 'AuntMia',
+  babesandstars: 'BabesAndStars',
+  iamxxx: 'IAmXXX',
   tmdb: 'TMDB',
   pornhub: 'Pornhub',
   instagram: 'Instagram',
@@ -85,6 +88,8 @@ const LINK_SOURCES: { key: string; label: string; placeholder: string }[] = [
   { key: 'metartmagazine', label: 'MetArt Magazine', placeholder: 'https://www.metartmagazine.com/models/diana-g/' },
   { key: 'pornpics', label: 'PornPics', placeholder: 'https://www.pornpics.com/pornstars/foxy-di/' },
   { key: 'auntmia', label: 'AuntMia', placeholder: 'https://www.auntmia.com/models/Eliana' },
+  { key: 'babesandstars', label: 'BabesAndStars', placeholder: 'https://www.babesandstars.com/k/kristina-fey/' },
+  { key: 'iamxxx', label: 'IAmXXX', placeholder: 'https://www.iamxxx.com/cory-chase/' },
   { key: 'tmdb', label: 'TMDB', placeholder: 'https://www.themoviedb.org/person/224513-ana-de-armas' },
   { key: 'pornhub', label: 'Pornhub', placeholder: 'https://www.pornhub.com/pornstar/name' },
   { key: 'instagram', label: 'Instagram', placeholder: 'https://www.instagram.com/handle/' },
@@ -1599,7 +1604,7 @@ interface FavChange {
  * nothing is written until Apply, and conflicts are never overwritten).
  */
 function PerformerDialog({ c, linked, initialSource, onClose, onDone }: { c: Creator; linked: PerformerMeta[]; initialSource: string; onClose: () => void; onDone: () => void }) {
-  const [tab, setTab] = useState<'tpdb' | 'link'>(initialSource === 'tpdb' ? 'tpdb' : 'link');
+  const [tab, setTab] = useState<'tpdb' | 'link' | 'import'>(initialSource === 'tpdb' ? 'tpdb' : 'link');
   const [linkSource, setLinkSource] = useState<string>(initialSource === 'tpdb' ? 'thenude' : initialSource);
   const [q, setQ] = useState(c.display_name && c.display_name !== c.handle ? c.display_name : c.handle);
   const [results, setResults] = useState<PerformerMeta[] | null>(null);
@@ -1788,8 +1793,13 @@ function PerformerDialog({ c, linked, initialSource, onClose, onDone }: { c: Cre
             <button type="button" className={tab === 'link' ? 'btn small' : 'btn secondary small'} onClick={() => setTab('link')}>
               Paste a profile link
             </button>
+            <button type="button" className={tab === 'import' ? 'btn small' : 'btn secondary small'} onClick={() => setTab('import')}>
+              Import a picture set
+            </button>
           </div>
-          {tab === 'tpdb' ? (
+          {tab === 'import' ? (
+            <WebImportForm anchor={{ id: c.id, handle: c.handle }} onDone={() => onDone()} />
+          ) : tab === 'tpdb' ? (
             <>
               <form onSubmit={search}>
                 <label>
