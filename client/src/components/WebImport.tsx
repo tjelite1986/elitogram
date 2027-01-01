@@ -34,8 +34,8 @@ type Target =
 
 /**
  * Import a picture set from a pasted set or video page (BabesAndStars,
- * IAmXXX, EroticBeauties, Eporner, AuntMia, PornPics, EuroPornstar or
- * MetArt Magazine): the server parses
+ * IAmXXX, EroticBeauties, Eporner, AuntMia, PornPics, EuroPornstar,
+ * MetArt Magazine, EuroBabeIndex, MetArt, PornTeenGirl or Pornhub): the server parses
  * the page, a preview names the set and its performers, and only the
  * confirm saves anything -- the set's pictures, or the video, become one
  * post on the performer's profile, which is found by its link on that
@@ -135,7 +135,7 @@ export function WebImportForm({ anchor, onDone }: { anchor?: { id: number; handl
     <div>
       <form onSubmit={runPreview}>
         <label>
-          <span className="label">Picture set or video page (BabesAndStars, IAmXXX, EroticBeauties, Eporner, AuntMia, PornPics, EuroPornstar, MetArt Magazine)</span>
+          <span className="label">Picture set or video page (BabesAndStars, IAmXXX, EroticBeauties, Eporner, AuntMia, PornPics, EuroPornstar, MetArt Magazine, EuroBabeIndex, MetArt, PornTeenGirl, Pornhub)</span>
           <div className="row">
             <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://www.babesandstars.com/k/kristina-fey/jjlr/" autoFocus />
             <button className="btn" disabled={busy || !url.trim()}>
