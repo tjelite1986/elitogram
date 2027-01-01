@@ -1846,20 +1846,23 @@ function parseMetartNetworkGallery(body: string, expect: { model: string; date: 
   const title = clean(j.name, 200);
   if (!title) throw new WebSourceError('bad-response', 'The MetArt network answer names no gallery');
   const siteUUID = typeof j.siteUUID === 'string' && /^[0-9A-F]{32}$/i.test(j.siteUUID) ? j.siteUUID : null;
-  const galleryUUID = typeof j.UUID === 'string' && /^[0-9A-F]{32}$/i.test(j.UUID) ? j.UUID : null;
   const image_urls: string[] = [];
   for (const e of Array.isArray(j.photos?.media) ? j.photos.media : []) {
     if (image_urls.length >= MAX_GALLERY_IMAGES) break;
     let url: string | null = null;
     if (typeof e?.path === 'string') {
-      // A photo the answer itself addresses: full size only -- the
-      // thumbnail files carry an s_/t_ prefix and are never a set.
+      // A photo the answer itself addresses on the network CDN: full
+      // size only -- the thumbnail files carry an s_/t_ prefix and are
+      // never a set. (The public answer carries no path at all; a path
+      // is what a member session's answer adds.)
       const file = e.path.split('/').pop() ?? '';
-      if (!/^(s_|t_)/i.test(file)) url = maPicture(e.siteUUID ?? siteUUID, e.path, /^\/media\/[0-9A-F]{32}\/[A-Za-z0-9_.-]{1,120}$/i);
-    } else if (j.hasPermissions === true && siteUUID && galleryUUID && typeof e?.UUID === 'string' && /^[0-9A-F]{32}$/i.test(e.UUID)) {
+      if (!/^(s_|t_)/i.test(file) && /^https:\/\/(?:cdn|gccdn)\.metartnetwork\.com\/[0-9A-Za-z_./-]{0,200}\/media\/[0-9A-Za-z_./-]{1,200}\.(?:jpe?g|webp)$/i.test(e.path)) url = e.path;
+    } else if (j.hasPermissions === true && siteUUID && typeof e?.UUID === 'string' && /^[0-9A-F]{32}$/i.test(e.UUID) && typeof e?.galleryUUID === 'string' && /^\d{6,10}$/.test(e.galleryUUID)) {
       // A member answer that grants the gallery but lists its photos by
-      // id only: the network serves a photo at the canonical CDN layout.
-      url = `${MA_CDN}/${siteUUID}/media/${galleryUUID}/${e.UUID}.jpg`;
+      // id only: the network serves a photo at the canonical CDN layout
+      // (site id / media / numeric gallery id / photo id).
+      const built = `https://cdn.metartnetwork.com/${siteUUID.toLowerCase()}/media/${e.galleryUUID}/${e.UUID.toLowerCase()}.jpg`;
+      if (/^https:\/\/cdn\.metartnetwork\.com\/[0-9a-f]{32}\/media\/\d{6,10}\/[0-9a-f]{32}\.jpg$/.test(built)) url = built;
     }
     if (url && !image_urls.includes(url)) image_urls.push(url);
   }
@@ -2966,8 +2969,8 @@ const pornhub: WebSourceDef = {
       const title = clean(
         /<title>([^<]{1,300})<\/title>/i
           .exec(html)?.[1]
-          ?.replace(/\s+-\s+[^<>]{1,80}['’]s Albums\s*$/i, '')
-          .replace(/\s*\|\s*Pornhub\s*$/i, ''),
+          ?.replace(/\s*\|\s*Pornhub\s*$/i, '')
+          .replace(/\s+-\s+[^<>]{1,80}['’]s Albums\s*$/i, ''),
         300,
       );
       if (!title) return null;
