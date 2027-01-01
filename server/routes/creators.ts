@@ -1462,8 +1462,8 @@ creators.post(
 // names no performer is never guessed at: the editor picks the profile
 // it belongs to, by hand.
 
-const WEB_IMPORT_SOURCES = ['babesandstars', 'iamxxx', 'eroticbeauties', 'eporner', 'auntmia', 'pornpics'];
-const WEB_IMPORT_HINT = 'Paste a picture set or video page from BabesAndStars, IAmXXX, EroticBeauties, Eporner, AuntMia or PornPics';
+const WEB_IMPORT_SOURCES = ['babesandstars', 'iamxxx', 'eroticbeauties', 'eporner', 'auntmia', 'pornpics', 'europornstar', 'metartmagazine'];
+const WEB_IMPORT_HINT = 'Paste a picture set or video page from BabesAndStars, IAmXXX, EroticBeauties, Eporner, AuntMia, PornPics, EuroPornstar or MetArt Magazine';
 
 function detectWebImport(rawUrl: string): { source: string; ref: { id: string; url: string } } | null {
   for (const source of WEB_IMPORT_SOURCES) {
