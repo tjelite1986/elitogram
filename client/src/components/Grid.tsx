@@ -14,6 +14,7 @@ export function Grid({
   selected,
   onToggle,
   linkTo,
+  cols,
 }: {
   items: Tile[];
   more: () => void;
@@ -27,10 +28,12 @@ export function Grid({
   onToggle?: (id: number) => void;
   /** Where a tile navigates; defaults to the standalone post page. */
   linkTo?: (t: Tile) => string;
+  /** Fixed column count (Explore's layout switcher); unset keeps the stylesheet's density. */
+  cols?: number;
 }) {
   return (
     <>
-      <div className={`grid${dense ? ' dense' : ''}`}>
+      <div className={`grid${dense ? ' dense' : ''}`} style={cols ? { gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` } : undefined}>
         {items.map((t) => {
           const inner = (
             <>
