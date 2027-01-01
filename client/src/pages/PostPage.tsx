@@ -2,10 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { authorName, del, get, patch, post as apiPost, type Post } from '../api';
 import { Carousel } from '../components/Carousel';
+import { PostActionsButton } from '../components/PostActions';
 import { MentionInput } from '../components/MentionInput';
 import { authorLink, useLike } from '../components/PostCard';
 import { Icon } from '../icons';
-import { Avatar, Caption, Modal, outLink, errorText, shouldIgnoreKey, timeAgo, useConfirm, usePageTitle, useToast } from '../ui';
+import { Avatar, Caption, Modal, errorText, shouldIgnoreKey, timeAgo, useConfirm, usePageTitle, useToast } from '../ui';
 
 interface Comment {
   id: number;
@@ -171,11 +172,7 @@ function PostView({ id }: { id: number }) {
             </Link>
             {post.adult && <span className="pill adult" style={{ marginLeft: 6 }}>18+</span>}
           </div>
-          {post.source_url && (
-            <a className="icon-btn" {...outLink(post.source_url)} aria-label="Original">
-              <Icon name="external" />
-            </a>
-          )}
+          <PostActionsButton post={post} media={post.media[index]} />
           <button className="icon-btn" onClick={() => setLightbox(true)} aria-label="Full screen">
             <Icon name="expand" />
           </button>
@@ -316,6 +313,7 @@ function Lightbox({ post, index, setIndex, onClose, like }: { post: Post; index:
         <span style={{ opacity: 0.7 }}>
           {index + 1} / {post.media.length}
         </span>
+        <PostActionsButton post={post} media={post.media[index]} />
         <button className="icon-btn" onClick={onClose} aria-label="Close">
           <Icon name="close" />
         </button>
