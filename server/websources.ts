@@ -398,6 +398,27 @@ export interface WebSourceDef {
   gallery?: {
     parseUrl: (raw: unknown) => WebRef | null;
     parse: (html: string, ref: WebRef) => WebGalleryPage | null;
+    /**
+     * Set when the body `parse` reads is not the set page fetched plainly:
+     * an API answer (MetArt), a guarded fetch of a third-party page
+     * (EuroBabeIndex's hosted TGP galleries), or a page the adapter first
+     * enriches with the picture URLs it resolves from further pages
+     * (Pornhub albums). Throwing a WebSourceError refuses the set with
+     * that message (a resolver whose target cannot be saved says so here).
+     */
+    load?: (ref: WebRef) => Promise<string>;
+    /**
+     * Set when a set page's video file is fetched by a downloader
+     * sidecar (Pornhub via yt-dlp) instead of the streamed fetch
+     * downloadWebGalleryVideo performs: same contract, bytes written or
+     * null.
+     */
+    downloadVideo?: (page: WebGalleryPage, destAbs: string) => Promise<number | null>;
+    /**
+     * Set when a set's pictures need the adapter's own guarded fetch
+     * (the hosted-TGP pictures) instead of the performer-image fetch.
+     */
+    imageFetch?: (url: string) => Promise<Buffer | null>;
   };
   /**
    * Set on a source the import-from-link flow can register a link for:
@@ -513,6 +534,103 @@ export async function impersonatedFetch(input: unknown, init?: { headers?: unkno
     });
   } catch {
     return new Response(null, { status: 502 });
+  }
+}
+
+/**
+ * Guarded fetching of pages outside every source's own hosts -- the
+ * hosted-TGP galleries EuroBabeIndex links to. The gallery machinery
+ * otherwise binds a fetch to the source's hosts; a TGP page is by
+ * definition on a third-party host, so the binding is replaced by these
+ * guards, applied to the page and to every picture, on every hop:
+ * https only, the host must resolve (all of its addresses) to public IPs
+ * only -- no private, loopback, link-local, multicast or reserved
+ * ranges -- redirects are followed by hand (at most MAX_REDIRECTS) and
+ * re-validated per hop, pictures must answer an image content type, and
+ * the standing size caps apply. A name is resolved and then fetched by
+ * name, so a hostile resolver could still rebind between the two; the
+ * per-hop re-validation bounds that to the same public range.
+ */
+function ipIsPublic(ip: string): boolean {
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    if (a === 0 || a === 10 || a === 127 || a >= 224) return false;
+    if (a === 172 && b >= 16 && b <= 31) return false;
+    if (a === 192 && (b === 168 || b === 0)) return false;
+    if (a === 169 && b === 254) return false;
+    if (a === 100 && b >= 64 && b <= 127) return false;
+    if (a === 198 && (b === 18 || b === 19)) return false;
+    return true;
+  }
+  const v6 = ip.toLowerCase();
+  if (v6 === '::1' || v6 === '::') return false;
+  if (/^fe[89ab]/.test(v6) || /^f[cd]/.test(v6) || /^ff/.test(v6)) return false;
+  const mapped = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(v6);
+  if (mapped) return ipIsPublic(mapped[1]);
+  return true;
+}
+
+async function assertPublicHost(hostname: string): Promise<void> {
+  const { lookup } = await import('node:dns/promises');
+  let rows: { address: string }[];
+  try {
+    rows = await lookup(hostname, { all: true, verbatim: true });
+  } catch {
+    throw new WebSourceError('network', `Could not resolve ${hostname}`);
+  }
+  if (!rows.length || rows.some((r) => !ipIsPublic(r.address))) {
+    throw new WebSourceError('blocked', `${hostname} does not resolve to a public address`);
+  }
+}
+
+async function guardedFetch(rawUrl: string, accept: string, maxBytes: number): Promise<{ body: Buffer; contentType: string | null }> {
+  let url = rawUrl;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    let u: URL;
+    try {
+      u = new URL(url);
+    } catch {
+      throw new WebSourceError('bad-url', 'That is not a valid URL');
+    }
+    if (u.protocol !== 'https:' || u.username || u.password || u.port) {
+      throw new WebSourceError('blocked', 'Only plain https addresses can be fetched');
+    }
+    await assertPublicHost(u.hostname.toLowerCase());
+    let res: Response;
+    try {
+      res = await fetch(u.toString(), { redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS), headers: { 'User-Agent': BROWSER_UA, Accept: accept } });
+    } catch {
+      throw new WebSourceError('network', `Could not reach ${u.hostname}`);
+    }
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('location');
+      if (!loc || hop === MAX_REDIRECTS) throw new WebSourceError('http', `The page answered HTTP ${res.status}`);
+      url = new URL(loc, u).toString();
+      continue;
+    }
+    if (res.status === 429) throw new WebSourceError('rate-limited', 'The hosting site is rate-limiting requests; try again later');
+    if (res.status === 403 || res.status === 401) throw new WebSourceError('blocked', 'The hosting site refused the request');
+    if (!res.ok) throw new WebSourceError('http', `The page answered HTTP ${res.status}`);
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length > maxBytes) throw new WebSourceError('bad-response', 'The answer is unexpectedly large');
+    return { body: buf, contentType: res.headers.get('content-type') };
+  }
+  throw new WebSourceError('http', 'The page redirected too often');
+}
+
+/** A third-party gallery page's text, through the guards above. */
+async function guardedFetchText(rawUrl: string): Promise<string> {
+  return (await guardedFetch(rawUrl, 'text/html', MAX_PAGE_BYTES)).body.toString('utf8');
+}
+
+/** One picture from a third-party host: image content type or nothing. */
+async function guardedFetchImage(rawUrl: string): Promise<Buffer | null> {
+  try {
+    const { body, contentType } = await guardedFetch(rawUrl, 'image/*', 10 * 1024 * 1024);
+    return /^image\//.test(contentType ?? '') && body.length ? body : null;
+  } catch {
+    return null;
   }
 }
 
@@ -994,6 +1112,52 @@ const pornteengirl: WebSourceDef = {
     }
     return meta;
   },
+  profileUrl: (id) => `https://www.pornteengirl.com/model/${id}.html`,
+  // PornTeenGirl hosts no sets: her scene tiles link out to the sites
+  // themselves. The resolver below is the whole adapter -- a tile that
+  // points at a MetArt-network gallery (access.<site>.com/track/...)
+  // resolves to that gallery and is read through the network's API,
+  // exactly like a MetArt set (member session rules included); a tile
+  // pointing anywhere elitogram has no machinery for (an AnalVids watch
+  // page) is recognised so the answer can say plainly that it cannot be
+  // saved, instead of pretending it is not a set at all.
+  gallery: {
+    parseUrl(raw) {
+      if (typeof raw !== 'string' || raw.length > 2048) return null;
+      let u: URL;
+      try {
+        u = new URL(raw.trim());
+      } catch {
+        return null;
+      }
+      if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password || u.port) return null;
+      const host = u.hostname.toLowerCase();
+      const track = /^access\.(metart|metartx|sexart)\.com$/.exec(host);
+      if (track) {
+        const m = /^\/track\/[A-Za-z0-9._-]{1,200}\/model\/([a-z0-9][a-z0-9-]{0,99})\/gallery\/(\d{8})\/([A-Za-z0-9_.-]{1,100})\/?$/i.exec(u.pathname);
+        if (!m) return null;
+        const model = m[1].toLowerCase();
+        return { id: `ma:${track[1]}:${model}:${m[2]}:${m[3]}`, url: `https://access.${track[1]}.com${u.pathname}` };
+      }
+      if (host === 'www.analvids.com' || host === 'analvids.com') {
+        const m = /^\/watch\/(\d{4,12})(?:\/[a-z0-9_-]{0,200})?\/?$/i.exec(u.pathname);
+        if (!m) return null;
+        return { id: `av:${m[1]}`, url: `https://www.analvids.com/watch/${m[1]}` };
+      }
+      return null;
+    },
+    async load(ref) {
+      if (ref.id.startsWith('av:')) {
+        throw new WebSourceError('blocked', 'That PornTeenGirl tile is an AnalVids watch page -- a video page on a site elitogram has no set machinery for -- so this set cannot be saved');
+      }
+      const [, site, model, date, name] = ref.id.split(':');
+      return loadMetartNetworkGallery('pornteengirl', `www.${site}.com`, model, date, name);
+    },
+    parse(body, ref) {
+      const [, , model, date, name] = ref.id.split(':');
+      return parseMetartNetworkGallery(body, { model, date, name }, ref.url);
+    },
+  },
 };
 
 // Eurobabeindex: https://www.eurobabeindex.com/sbandoindex/<slug>.html
@@ -1101,6 +1265,76 @@ const eurobabeindex: WebSourceDef = {
       }
     }
     return meta;
+  },
+  profileUrl: (id) => `https://www.eurobabeindex.com/sbandoindex/${id}.html`,
+  // Her sample galleries live on third-party hosted-TGP pages, outside
+  // this source's own hosts. The adapter is a generic TGP set parser --
+  // a thumbnail grid whose pictures sit in the gallery's own folder,
+  // grouped by a size segment, the largest group being the set -- and it
+  // only ever runs on a URL with that shape: one the linked profile's
+  // gallery list carries, or the same shape pasted into web import. The
+  // host binding every other source enjoys is replaced by the guarded
+  // fetch (guardedFetchText/guardedFetchImage above): https only,
+  // public IPs only, every redirect hop re-validated.
+  gallery: {
+    parseUrl(raw) {
+      if (typeof raw !== 'string' || raw.length > 2048) return null;
+      let u: URL;
+      try {
+        u = new URL(raw.trim());
+      } catch {
+        return null;
+      }
+      if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password || u.port) return null;
+      const host = u.hostname.toLowerCase();
+      if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(host)) return null;
+      const m = /^\/galleries\/([a-z0-9][a-z0-9_-]{0,60})\/([a-z0-9][a-z0-9_-]{0,120})(?:\/index\.html?)?\/?$/i.exec(u.pathname);
+      if (!m) return null;
+      const folder = `${m[1].toLowerCase()}/${m[2].toLowerCase()}`;
+      return { id: `${host}/${folder}`, url: `https://${host}/galleries/${folder}/` };
+    },
+    async load(ref) {
+      // Tests point the source at a local stub, like every other source:
+      // fetchPage swaps the stub origin in for the page's own.
+      if (baseOverride('eurobabeindex')) return fetchPage(eurobabeindex, ref);
+      return guardedFetchText(ref.url);
+    },
+    parse(html, ref) {
+      const title = clean(/<title>([^<]{1,300})<\/title>/i.exec(html)?.[1]?.replace(/\s*\|\s*[^|]{1,80}$/, ''), 200);
+      if (!title) return null;
+      // The set's pictures: every image URL under the gallery's own
+      // folder, on whatever CDN host the page uses, grouped by their
+      // size segment (no segment counts as the original, i.e. largest).
+      const folder = ref.id.split('/').slice(1).join('/');
+      const esc = folder.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const re = new RegExp(`https://[a-z0-9.-]+/galleries/${esc}/(?:(\\d{2,5})/)?(\\d{1,4})\\.(jpg|jpeg|png|webp|avif)`, 'gi');
+      const groups = new Map<number, Map<number, string>>();
+      for (const m of html.matchAll(re)) {
+        const size = m[1] ? Number(m[1]) : Number.MAX_SAFE_INTEGER;
+        const num = Number(m[2]);
+        if (!Number.isInteger(num) || num < 1) continue;
+        const g = groups.get(size) ?? new Map<number, string>();
+        if (!g.has(num)) g.set(num, m[0]);
+        groups.set(size, g);
+      }
+      if (!groups.size) return null;
+      const best = [...groups.entries()].sort((a, b) => b[0] - a[0])[0][1];
+      const image_urls = [...best.entries()].sort((a, b) => a[0] - b[0]).slice(0, MAX_GALLERY_IMAGES).map(([, url]) => url);
+      if (!image_urls.length) return null;
+      // The page names its model in the pictures' own alt text
+      // ("Photo #3 of Milla posing in ..."): that name, folded the way
+      // EuroBabeIndex folds its slugs, is the performer suggestion --
+      // the import flow still confirms it like every other suggestion.
+      const performers: { id: string; name: string }[] = [];
+      const alt = /alt=["']Photo #\d{1,4} of ([^"'<>]{1,80}?) posing/i.exec(html)?.[1] ?? /<meta name=["']description["'] content=["']Discover ([^"'<>]{1,80}?)['’]/i.exec(html)?.[1];
+      const name = clean(alt ?? '', 120);
+      if (name) {
+        const id = name.toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '');
+        if (id) performers.push({ id, name });
+      }
+      return { id: ref.id, url: ref.url, title, date: null, image_urls, performers };
+    },
+    imageFetch: (url) => guardedFetchImage(url),
   },
 };
 
@@ -1555,6 +1789,99 @@ const pornpics: WebSourceDef = {
   },
 };
 
+// --- The MetArt network's gallery API -------------------------------------
+// One gallery on any MetArt-network site (metart.com itself, and the
+// MetArtX / SexArt pages PornTeenGirl's tiles resolve to) is read from
+// the site's own JSON API: /api/gallery?model=<slug>&date=<yyyymmdd>&
+// name=<NAME>. Unauthenticated, that API names every photo but serves no
+// reachable full-size file -- the only addressable per-photo file is a
+// 213x320 thumbnail, and elitogram never saves thumbnails as a set. With
+// a member session (METART_SESSION_COOKIE, supplied by Thomas in the
+// server environment like TPDB_API_KEY) the same answer carries the
+// photos' full-size paths / download permission, and only then does a
+// set exist here. Without one, a save attempt answers exactly that.
+async function loadMetartNetworkGallery(sourceKey: string, apiHost: string, model: string, date: string, name: string): Promise<string> {
+  const { config } = await import('./config.js');
+  const qs = `model=${encodeURIComponent(model)}&date=${encodeURIComponent(date)}&name=${encodeURIComponent(name)}`;
+  const override = baseOverride(sourceKey);
+  const url = override ? `${override}/api/gallery?${qs}` : `https://${apiHost}/api/gallery?${qs}`;
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+      headers: {
+        'User-Agent': BROWSER_UA,
+        Accept: 'application/json',
+        ...(config.metartSessionCookie ? { Cookie: config.metartSessionCookie } : {}),
+      },
+    });
+  } catch {
+    throw new WebSourceError('network', `Could not reach ${apiHost}`);
+  }
+  if (res.status === 429) throw new WebSourceError('rate-limited', 'The MetArt network is rate-limiting requests; try again later');
+  if (res.status === 403 || res.status === 401) throw new WebSourceError('blocked', 'The MetArt network refused the request');
+  if (!res.ok) throw new WebSourceError('http', `The MetArt network answered HTTP ${res.status}`);
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (buf.length > MAX_PAGE_BYTES) throw new WebSourceError('bad-response', 'The MetArt network answer is unexpectedly large');
+  return buf.toString('utf8');
+}
+
+/**
+ * Parses one MetArt-network gallery API answer into a set. Throws the
+ * "needs a member session" refusal when the answer carries no full-size
+ * photo -- the state every unauthenticated answer is in.
+ */
+function parseMetartNetworkGallery(body: string, expect: { model: string; date: string; name: string }, pageUrl: string): WebGalleryPage {
+  let j: any;
+  try {
+    j = JSON.parse(body);
+  } catch {
+    throw new WebSourceError('bad-response', 'The MetArt network answer was not the expected JSON');
+  }
+  const wantPath = `/model/${expect.model}/gallery/${expect.date}/${expect.name}`.toLowerCase();
+  if (!j || typeof j !== 'object' || String(j.path ?? '').toLowerCase() !== wantPath) {
+    throw new WebSourceError('bad-response', 'The MetArt network answered with a different gallery');
+  }
+  const title = clean(j.name, 200);
+  if (!title) throw new WebSourceError('bad-response', 'The MetArt network answer names no gallery');
+  const siteUUID = typeof j.siteUUID === 'string' && /^[0-9A-F]{32}$/i.test(j.siteUUID) ? j.siteUUID : null;
+  const galleryUUID = typeof j.UUID === 'string' && /^[0-9A-F]{32}$/i.test(j.UUID) ? j.UUID : null;
+  const image_urls: string[] = [];
+  for (const e of Array.isArray(j.photos?.media) ? j.photos.media : []) {
+    if (image_urls.length >= MAX_GALLERY_IMAGES) break;
+    let url: string | null = null;
+    if (typeof e?.path === 'string') {
+      // A photo the answer itself addresses: full size only -- the
+      // thumbnail files carry an s_/t_ prefix and are never a set.
+      const file = e.path.split('/').pop() ?? '';
+      if (!/^(s_|t_)/i.test(file)) url = maPicture(e.siteUUID ?? siteUUID, e.path, /^\/media\/[0-9A-F]{32}\/[A-Za-z0-9_.-]{1,120}$/i);
+    } else if (j.hasPermissions === true && siteUUID && galleryUUID && typeof e?.UUID === 'string' && /^[0-9A-F]{32}$/i.test(e.UUID)) {
+      // A member answer that grants the gallery but lists its photos by
+      // id only: the network serves a photo at the canonical CDN layout.
+      url = `${MA_CDN}/${siteUUID}/media/${galleryUUID}/${e.UUID}.jpg`;
+    }
+    if (url && !image_urls.includes(url)) image_urls.push(url);
+  }
+  if (!image_urls.length) {
+    if (j.hasPermissions === true) {
+      throw new WebSourceError('bad-response', 'The MetArt member session answered, but no full-size photo could be read from it');
+    }
+    throw new WebSourceError(
+      'blocked',
+      'MetArt picture sets need a member session: the public API serves thumbnails only, and a set is never saved from thumbnails. Set METART_SESSION_COOKIE in the server environment (the session cookie of a MetArt member account) and try again; a configured session that has expired answers the same way.',
+    );
+  }
+  const performers: { id: string; name: string }[] = [];
+  for (const m of Array.isArray(j.models) ? j.models : []) {
+    const slug = /^\/model\/([a-z0-9][a-z0-9-]{0,99})$/i.exec(typeof m?.path === 'string' ? m.path : '')?.[1]?.toLowerCase();
+    const name = clean(m?.name, 120);
+    if (slug && name && !performers.some((p) => p.id === slug)) performers.push({ id: slug, name });
+  }
+  const day = /^(\d{4}-\d{2}-\d{2})T/.exec(typeof j.publishedAt === 'string' ? j.publishedAt : '')?.[1] ?? null;
+  return { id: `${expect.model}/${expect.date}/${expect.name}`, url: pageUrl, title, date: day, image_urls, performers };
+}
+
 // MetArt: https://www.metart.com/model/<slug> -- the page is an empty app
 // shell; the profile is read from the JSON the site's own page loads.
 const MA_HOSTS = new Set(['www.metart.com', 'metart.com']);
@@ -1630,6 +1957,28 @@ const metart: WebSourceDef = {
       });
     }
     return meta;
+  },
+  profileUrl: (id) => `https://www.metart.com/model/${id}`,
+  gallery: {
+    // A set is the gallery page the profile lists; it is read from the
+    // network's API (load/parseMetartNetworkGallery above), which needs
+    // a member session before it serves any full-size photo.
+    parseUrl(raw) {
+      const u = urlOf(raw, MA_HOSTS);
+      if (!u) return null;
+      const m = /^\/model\/([a-z0-9][a-z0-9-]{0,99})\/gallery\/(\d{8})\/([A-Za-z0-9_.-]{1,100})\/?$/i.exec(u.pathname);
+      if (!m) return null;
+      const model = m[1].toLowerCase();
+      return { id: `${model}/${m[2]}/${m[3]}`, url: `https://www.metart.com/model/${model}/gallery/${m[2]}/${m[3]}` };
+    },
+    load: (ref) => {
+      const [model, date, name] = ref.id.split('/');
+      return loadMetartNetworkGallery('metart', 'www.metart.com', model, date, name);
+    },
+    parse(body, ref) {
+      const [model, date, name] = ref.id.split('/');
+      return parseMetartNetworkGallery(body, { model, date, name }, ref.url);
+    },
   },
 };
 
@@ -2397,6 +2746,40 @@ const tmdb: WebSourceDef = {
 // Pornhub: https://www.pornhub.com/pornstar/<slug>, or /model/<slug> for a
 // performer who runs her own account. Both are the same kind of page.
 const PH_HOSTS = new Set(['www.pornhub.com', 'pornhub.com']);
+
+/** A Pornhub page URL on any language edition, validated like a profile URL. */
+function phPageUrl(raw: unknown): URL | null {
+  if (typeof raw !== 'string' || raw.length > 2048) return null;
+  let u: URL;
+  try {
+    u = new URL(raw.trim());
+  } catch {
+    return null;
+  }
+  if (u.protocol !== 'https:' || u.username || u.password || u.port || !/^(?:www\.|[a-z]{2}\.)?pornhub\.com$/i.test(u.hostname)) return null;
+  return u;
+}
+
+/**
+ * A photo page's main picture: the image in the photo section, else the
+ * widest signed variant the page carries. Pornhub signs each size
+ * separately, so only a size the page itself offers can be fetched --
+ * the main view (575 wide) is the largest anonymous one; the unsigned
+ * original answers 403.
+ */
+function phMainPhoto(html: string): string | null {
+  const secAt = html.indexOf('id="photoImageSection"');
+  if (secAt >= 0) {
+    const src = /<img\b[^<>]{0,300}?\bsrc=["'](https:\/\/[a-z0-9-]+\.phncdn\.com\/[^"'<>]{1,700})["']/i.exec(html.slice(secAt, secAt + 4000))?.[1];
+    if (src) return src;
+  }
+  let best: { w: number; url: string } | null = null;
+  for (const m of html.matchAll(/https:\/\/[a-z0-9-]+\.phncdn\.com\/[^"'<> ]*?rs:fit:(\d{2,5}):(\d{2,5})[^"'<> ]*/gi)) {
+    const w = Number(m[1]);
+    if (!best || w > best.w) best = { w, url: m[0] };
+  }
+  return best?.url ?? null;
+}
 const PH_IMG_HOSTS = new Set(['ei.phncdn.com', 'di.phncdn.com', 'ci.phncdn.com']);
 const PH_MONTHS: Record<string, string> = { jan: 'January', feb: 'February', mar: 'March', apr: 'April', jun: 'June', jul: 'July', aug: 'August', sep: 'September', oct: 'October', nov: 'November', dec: 'December' };
 const pornhub: WebSourceDef = {
@@ -2487,7 +2870,150 @@ const pornhub: WebSourceDef = {
     }
     meta.image_url = pics[0] ?? null;
     meta.image_urls = pics;
+    // Her own albums: the loader appended her /photos page's album
+    // listing (id="ph-own-albums"); the profile page itself lists none.
+    const albAt = html.indexOf('id="ph-own-albums"');
+    if (albAt >= 0) {
+      const seg = html.slice(albAt, albAt + 80_000);
+      for (const m of seg.matchAll(/id=["']albumphoto(\d{4,12})["']/gi)) {
+        if (meta.galleries.length >= MAX_GALLERIES) break;
+        const item = seg.slice(m.index, m.index + 4000);
+        const title = clean(/title-album["']>([^<>]{1,200})</i.exec(item)?.[1] ?? '', 200);
+        const url = `https://www.pornhub.com/album/${m[1]}`;
+        if (!title || meta.galleries.some((g) => g.url === url)) continue;
+        const thumb = /data-bkg=["'](https:\/\/[^"'<>]{1,600})["']/i.exec(item)?.[1] ?? null;
+        meta.galleries.push({ title, url, thumb });
+      }
+    }
     return meta;
+  },
+  // The profile page does not list her albums; her /photos page does.
+  // The loader reads both and appends the album listing to the profile
+  // page for the parser above; a /photos page that will not load simply
+  // leaves the profile without an album list.
+  async load(ref) {
+    const html = await fetchPage(pornhub, ref);
+    try {
+      const photos = await fetchPage(pornhub, { id: ref.id, url: `${ref.url}/photos` });
+      const at = photos.indexOf('photosAlbumsListing');
+      if (at < 0) return html;
+      const end = photos.indexOf('</ul>', at);
+      if (end < 0) return html;
+      return `${html}\n<div id="ph-own-albums">${photos.slice(at, end + 5)}</div>`;
+    } catch {
+      return html;
+    }
+  },
+  profileUrl: (id) => (id.startsWith('model/') ? `https://www.pornhub.com/model/${id.slice('model/'.length)}` : `https://www.pornhub.com/pornstar/${id}`),
+  gallery: {
+    // Two page kinds: a photo album (its pictures save as one post) and
+    // a video page (its file saves as one post, through yt-dlp).
+    parseUrl(raw) {
+      const u = phPageUrl(raw);
+      if (!u) return null;
+      const album = /^\/album\/(\d{4,12})\/?$/i.exec(u.pathname);
+      if (album) return { id: `album-${album[1]}`, url: `https://www.pornhub.com/album/${album[1]}` };
+      if (u.pathname.toLowerCase() === '/view_video.php') {
+        const key = u.searchParams.get('viewkey') ?? '';
+        if (/^[a-z0-9]{6,24}$/i.test(key)) return { id: `video-${key.toLowerCase()}`, url: `https://www.pornhub.com/view_video.php?viewkey=${key.toLowerCase()}` };
+      }
+      return null;
+    },
+    async load(ref) {
+      if (ref.id.startsWith('video-')) return fetchPage(pornhub, ref);
+      // An album page lists its photos as thumbnails linking to photo
+      // pages; each photo page carries that picture's main view. The
+      // loader resolves them (bounded by the standing picture cap) and
+      // appends them as plain img tags for the parser.
+      const html = await fetchPage(pornhub, ref);
+      const ids: string[] = [];
+      for (const m of html.matchAll(/photoAlbumListContainer["'] id=["']photo_\d{4,12}_(\d{4,14})["']/gi)) {
+        if (!ids.includes(m[1]) && ids.length < MAX_GALLERY_IMAGES) ids.push(m[1]);
+      }
+      if (!ids.length) {
+        for (const m of html.matchAll(/href=["']\/photo\/(\d{4,14})["']/gi)) {
+          if (!ids.includes(m[1]) && ids.length < MAX_GALLERY_IMAGES) ids.push(m[1]);
+        }
+      }
+      const imgs: string[] = [];
+      for (const pid of ids) {
+        try {
+          const page = await fetchPage(pornhub, { id: pid, url: `https://www.pornhub.com/photo/${pid}` });
+          const src = phMainPhoto(page);
+          if (src) imgs.push(`<img class="ph-full" src="${src}">`);
+        } catch {
+          /* a photo page that will not load is skipped, like a failed picture */
+        }
+      }
+      return `${html}\n<div id="ph-album-full">${imgs.join('\n')}</div>`;
+    },
+    parse(html, ref) {
+      if (ref.id.startsWith('video-')) {
+        const title =
+          clean(/<meta property="og:title" content="([^"]{1,300})"/i.exec(html)?.[1], 300) ??
+          clean(/<h1\b[^<>]{0,160}>(?:\s*<[^<>]{0,60}>)*\s*([^<>]{1,300})<\/h1>/i.exec(html)?.[1], 300);
+        if (!title) return null;
+        const poster = /<meta property="og:image" content="([^"]{1,700})"/i.exec(html)?.[1] ?? null;
+        const performers: { id: string; name: string }[] = [];
+        const up = /<div class="usernameWrap">\s*<a\b[^<>]{0,200}?href="\/(pornstar|model)\/([a-z0-9_-]{1,100})"[^<>]{0,200}?>([^<>]{1,120})<\/a>/i.exec(html);
+        if (up) {
+          const name = clean(up[3], 120);
+          if (name) performers.push({ id: up[1] === 'model' ? `model/${up[2].toLowerCase()}` : up[2].toLowerCase(), name });
+        }
+        return { id: ref.id, url: ref.url, title, date: null, image_urls: [], video: { url: ref.url, bytes: null, quality: null, poster }, performers };
+      }
+      const title = clean(
+        /<title>([^<]{1,300})<\/title>/i
+          .exec(html)?.[1]
+          ?.replace(/\s+-\s+[^<>]{1,80}['’]s Albums\s*$/i, '')
+          .replace(/\s*\|\s*Pornhub\s*$/i, ''),
+        300,
+      );
+      if (!title) return null;
+      const image_urls: string[] = [];
+      for (const m of html.matchAll(/<img class="ph-full" src="([^"]{1,700})"/gi)) {
+        if (!image_urls.includes(m[1]) && image_urls.length < MAX_GALLERY_IMAGES) image_urls.push(m[1]);
+      }
+      if (!image_urls.length) return null;
+      // The album page names its owner only in the title's tail, with no
+      // slug to build a profile from: no performer is guessed, so the
+      // import flow asks the editor to pick the profile, as designed.
+      return { id: ref.id, url: ref.url, title, date: null, image_urls, performers: [] };
+    },
+    // A video page links no file: yt-dlp (already in the image, the
+    // TikTok pattern) fetches it, capped like every other video import.
+    async downloadVideo(page, destAbs) {
+      const target0 = page.video?.url;
+      if (!target0) return null;
+      const { config } = await import('./config.js');
+      const { execFile } = await import('node:child_process');
+      const { stat, unlink } = await import('node:fs/promises');
+      const override = baseOverride('pornhub');
+      let target = target0;
+      if (override) {
+        const u = new URL(target0);
+        target = `${override}${u.pathname}${u.search}`;
+      }
+      try {
+        await new Promise<void>((resolve, reject) => {
+          execFile(
+            config.ytDlpBin,
+            ['--no-progress', '--no-warnings', '-f', 'bv*[height<=1080]+ba/b[height<=1080]/bv*+ba/b', '-S', 'vcodec:h264', '--merge-output-format', 'mp4', '-o', destAbs, target],
+            { timeout: VIDEO_DEADLINE_MS, windowsHide: true, maxBuffer: 4 * 1024 * 1024 },
+            (err) => (err ? reject(err) : resolve()),
+          );
+        });
+      } catch {
+        await unlink(destAbs).catch(() => undefined);
+        return null;
+      }
+      const st = await stat(destAbs).catch(() => null);
+      if (!st || !st.size || st.size > MAX_VIDEO_BYTES) {
+        await unlink(destAbs).catch(() => undefined);
+        return null;
+      }
+      return st.size;
+    },
   },
 };
 
@@ -2611,7 +3137,7 @@ export async function getWebGallery(source: string, rawUrl: string): Promise<Web
   if (!def?.gallery) throw new WebSourceError('bad-url', 'This source has no downloadable picture sets');
   const ref = def.gallery.parseUrl(rawUrl);
   if (!ref) throw new WebSourceError('bad-url', `That is not a ${def.label} picture set`);
-  const page = def.gallery.parse(await fetchPage(def, ref), ref);
+  const page = def.gallery.parse(def.gallery.load ? await def.gallery.load(ref) : await fetchPage(def, ref), ref);
   if (!page) throw new WebSourceError('bad-response', `No picture set was found on that ${def.label} page`);
   return page;
 }
@@ -2633,6 +3159,9 @@ export async function downloadWebGalleryVideo(source: string, page: WebGalleryPa
   const def = WEB_SOURCES[source];
   const video = page.video;
   if (!def || !video) return null;
+  // A source whose file no page links directly (Pornhub) fetches it with
+  // its own downloader instead of the streamed fetch below.
+  if (def.gallery?.downloadVideo) return def.gallery.downloadVideo(page, destAbs);
   const start = urlOf(video.url, def.hosts);
   if (!start) return null;
   const override = baseOverride(source);
@@ -2689,7 +3218,12 @@ export async function getWebGalleryImage(source: string, url: string): Promise<B
   const override = baseOverride(source);
   const target = new URL(url);
   try {
-    return await fetchPerformerImage(override ? `${override}${target.pathname}` : url, { timeoutMs: 30_000 });
+    if (override) return await fetchPerformerImage(`${override}${target.pathname}`, { timeoutMs: 30_000 });
+    // A set whose pictures sit outside the source's own hosts (the
+    // hosted-TGP galleries) fetches them through its own guarded fetch.
+    const own = WEB_SOURCES[source]?.gallery?.imageFetch;
+    if (own) return await own(url);
+    return await fetchPerformerImage(url, { timeoutMs: 30_000 });
   } catch {
     return null;
   }
