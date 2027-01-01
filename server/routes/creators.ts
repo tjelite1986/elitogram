@@ -17,7 +17,7 @@ import { tpdbStatus } from './tpdb.js';
 import { squareAvatar } from '../jobs/maintenance.js';
 import { cachePerformerImages, fetchPerformerImage, onPerformerImgHost, removePerformerImageFiles, performerImageFile } from '../media/performerImages.js';
 import { startWorkImageCaching, removeWorkImageFiles, uniqueImageStamp } from '../media/workImages.js';
-import { acceptsSavedPage, savedPageOnly, takesSavedImages, downloadWebGalleryVideo, getWebGallery, getWebGalleryImage, getWebPerformer, hasGalleryDownload, isWebSource, MAX_GALLERIES, parseSavedPage, parseWebGalleryUrl, parseWebUrl, WEB_SOURCES, WebSourceError, type WebGallery, type WebGalleryPage, type WebMeta } from '../websources.js';
+import { acceptsSavedPage, savedPageOnly, takesSavedImages, downloadWebGalleryVideo, getWebGallery, getWebGalleryImage, getWebPerformer, hasGalleryDownload, impersonatedFetch, isWebSource, MAX_GALLERIES, parseSavedPage, parseWebGalleryUrl, parseWebUrl, WEB_SOURCES, WebSourceError, type WebGallery, type WebGalleryPage, type WebMeta } from '../websources.js';
 import { hubIdentitySiblings, hubMetaRows, hubPersonForCreator, hubWorkRows } from '../hub.js';
 import { config } from '../config.js';
 
@@ -1028,7 +1028,10 @@ async function storePerformerMetaNow(c: any, meta: StoredPerformer, basedOn?: Li
   const fetchedAt = now();
   // The stamp names the files; unique, so two sources stored in the same
   // millisecond never write the same names.
-  const images = await cachePerformerImages(c.id, meta.image_urls, uniqueImageStamp(), fetch, meta.image_bytes);
+  // IAFD's browser check reads the TLS fingerprint, so its pictures
+  // are fetched through the impersonating sidecar like its pages.
+  const imageFetch = meta.source === 'iafd' ? impersonatedFetch : fetch;
+  const images = await cachePerformerImages(c.id, meta.image_urls, uniqueImageStamp(), imageFetch, meta.image_bytes);
   let replaced: string[] = [];
   let staleWorks: { poster_path: string | null; image_path: string | null }[] = [];
   const store = db.transaction(() => {
@@ -1097,7 +1100,7 @@ async function storePerformerMetaNow(c: any, meta: StoredPerformer, basedOn?: Li
   if (!c.avatar_path && meta.image_url) {
     const tmp = mediaAbs(`${APP_DIRS.tmp}/performer-${c.id}-${Date.now()}`);
     try {
-      const buf = await fetchPerformerImage(meta.image_url, { timeoutMs: 30_000 });
+      const buf = await fetchPerformerImage(meta.image_url, { timeoutMs: 30_000, fetchImpl: imageFetch });
       if (!buf) throw new Error('performer picture: not downloaded');
       await fsp.writeFile(tmp, buf);
       const rel = await squareAvatar(tmp, `c${c.id}`);

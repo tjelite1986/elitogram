@@ -48,6 +48,9 @@ export const config = {
   galleryDlBin: env('GALLERYDL_BIN', 'gallery-dl'),
   // pip of the virtualenv that holds yt-dlp and gallery-dl; used by the update job.
   downloaderPip: process.env.DOWNLOADER_PIP || '',
+  // The virtualenv's Python itself, for the curl-cffi impersonating
+  // fetch (websources.ts); derived from downloaderPip when unset.
+  downloaderPython: env('DOWNLOADER_PYTHON', ''),
   ffprobeBin: env('FFPROBE_BIN', 'ffprobe'),
   ffmpegBin: env('FFMPEG_BIN', 'ffmpeg'),
   vapidPublic: process.env.VAPID_PUBLIC_KEY || '',

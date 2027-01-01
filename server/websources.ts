@@ -33,6 +33,7 @@
 
 import { createWriteStream } from 'node:fs';
 import { unlink } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fetchPerformerImage } from './media/performerImages.js';
@@ -425,6 +426,96 @@ function urlOf(raw: unknown, hosts: Set<string>): URL | null {
   return u;
 }
 
+/**
+ * Impersonating fetch through the curl-cffi Python that ships in the
+ * image with the downloaders (yt-dlp[default,curl-cffi]): a plain request
+ * only carries a Chrome user-agent string, while IAFD's check reads the
+ * TLS fingerprint, which impersonation answers. The sidecar pattern is
+ * the one gallery-dl already uses (an external binary from the same
+ * virtualenv, execFile, a timeout, a size cap); no dependency is added.
+ * The script answers with a small header block (status, content type,
+ * final URL) ahead of the raw body, so one channel carries both.
+ */
+const IMPERSONATE_SCRIPT = `
+import sys
+
+def main():
+    url, accept = sys.argv[1], sys.argv[2]
+    try:
+        from curl_cffi import requests
+    except Exception as e:
+        sys.stderr.write('unavailable: %s' % e)
+        return 4
+    try:
+        r = requests.get(url, impersonate='chrome', timeout=20,
+                         headers={'Accept': accept} if accept else {},
+                         allow_redirects=True)
+    except Exception as e:
+        sys.stderr.write('network: %s' % e)
+        return 3
+    out = sys.stdout.buffer
+    head = 'STATUS %d\\r\\nTYPE %s\\r\\nURL %s\\r\\n\\r\\n' % (
+        r.status_code, r.headers.get('content-type', ''), r.url)
+    out.write(head.encode('utf-8', 'replace'))
+    out.write(r.content)
+    return 0
+
+sys.exit(main())
+`;
+
+interface ImpersonatedResult {
+  status: number;
+  contentType: string | null;
+  finalUrl: string;
+  body: Buffer;
+}
+
+async function impersonatedGet(url: string, accept: string): Promise<ImpersonatedResult> {
+  const [{ config }, { execFile }] = await Promise.all([import('./config.js'), import('node:child_process')]);
+  const python = config.downloaderPython || (config.downloaderPip ? join(dirname(config.downloaderPip), 'python') : '/opt/dl/bin/python');
+  const buf = await new Promise<Buffer>((resolve, reject) => {
+    execFile(
+      python,
+      ['-c', IMPERSONATE_SCRIPT, url, accept],
+      { encoding: 'buffer', maxBuffer: 24 * 1024 * 1024, timeout: 40_000, windowsHide: true },
+      (err, stdout) => (err ? reject(err) : resolve(stdout as unknown as Buffer)),
+    );
+  });
+  const split = buf.indexOf('\r\n\r\n');
+  if (split < 0) throw new WebSourceError('bad-response', 'The impersonating fetch answered in an unexpected shape');
+  const head = buf.subarray(0, split).toString('utf8');
+  const status = Number(/^STATUS (\d{3})$/m.exec(head)?.[1] ?? NaN);
+  if (!Number.isInteger(status)) throw new WebSourceError('bad-response', 'The impersonating fetch answered in an unexpected shape');
+  return {
+    status,
+    contentType: /^TYPE (.+)$/m.exec(head)?.[1]?.trim() || null,
+    finalUrl: /^URL (.+)$/m.exec(head)?.[1]?.trim() || url,
+    body: buf.subarray(split + 4),
+  };
+}
+
+/**
+ * A fetch-shaped front on impersonatedGet, for the image caching that
+ * takes a fetch implementation: the caller still checks status, content
+ * type and bytes itself. A sidecar that will not run answers 502, which
+ * the image paths treat as "no picture", never as a failed link.
+ */
+export async function impersonatedFetch(input: unknown, init?: { headers?: unknown }): Promise<Response> {
+  const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : ((input as { url?: string })?.url ?? '');
+  let accept = 'image/*';
+  const h = (init as { headers?: Record<string, string> } | undefined)?.headers;
+  if (h) for (const [k, v] of Object.entries(h)) if (k.toLowerCase() === 'accept' && typeof v === 'string') accept = v;
+  try {
+    const r = await impersonatedGet(url, accept);
+    return new Response(r.body.length ? (r.body as unknown as BodyInit) : null, {
+      status: r.status,
+      headers: r.contentType ? { 'content-type': r.contentType } : undefined,
+    });
+  } catch {
+    return new Response(null, { status: 502 });
+  }
+}
+
 // IAFD: https://www.iafd.com/person.rme/id=<uuid> (older links use perfid=<slug>).
 const IAFD_HOSTS = new Set(['www.iafd.com', 'iafd.com']);
 const iafd: WebSourceDef = {
@@ -432,9 +523,78 @@ const iafd: WebSourceDef = {
   label: 'IAFD',
   hosts: IAFD_HOSTS,
   // The site has put a browser check in front of its pages and pictures
-  // (seen 31 Dec 2026), so a saved page and its picture are accepted.
+  // (seen 31 Dec 2026): the check reads the TLS fingerprint, so the page
+  // is read through the impersonating sidecar (load, below) and its
+  // picture through the same hands. A saved page and its picture are
+  // still accepted for when the check hardens again.
   fetchFirst: true,
   savedImages: true,
+  async load(ref) {
+    // Tests point the source at a local stub through the base override;
+    // that path keeps the plain fetch it has always used.
+    if (baseOverride('iafd')) return fetchPage(iafd, ref);
+    let r: ImpersonatedResult;
+    try {
+      r = await impersonatedGet(ref.url, 'text/html');
+    } catch {
+      throw new WebSourceError('blocked', 'IAFD refused the request; open the profile in your browser, save the page and upload the saved file instead');
+    }
+    if (r.status === 429) throw new WebSourceError('rate-limited', 'IAFD is rate-limiting requests; try again later');
+    if (r.status === 403 || r.status === 401) {
+      throw new WebSourceError('blocked', 'IAFD refused the request; open the profile in your browser, save the page and upload the saved file instead');
+    }
+    if (r.status < 200 || r.status >= 300) throw new WebSourceError('http', `IAFD answered HTTP ${r.status}`);
+    let host: string;
+    try {
+      host = new URL(r.finalUrl).hostname.toLowerCase();
+    } catch {
+      throw new WebSourceError('blocked', 'IAFD redirected off-site');
+    }
+    if (!IAFD_HOSTS.has(host)) throw new WebSourceError('blocked', 'IAFD redirected off-site');
+    if (r.body.length > MAX_PAGE_BYTES) throw new WebSourceError('bad-response', 'The IAFD page is unexpectedly large');
+    return r.body.toString('utf8');
+  },
+  savedPageMatches(html, ref) {
+    const og = /<meta\b[^<>]{0,200}\bproperty=["']og:url["'][^<>]{0,600}>/i.exec(html);
+    const hrefs = [canonicalHref(html), og ? (/\bcontent=["']([^"'<>]{1,400})["']/i.exec(og[0])?.[1] ?? null) : null];
+    const ids = new Set<string>();
+    for (const href of hrefs) {
+      const own = href ? iafd.parseUrl(decodeEntities(href).replace(/^http:/, 'https:')) : null;
+      if (own) ids.add(own.id);
+    }
+    // The head of the page also links the profile's own canonical address
+    // (a share/self link); only the head is scanned, so a co-performer
+    // named deeper in the filmography is never mistaken for the profile.
+    for (const m of html.slice(0, 8192).matchAll(/person\.rme\/(?:id|perfid)=[0-9a-z_.-]{1,90}/gi)) {
+      const own = iafd.parseUrl(`https://www.iafd.com/${m[0]}`);
+      if (own) ids.add(own.id);
+    }
+    if (ids.has(ref.id)) return true;
+    // Cross-form: the pasted URL names her by perfid while the saved page
+    // canonicalises to the uuid form (or the other way round), so no id
+    // can match. The page then has to name the same performer: her name,
+    // folded to the perfid's spelling, is the bridge -- nothing else is.
+    const isUuid = (v: string) => /^[0-9a-f-]{36}$/.test(v);
+    const perfid = isUuid(ref.id) ? [...ids].find((x) => !isUuid(x)) : ref.id;
+    if (!perfid || isUuid(perfid) || ![...ids].some((x) => isUuid(x))) return false;
+    const h1 = /<h1\b[^<>]{0,200}>([^<>]{1,200})<\/h1>/i.exec(html);
+    const name = h1 ? clean(h1[1], 120) : null;
+    return !!name && name.toLowerCase().replace(/[^a-z0-9]/g, '') === perfid.replace(/[^a-z0-9]/g, '');
+  },
+  parseUrl(raw) {
+    const u = urlOf(raw, IAFD_HOSTS);
+    if (!u) return null;
+    // IAFD profile URLs carry the id in the path: /person.rme/id=<uuid>
+    // (older links: /person.rme/perfid=<slug>); the classic form carries a
+    // trailing /<name>.htm after the gender segment. A query form is
+    // accepted too.
+    const path = /^\/person\.rme\/(?:id=([0-9a-f-]{36})|perfid=([a-z0-9_.-]{2,80}))(?:\/gender=[fm])?(?:\/[a-z0-9_.-]{1,120}\.htm)?\/?$/i.exec(u.pathname);
+    const id = path?.[1] ?? u.searchParams.get('id');
+    if (id && /^[0-9a-f-]{36}$/i.test(id)) return { id: id.toLowerCase(), url: `https://www.iafd.com/person.rme/id=${id.toLowerCase()}` };
+    const perfid = path?.[2] ?? u.searchParams.get('perfid');
+    if (perfid && /^[a-z0-9_.-]{2,80}$/i.test(perfid)) return { id: perfid.toLowerCase(), url: `https://www.iafd.com/person.rme/perfid=${perfid.toLowerCase()}` };
+    return null;
+  },
   parse(html, ref) {
     // Every pattern here is length-bounded and stays inside one tag or one
     // text run: the input may be an upload.
