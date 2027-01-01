@@ -168,6 +168,14 @@ const EMPTY_MEDIA: Record<MediaKind, string> = {
   movie: 'Välj inlägg under Bilder eller Videor för att koppla dem till en film.',
 };
 
+type MediaOrient = '' | 'portrait' | 'landscape' | 'square';
+const ORIENTS: { value: MediaOrient; label: string }[] = [
+  { value: '', label: 'Any shape' },
+  { value: 'portrait', label: 'Portrait' },
+  { value: 'landscape', label: 'Landscape' },
+  { value: 'square', label: 'Square' },
+];
+
 export function Person() {
   const { handle = '' } = useParams();
   const [c, setC] = useState<Creator | null>(null);
@@ -182,7 +190,8 @@ export function Person() {
   const [unstacking, setUnstacking] = useState(false);
   const [onlyStacks, setOnlyStacks] = useState(false);
   const [sourceTab, setSourceTab] = useState('all');
-  const [ownOnly, setOwnOnly] = useState(false);
+  const [mediaScope, setMediaScope] = useState<'published' | 'mentioned'>('published');
+  const [orient, setOrient] = useState<MediaOrient>('');
   const [params, setParams] = useSearchParams();
   const linkedSources = c ? (c.performers?.length ? c.performers : c.performer ? [c.performer] : []) : null;
   const hasWorks = !!linkedSources?.some((p) => p.source === 'tpdb');
@@ -205,12 +214,30 @@ export function Person() {
   // on this profile's own posts, so the grid is this profile only meanwhile.
   const sameHandle = c?.handle.toLowerCase() === handle.toLowerCase();
   const linked = (sameHandle && c?.linked) || [];
-  const combined = linked.length > 0 && !ownOnly && !selecting;
-  // Posts of other profiles whose caption names this one with an @ are part of
-  // the grid too, under the same rule: not while selecting or on "this profile only".
+  const combined = linked.length > 0 && !selecting;
   const mentionedCount = (sameHandle && c?.mentioned_count) || 0;
-  const withMentions = mentionedCount > 0 && !ownOnly && !selecting;
-  const grid = useInfinite<Tile>(tab === 'media' ? `/api/creators/${encodeURIComponent(handle)}/posts?kind=${mediaKind}${onlyStacks ? '&stacked=1' : ''}${combined ? '&combined=1' : ''}${withMentions ? '&mentions=1' : ''}` : null);
+  // The Media tab shows either this profile's own posts (Published, the
+  // default; linked profiles stay combined into it) or the posts of other
+  // authors whose caption mentions this profile (Mentioned in) — one
+  // control, two states, and mentioned posts are no longer mixed into the
+  // published grid. Selecting works on own posts only, so switching scope
+  // ends it; the shape facet applies to both lists alike.
+  const mentionedMode = mediaScope === 'mentioned' && !ownedWork;
+  const setScope = (next: 'published' | 'mentioned') => {
+    setMediaScope(next);
+    setSelecting(false);
+    setSelected([]);
+  };
+  const applyOrient = (next: MediaOrient) => {
+    setOrient(next);
+    setSelected([]);
+  };
+  const stackedParam = onlyStacks ? '&stacked=1' : '';
+  const orientParam = orient ? `&orient=${orient}` : '';
+  const gridUrl = mentionedMode
+    ? `/api/creators/${encodeURIComponent(handle)}/mentioned?kind=${mediaKind}${stackedParam}${orientParam}`
+    : `/api/creators/${encodeURIComponent(handle)}/posts?kind=${mediaKind}${stackedParam}${combined ? '&combined=1' : ''}${ownedWork ? '' : orientParam}`;
+  const grid = useInfinite<Tile>(tab === 'media' ? gridUrl : null);
   const nav = useNavigate();
   const toast = useToast();
   const confirm = useConfirm();
@@ -480,24 +507,36 @@ export function Person() {
         <div className="uvTools">
           <h2 className="uvTitle">{mediaNames[mediaKind]}</h2>
           {ownedWork && (['scene','movie'] as const).map(kind => <button key={kind} className={`btn small ${mediaKind===kind?'':'secondary'}`} onClick={()=>setTab({kind})}>{kind==='scene'?'Scener':'Filmer'}</button>)}
-          {(linked.length > 0 || mentionedCount > 0) && (
-            <button className={`btn small${ownOnly || selecting ? '' : ' secondary'}`} aria-pressed={ownOnly || selecting} disabled={selecting} onClick={() => setOwnOnly(!ownOnly)}>
-              This profile only
-            </button>
+          {!ownedWork && (
+            <>
+              <button className={`btn small ${mediaScope === 'published' ? '' : 'secondary'}`} aria-pressed={mediaScope === 'published'} onClick={() => setScope('published')}>
+                Published
+              </button>
+              <button className={`btn small ${mediaScope === 'mentioned' ? '' : 'secondary'}`} aria-pressed={mediaScope === 'mentioned'} onClick={() => setScope('mentioned')}>
+                Mentioned in{mentionedCount > 0 ? ` (${mentionedCount})` : ''}
+              </button>
+              {ORIENTS.map((o) => (
+                <button key={o.label} className={`btn small ${orient === o.value ? '' : 'secondary'}`} aria-pressed={orient === o.value} onClick={() => applyOrient(o.value)}>
+                  {o.label}
+                </button>
+              ))}
+            </>
           )}
         </div>
       )}
       {tab === 'media' && can('profiles') && (
         <div className="uvTools">
-          <button
-            className="btn secondary small"
-            onClick={() => {
-              setSelecting(!selecting);
-              setSelected([]);
-            }}
-          >
-            {selecting ? 'Avbryt' : 'Markera'}
-          </button>
+          {!mentionedMode && (
+            <button
+              className="btn secondary small"
+              onClick={() => {
+                setSelecting(!selecting);
+                setSelected([]);
+              }}
+            >
+              {selecting ? 'Avbryt' : 'Markera'}
+            </button>
+          )}
           {selecting && (
             <button className="btn small" disabled={selected.length < 2} onClick={stack}>
               Gruppera{selected.length > 0 ? ` (${selected.length})` : ''}
@@ -537,7 +576,7 @@ export function Person() {
       {tab === 'media' && ownedWork && (
         <OwnedWorks {...grid} kind={mediaKind as 'scene' | 'movie'} empty={EMPTY_MEDIA[mediaKind]} selecting={selecting} selected={new Set(selected)} onToggle={toggleSelect} />
       )}
-      {tab === 'media' && !ownedWork && <Grid {...grid} empty={onlyStacks ? 'Inga grupper ännu.' : EMPTY_MEDIA[mediaKind]} selecting={selecting} selected={new Set(selected)} onToggle={toggleSelect} />}
+      {tab === 'media' && !ownedWork && <Grid {...grid} empty={mentionedMode ? (onlyStacks ? 'Inga grupper ännu.' : 'Inga omnämnanden ännu.') : onlyStacks ? 'Inga grupper ännu.' : EMPTY_MEDIA[mediaKind]} selecting={selecting} selected={new Set(selected)} onToggle={toggleSelect} />}
       {matching && (
         <MatchWorkDialog
           c={c}
