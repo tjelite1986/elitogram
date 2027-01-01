@@ -435,26 +435,6 @@ const iafd: WebSourceDef = {
   // (seen 31 Dec 2026), so a saved page and its picture are accepted.
   fetchFirst: true,
   savedImages: true,
-  savedPageMatches(html, ref) {
-    const og = /<meta\b[^<>]{0,200}\bproperty=["']og:url["'][^<>]{0,600}>/i.exec(html);
-    const hrefs = [canonicalHref(html), og ? (/\bcontent=["']([^"'<>]{1,400})["']/i.exec(og[0])?.[1] ?? null) : null];
-    return hrefs.some((href) => {
-      const own = href ? iafd.parseUrl(decodeEntities(href).replace(/^http:/, 'https:')) : null;
-      return !!own && own.id === ref.id;
-    });
-  },
-  parseUrl(raw) {
-    const u = urlOf(raw, IAFD_HOSTS);
-    if (!u) return null;
-    // IAFD profile URLs carry the id in the path: /person.rme/id=<uuid>
-    // (older links: /person.rme/perfid=<slug>); a query form is accepted too.
-    const path = /^\/person\.rme\/(?:id=([0-9a-f-]{36})|perfid=([a-z0-9_.-]{2,80}))(?:\/gender=[fm])?\/?$/i.exec(u.pathname);
-    const id = path?.[1] ?? u.searchParams.get('id');
-    if (id && /^[0-9a-f-]{36}$/i.test(id)) return { id: id.toLowerCase(), url: `https://www.iafd.com/person.rme/id=${id.toLowerCase()}` };
-    const perfid = path?.[2] ?? u.searchParams.get('perfid');
-    if (perfid && /^[a-z0-9_.-]{2,80}$/i.test(perfid)) return { id: perfid.toLowerCase(), url: `https://www.iafd.com/person.rme/perfid=${perfid.toLowerCase()}` };
-    return null;
-  },
   parse(html, ref) {
     // Every pattern here is length-bounded and stays inside one tag or one
     // text run: the input may be an upload.
