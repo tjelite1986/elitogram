@@ -854,6 +854,46 @@ const europornstar: WebSourceDef = {
     }
     return meta;
   },
+  profileUrl: (id) => `https://www.europornstar.com/${id}/`,
+  gallery: {
+    // A set lives at /<studio>/<set>/ (the profile's Galleries block
+    // links them); a profile page is /<slug>/ or /<slug>/<page>.html, so
+    // a two-segment path without the .html tail is a set.
+    parseUrl(raw) {
+      const u = urlOf(raw, EPS_HOSTS);
+      if (!u) return null;
+      const m = /^\/([A-Za-z0-9-]{1,40})\/([A-Za-z0-9-]{1,80})\/?$/.exec(u.pathname);
+      if (!m || /\.html$/i.test(m[2])) return null;
+      return { id: `${m[1]}/${m[2]}`.toLowerCase(), url: `https://www.europornstar.com/${m[1]}/${m[2]}/` };
+    },
+    parse(html, ref) {
+      const title = clean(/<title>([^<]{1,300})<\/title>/i.exec(html)?.[1]?.replace(/\s+at Europornstar\.com\s*$/i, ''), 300);
+      if (!title) return null;
+      // The set's own page is a thumbnail sheet: every thumb links its
+      // full size at pics/<name>.jpg beside the set folder, in page
+      // (number) order. Nothing else on the page is a set picture.
+      const seen = new Set<string>();
+      const image_urls: string[] = [];
+      for (const m of html.matchAll(/<a\b[^<>]{0,300}\bhref=["'](pics\/[^"'<>]{1,200}\.jpe?g)["']/gi)) {
+        const url = absUrl(m[1], ref.url);
+        if (!url || seen.has(url)) continue;
+        seen.add(url);
+        image_urls.push(url);
+        if (image_urls.length >= MAX_GALLERY_IMAGES) break;
+      }
+      if (!image_urls.length) return null;
+      // The page links back to the model's profile ("<Name>" in the
+      // heading line); that link, read through the profile parser, is
+      // the performer -- never the title text.
+      const performers: { id: string; name: string }[] = [];
+      for (const m of html.matchAll(/<a\b[^<>]{0,300}\bhref=["'](\/[A-Za-z0-9-]{1,100}\/[A-Za-z0-9-]{0,100}\.html)["'][^<>]{0,200}>([^<>]{1,120})<\/a>/gi)) {
+        const pref = europornstar.parseUrl(absUrl(m[1], ref.url));
+        const name = clean(m[2], 120);
+        if (pref && name && !performers.some((p) => p.id === pref.id)) performers.push({ id: pref.id, name });
+      }
+      return { id: ref.id, url: ref.url, title, date: null, image_urls, performers };
+    },
+  },
 };
 
 // PornTeenGirl: https://www.pornteengirl.com/model/<slug>.html
