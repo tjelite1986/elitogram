@@ -18,7 +18,7 @@ interface ImportPerformer {
 export interface WebImportPreview {
   source: string;
   label: string;
-  page: { url: string; title: string; image_count: number; images: string[] };
+  page: { url: string; title: string; image_count: number; images: string[]; video: { quality: string | null; bytes: number | null; poster: string | null } | null };
   performers: ImportPerformer[];
   anchor_creator: CreatorBrief | null;
   already_post_id: number | null;
@@ -33,9 +33,10 @@ type Target =
   | { kind: 'new' };
 
 /**
- * Import a picture set from a pasted BabesAndStars gallery page or IAmXXX
- * post page: the server parses the page, a preview names the set and its
- * performers, and only the confirm saves anything -- the set becomes one
+ * Import a picture set from a pasted set or video page (BabesAndStars,
+ * IAmXXX, EroticBeauties, Eporner, AuntMia or PornPics): the server parses
+ * the page, a preview names the set and its performers, and only the
+ * confirm saves anything -- the set's pictures, or the video, become one
  * post on the performer's profile, which is found by its link on that
  * source or created from the page. With an anchor (started from a
  * profile), the set lands on that profile. A page that names no performer
@@ -113,8 +114,12 @@ export function WebImportForm({ anchor, onDone }: { anchor?: { id: number; handl
       );
       toast({
         text: r.already
-          ? 'That picture set is already imported'
-          : `Imported ${r.fetched} of ${r.total} pictures as one post${r.creator_created && r.creator ? ` on the new profile @${r.creator.handle}` : ''}`,
+          ? preview.page.video
+            ? 'That video is already imported'
+            : 'That picture set is already imported'
+          : preview.page.video
+            ? `Imported the video as one post${r.creator_created && r.creator ? ` on the new profile @${r.creator.handle}` : ''}`
+            : `Imported ${r.fetched} of ${r.total} pictures as one post${r.creator_created && r.creator ? ` on the new profile @${r.creator.handle}` : ''}`,
       });
       onDone?.(r.post_id);
       nav(`/p/${r.post_id}`);
@@ -129,7 +134,7 @@ export function WebImportForm({ anchor, onDone }: { anchor?: { id: number; handl
     <div>
       <form onSubmit={runPreview}>
         <label>
-          <span className="label">BabesAndStars gallery page or IAmXXX post page</span>
+          <span className="label">Picture set or video page (BabesAndStars, IAmXXX, EroticBeauties, Eporner, AuntMia, PornPics)</span>
           <div className="row">
             <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://www.babesandstars.com/k/kristina-fey/jjlr/" autoFocus />
             <button className="btn" disabled={busy || !url.trim()}>
@@ -139,8 +144,8 @@ export function WebImportForm({ anchor, onDone }: { anchor?: { id: number; handl
         </label>
       </form>
       <p className="hint" style={{ marginTop: 8 }}>
-        The server fetches and parses the page; nothing is stored until you confirm. The pictures become one post on the performer's profile — found by her link
-        on that source, or created from the page when she has none.
+        The server fetches and parses the page; nothing is stored until you confirm. The pictures — or the video — become one post on the performer's
+        profile — found by her link on that source, or created from the page when she has none.
       </p>
       {error && (
         <p className="error" style={{ marginTop: 8 }}>
@@ -154,7 +159,9 @@ export function WebImportForm({ anchor, onDone }: { anchor?: { id: number; handl
             <b>{preview.page.title}</b>
           </div>
           <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
-            {preview.page.image_count} pictures ·{' '}
+            {preview.page.video
+              ? `Video${preview.page.video.quality ? ` · ${preview.page.video.quality}p` : ''}${preview.page.video.bytes ? ` · ${Math.round(preview.page.video.bytes / 1_000_000)} MB` : ''} · `
+              : `${preview.page.image_count} pictures · `}
             <a href={preview.page.url} target="_blank" rel="noreferrer">
               the page
             </a>

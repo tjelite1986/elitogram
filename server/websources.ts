@@ -1,7 +1,7 @@
 /**
  * Web performer sources: IAFD, Boobpedia, Adult Film Database,
  * EuroPornstar, PornTeenGirl, Eurobabeindex, Babepedia, Indexxx, AuntMia,
- * BabesAndStars, IAmXXX and TikTok --
+ * BabesAndStars, IAmXXX, EroticBeauties, Eporner and TikTok --
  * performer profile pages the editor links by pasting the profile URL,
  * exactly like TheNude (server/thenude.ts).
  *
@@ -31,6 +31,10 @@
  * the THENUDE_BASE pattern; it is never set in production.
  */
 
+import { createWriteStream } from 'node:fs';
+import { unlink } from 'node:fs/promises';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { fetchPerformerImage } from './media/performerImages.js';
 
 const TIMEOUT_MS = 15_000;
@@ -96,6 +100,14 @@ export interface WebGalleryPage {
    * Each id is the performer's slug on the source, name as printed.
    */
   performers?: { id: string; name: string }[];
+  /**
+   * A downloadable video on the page instead of (or besides) pictures --
+   * an Eporner video page. `url` is the page on the source's own host
+   * that yields the file when fetched at download time (it redirects to
+   * a signed, short-lived CDN URL, so it is never resolved earlier);
+   * `bytes` and `quality` are what the page states for the chosen file.
+   */
+  video?: { url: string; bytes: number | null; quality: string | null; poster: string | null };
 }
 
 export const MAX_GALLERIES = 40;
@@ -386,6 +398,18 @@ export interface WebSourceDef {
     parseUrl: (raw: unknown) => WebRef | null;
     parse: (html: string, ref: WebRef) => WebGalleryPage | null;
   };
+  /**
+   * Set on a source the import-from-link flow can register a link for:
+   * the canonical profile URL of a performer id, built from the id alone.
+   */
+  profileUrl?: (id: string) => string;
+  /**
+   * Host suffixes a video file download may redirect through beyond
+   * `hosts` (the source's own CDN family, e.g. Eporner's signed
+   * vid-*.eporner.com URLs): a redirect target qualifies when it equals
+   * a suffix or sits under it.
+   */
+  videoHosts?: Set<string>;
 }
 
 function urlOf(raw: unknown, hosts: Set<string>): URL | null {
@@ -1307,6 +1331,46 @@ const pornpics: WebSourceDef = {
     // A name with no galleries is a search that found nothing, not a profile.
     return meta.galleries.length ? meta : null;
   },
+  profileUrl: (id) => `https://www.pornpics.com/pornstars/${id}/`,
+  gallery: {
+    parseUrl(raw) {
+      const u = urlOf(raw, PP_HOSTS);
+      if (!u) return null;
+      const m = /^\/galleries\/([a-z0-9][a-z0-9-]{0,200})-(\d{3,12})\/?$/i.exec(u.pathname);
+      return m ? { id: m[2], url: `https://www.pornpics.com/galleries/${m[1].toLowerCase()}-${m[2]}/` } : null;
+    },
+    parse(html, ref) {
+      const title = clean(/<title>([^<]{1,400})<\/title>/i.exec(html)?.[1]?.replace(/\s*-\s*PornPics\.com\s*$/i, ''), 300);
+      if (!title) return null;
+      // The set's pictures at the largest size the page carries (1280):
+      // each file lives in a folder named by the set's id and is named
+      // <id>_<number>_<hash>; the 460-wide twins are the same pictures.
+      // Requiring the id twice binds the pictures to this set -- the
+      // page also thumbs other sets, under their own ids.
+      const found = new Map<number, string>();
+      for (const m of html.matchAll(/https:\/\/cdni\.pornpics\.com\/1280\/[0-9/]{1,40}?\/(\d{3,12})_(\d{3,4})_[a-f0-9]{3,8}\.jpg/gi)) {
+        if (!m[0].includes(`/${ref.id}/${ref.id}_`)) continue;
+        found.set(Number(m[2]), m[0]);
+      }
+      const image_urls = [...found.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([, u]) => u)
+        .slice(0, MAX_GALLERY_IMAGES);
+      if (!image_urls.length) return null;
+      // The models the page's own info block names; a collection page
+      // names none, and then the import is aimed by hand.
+      const performers: { id: string; name: string }[] = [];
+      const modelsAt = html.indexOf('gallery-info__title">Models:');
+      if (modelsAt >= 0) {
+        for (const m of html.slice(modelsAt, modelsAt + 4000).matchAll(/<a\s{1,10}href="\/pornstars\/([a-z0-9][a-z0-9-]{0,99})\/"[^<>]{0,200}?>(?:<span>)?([^<]{1,120})/gi)) {
+          const name = clean(m[2], 120);
+          const id = m[1].toLowerCase();
+          if (name && !performers.some((p) => p.id === id)) performers.push({ id, name });
+        }
+      }
+      return { id: ref.id, url: ref.url, title, date: null, image_urls, performers };
+    },
+  },
 };
 
 // MetArt: https://www.metart.com/model/<slug> -- the page is an empty app
@@ -1572,9 +1636,20 @@ const auntmia: WebSourceDef = {
         if (url && image_urls.length < MAX_GALLERY_IMAGES && !image_urls.includes(url)) image_urls.push(url);
       }
       if (!image_urls.length) return null;
-      return { id: ref.id, url: own.url, title, date: /"datePublished":"(\d{4}-\d{2}-\d{2})"/.exec(html)?.[1] ?? null, image_urls };
+      // The set's own model card names the model this set belongs to:
+      // its gm-n link is the profile. (The c-model credits under the
+      // sets listed below are those sets' models, not this one's.)
+      const performers: { id: string; name: string }[] = [];
+      for (const m of html.matchAll(/<a\s{1,10}class=['"]gm-n['"]\s{1,10}href=['"](\/models\/[^'"<>]{1,300})['"][^<>]{0,100}>([^<]{1,120})<\/a>/gi)) {
+        const u = urlOf(absUrl(m[1], ref.url) ?? '', AM_HOSTS);
+        const r = u ? auntmiaRef(u) : null;
+        const name = clean(m[2], 120);
+        if (r && name && !performers.some((p) => p.id === r.id)) performers.push({ id: r.id, name });
+      }
+      return { id: ref.id, url: own.url, title, date: /"datePublished":"(\d{4}-\d{2}-\d{2})"/.exec(html)?.[1] ?? null, image_urls, performers };
     },
   },
+  profileUrl: (id) => `https://www.auntmia.com/models/${id}`,
 };
 
 /** "Kristina Fey" -> "kristina-fey": how the gallery sites spell a name in a URL. */
@@ -1675,6 +1750,7 @@ const babesandstars: WebSourceDef = {
       return { id: ref.id, url: own.url, title, date: null, image_urls, performers };
     },
   },
+  profileUrl: (id) => `https://www.babesandstars.com/k/${id}/`,
 };
 
 // IAmXXX: https://www.iamxxx.com/<slug>/ -- a model index per performer.
@@ -1754,6 +1830,252 @@ const iamxxx: WebSourceDef = {
       return { id: ref.id, url: own.url, title, date: null, image_urls, performers };
     },
   },
+  profileUrl: (id) => `https://www.iamxxx.com/${id}/`,
+};
+
+// EroticBeauties: https://www.eroticbeauties.net/model/<slug>/ -- a model
+// index per performer; one set is /pics/<model>-by-<studio>-<id>.html,
+// and the set's page carries its own pictures at full size under
+// cdn.eroticbeauties.net/content/<studio>_<hash>/full/ (the same page
+// thumbs many other sets, but only this set's folder has /full/ files).
+// The set page links its model by name.
+const EB_HOSTS = new Set(['www.eroticbeauties.net', 'eroticbeauties.net']);
+const EB_IMG_HOSTS = new Set(['cdn.eroticbeauties.net']);
+function ebProfileRef(u: URL | null): WebRef | null {
+  const m = u ? /^\/model\/([a-z0-9][a-z0-9-]{0,99})\/?$/i.exec(u.pathname) : null;
+  const id = m ? m[1].toLowerCase() : null;
+  return id && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) ? { id, url: `https://www.eroticbeauties.net/model/${id}/` } : null;
+}
+function ebGalleryRef(u: URL | null): WebRef | null {
+  const m = u ? /^\/pics\/([a-z0-9][a-z0-9-]{0,200})-(\d{3,12})\.html$/i.exec(u.pathname) : null;
+  if (!m) return null;
+  // The numeric tail is the set's id: it keys the downloaded post.
+  return { id: m[2], url: `https://www.eroticbeauties.net/pics/${m[1].toLowerCase()}-${m[2]}.html` };
+}
+const eroticbeauties: WebSourceDef = {
+  key: 'eroticbeauties',
+  label: 'EroticBeauties',
+  hosts: EB_HOSTS,
+  parseUrl(raw) {
+    return ebProfileRef(urlOf(raw, EB_HOSTS));
+  },
+  parse(html, ref) {
+    const name = h1Of(html);
+    if (!name || slugOfName(name) !== ref.id) return null;
+    const meta = emptyMeta(ref, name);
+    const full = /https:\/\/cdn\.eroticbeauties\.net\/content\/[^"'<>\s]{1,300}?\/full\/[^"'<>\s]{1,200}/i.exec(html)?.[0];
+    meta.image_url = full ? ownImageUrl(full, ref.url, EB_IMG_HOSTS) : null;
+    if (meta.image_url) meta.image_urls.push(meta.image_url);
+    for (const m of html.matchAll(/<a\s{1,10}[^<>]{0,300}?href="([^"<>]{1,300})"[^<>]{0,300}?title="([^"<>]{1,300})"[^<>]{0,200}?>/gi)) {
+      if (meta.galleries.length >= MAX_GALLERIES) break;
+      const url = absUrl(m[1], ref.url);
+      const gref = url ? ebGalleryRef(urlOf(url, EB_HOSTS)) : null;
+      const title = clean(m[2], 200);
+      // Only her own sets: a set's slug starts with her slug and "by".
+      if (!url || !gref || !title || !url.includes(`/pics/${ref.id}-by-`)) continue;
+      if (meta.galleries.some((g) => g.url === url)) continue;
+      const ahead = html.slice(m.index, m.index + 900);
+      const thumb = /<img\b[^<>]{0,400}?\bsrc="([^"<>]{1,400})"/i.exec(ahead)?.[1];
+      meta.galleries.push({ title, url, thumb: thumb ? ownImageUrl(thumb, ref.url, EB_IMG_HOSTS) : null });
+    }
+    return meta;
+  },
+  gallery: {
+    parseUrl(raw) {
+      return ebGalleryRef(urlOf(raw, EB_HOSTS));
+    },
+    parse(html, ref) {
+      const canonical = urlOf(canonicalHref(html) ?? '', EB_HOSTS);
+      const own = canonical ? ebGalleryRef(canonical) : null;
+      if (!own || own.id !== ref.id) return null;
+      const title = clean(/<title>([^<]{1,400})<\/title>/i.exec(html)?.[1]?.replace(/\s*\|\s*Erotic Beauties\s*$/i, ''), 300);
+      if (!title) return null;
+      // The set's pictures at full size, grouped by their content
+      // folder: other sets on the page are thumbed only, so the folder
+      // carrying /full/ files -- the largest such group -- is this set.
+      const groups = new Map<string, Map<number, string>>();
+      for (const m of html.matchAll(/https:\/\/cdn\.eroticbeauties\.net\/content\/([a-z0-9_]{3,160})\/full\/([^"'<>\s]{1,200})_(\d{1,3})\.jpg/gi)) {
+        const url = ownImageUrl(m[0], ref.url, EB_IMG_HOSTS);
+        if (!url) continue;
+        if (!groups.has(m[1])) groups.set(m[1], new Map());
+        groups.get(m[1])!.set(Number(m[3]), url);
+      }
+      let best: Map<number, string> | null = null;
+      for (const g of groups.values()) if (!best || g.size > best.size) best = g;
+      const image_urls = best
+        ? [...best.entries()]
+            .sort((a, b) => a[0] - b[0])
+            .map(([, u]) => u)
+            .slice(0, MAX_GALLERY_IMAGES)
+        : [];
+      if (!image_urls.length) return null;
+      // The model the page links, named as printed; accepted only when
+      // the name is the link's own slug.
+      const performers: { id: string; name: string }[] = [];
+      const link = /<a\s{1,10}href="(?:https:\/\/www\.eroticbeauties\.net)?\/model\/([a-z0-9][a-z0-9-]{0,99})\/"[^<>]{0,200}?>([^<]{1,120})<\/a>/i.exec(html);
+      if (link) {
+        const name = clean(link[2], 120);
+        if (name && slugOfName(name) === link[1].toLowerCase()) performers.push({ id: link[1].toLowerCase(), name });
+      }
+      return { id: ref.id, url: own.url, title, date: null, image_urls, performers };
+    },
+  },
+  profileUrl: (id) => `https://www.eroticbeauties.net/model/${id}/`,
+};
+
+// Eporner: https://www.eporner.com/pornstar/<slug>/ -- a video index per
+// performer (some slugs carry a token suffix, kept exactly as printed).
+// A video page (/video-<id>/<slug>/) names its cast in its JSON-LD actor
+// list and its vit-pornstar info items -- a video whose performer has no
+// pornstar page names nobody, and is never guessed from the title. The
+// file itself is offered by the page's own /dload/ links in several
+// qualities (the JSON-LD contentUrl host refuses server requests, so it
+// is not used); a /dload/ fetch redirects to a signed URL on the site's
+// CDN family, resolved at download time. A photo gallery
+// (/gallery/<id>/<slug>/) lists its pictures as sized thumbs under
+// gallery/xG/tb/<id>/ on the CDN; the full size is the same URL without
+// the size suffix.
+const EP_HOSTS = new Set(['www.eporner.com', 'eporner.com']);
+const EP_IMG_HOSTS = new Set(['static-eu-cdn.eporner.com']);
+const epSlug = (v: string): string | null => (/^[A-Za-z0-9][A-Za-z0-9-]{1,119}$/.test(v) ? v : null);
+function epProfileRef(u: URL | null): WebRef | null {
+  const m = u ? /^\/pornstar\/([A-Za-z0-9][A-Za-z0-9-]{1,119})\/?$/.exec(u.pathname) : null;
+  const id = m ? epSlug(m[1]) : null;
+  return id ? { id, url: `https://www.eporner.com/pornstar/${id}/` } : null;
+}
+function epSetRef(u: URL | null): WebRef | null {
+  if (!u) return null;
+  const v = /^\/video-([A-Za-z0-9]{6,20})\/([a-z0-9-]{0,200})\/?$/i.exec(u.pathname);
+  if (v) return { id: v[1], url: `https://www.eporner.com/video-${v[1]}/${v[2]}/` };
+  const g = /^\/gallery\/([A-Za-z0-9]{6,20})\/([a-z0-9-]{0,200})\/?$/i.exec(u.pathname);
+  if (g) return { id: g[1], url: `https://www.eporner.com/gallery/${g[1]}/${g[2]}/` };
+  return null;
+}
+/** The objects a page's JSON-LD blocks carry (roots, arrays and @graph members). */
+function epLdObjects(html: string): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
+  for (const m of html.matchAll(/<script type="application\/ld\+json">([^<]{1,40000})<\/script>/gi)) {
+    try {
+      const j: unknown = JSON.parse(m[1]);
+      const items = Array.isArray(j) ? j : [j];
+      for (const item of items) {
+        if (!item || typeof item !== 'object') continue;
+        out.push(item as Record<string, unknown>);
+        const graph = (item as Record<string, unknown>)['@graph'];
+        if (Array.isArray(graph)) for (const g of graph) if (g && typeof g === 'object') out.push(g as Record<string, unknown>);
+      }
+    } catch {
+      // Not JSON: another block may be.
+    }
+  }
+  return out;
+}
+/** The performers a video or gallery page names, from its own cast markup only. */
+function epPerformers(html: string): { id: string; name: string }[] {
+  const out: { id: string; name: string }[] = [];
+  const push = (slugRaw: string, nameRaw: string | null) => {
+    const id = epSlug(slugRaw);
+    const name = clean(nameRaw, 120);
+    if (id && name && !out.some((p) => p.id === id)) out.push({ id, name });
+  };
+  for (const obj of epLdObjects(html)) {
+    const actors = Array.isArray(obj.actor) ? obj.actor : obj.actor ? [obj.actor] : [];
+    for (const a of actors) {
+      if (!a || typeof a !== 'object') continue;
+      const rec = a as Record<string, unknown>;
+      const pm = typeof rec.url === 'string' ? /\/pornstar\/([A-Za-z0-9][A-Za-z0-9-]{1,119})\/?$/.exec(rec.url) : null;
+      if (pm) push(pm[1], typeof rec.name === 'string' ? rec.name : null);
+    }
+  }
+  for (const m of html.matchAll(/<li class="vit-pornstar[^"]*">\s*<a\s{1,10}href="\/pornstar\/([A-Za-z0-9][A-Za-z0-9-]{1,119})\/"[^<>]{0,200}?>([^<]{1,120})<\/a>/gi)) {
+    push(m[1], m[2]);
+  }
+  return out;
+}
+const eporner: WebSourceDef = {
+  key: 'eporner',
+  label: 'Eporner',
+  hosts: EP_HOSTS,
+  videoHosts: new Set(['eporner.com']),
+  parseUrl(raw) {
+    return epProfileRef(urlOf(raw, EP_HOSTS));
+  },
+  parse(html, ref) {
+    const name = h1Of(html);
+    if (!name) return null;
+    // The page must be this performer's own index: her slug is her
+    // name's slug, with or without the site's token suffix.
+    const base = slugOfName(name);
+    if (!base || (ref.id !== base && !ref.id.startsWith(`${base}-`))) return null;
+    const meta = emptyMeta(ref, name);
+    for (const m of html.matchAll(/<a\s{1,10}href="(\/video-[A-Za-z0-9]{6,20}\/[a-z0-9-]{1,200}\/)"[^<>]{0,200}?>([\s\S]{0,600}?)<\/a>/gi)) {
+      if (meta.galleries.length >= MAX_GALLERIES) break;
+      const url = absUrl(m[1], ref.url);
+      const img = /<img\b[^<>]{0,600}?>/i.exec(m[2])?.[0];
+      const alt = img ? /\balt="([^"<>]{1,300})"/i.exec(img)?.[1] : null;
+      const src = img ? (/\bdata-src="([^"<>]{1,400})"/i.exec(img)?.[1] ?? /\bsrc="([^"<>]{1,400})"/i.exec(img)?.[1]) : null;
+      const title = clean(alt, 200);
+      if (!url || !title || meta.galleries.some((g) => g.url === url)) continue;
+      meta.galleries.push({ title, url, thumb: src ? ownImageUrl(src, ref.url, EP_IMG_HOSTS) : null });
+    }
+    return meta;
+  },
+  gallery: {
+    parseUrl(raw) {
+      return epSetRef(urlOf(raw, EP_HOSTS));
+    },
+    parse(html, ref) {
+      const isVideo = ref.url.includes('/video-');
+      const canonical = urlOf(canonicalHref(html) ?? '', EP_HOSTS);
+      const own = canonical ? epSetRef(canonical) : null;
+      if (canonical && (!own || own.id !== ref.id)) return null;
+      const performers = epPerformers(html);
+      const rawTitle = /<title>([^<]{1,400})<\/title>/i.exec(html)?.[1] ?? '';
+      if (isVideo) {
+        const ld = epLdObjects(html).find((o) => typeof o.contentUrl === 'string' || o['@type'] === 'VideoObject');
+        const title = clean((typeof ld?.name === 'string' ? ld.name : null) ?? rawTitle.replace(/\s*-\s*EPORNER\s*$/i, ''), 300);
+        if (!title) return null;
+        // The page's own download offers, h264 only (the av1 twins are
+        // named in the file name): the largest at or under the video
+        // cap, else the smallest there is.
+        const offers: { url: string; quality: string; bytes: number }[] = [];
+        for (const m of html.matchAll(/<a\s{1,10}href="(\/dload\/([A-Za-z0-9]{6,20})\/(\d{3,4})\/[^"<>]{1,160}?\.mp4)"[^<>]{0,600}?>[^<]{0,120}?MP4 \((\d{3,4})p, h264, ([\d.]+) MB\)/gi)) {
+          if (m[2] !== ref.id || m[1].toLowerCase().endsWith('-av1.mp4')) continue;
+          offers.push({ url: `https://www.eporner.com${m[1]}`, quality: m[4], bytes: Math.round(parseFloat(m[5]) * 1_000_000) });
+        }
+        if (!offers.length) return null;
+        offers.sort((a, b) => a.bytes - b.bytes);
+        const chosen = [...offers].reverse().find((o) => o.bytes <= MAX_VIDEO_BYTES) ?? offers[0];
+        const thumb = Array.isArray(ld?.thumbnailUrl) ? ld.thumbnailUrl.find((t: unknown) => typeof t === 'string') : typeof ld?.thumbnailUrl === 'string' ? ld.thumbnailUrl : null;
+        const poster = ownImageUrl((thumb as string | null) ?? /<video\b[^<>]{0,400}?\bposter="([^"<>]{1,400})"/i.exec(html)?.[1] ?? '', ref.url, EP_IMG_HOSTS);
+        const upload = typeof ld?.uploadDate === 'string' ? /^(\d{4}-\d{2}-\d{2})/.exec(ld.uploadDate)?.[1] : null;
+        return {
+          id: ref.id,
+          url: own?.url ?? ref.url,
+          title,
+          date: upload ?? null,
+          image_urls: [],
+          performers,
+          video: { url: chosen.url, bytes: chosen.bytes, quality: chosen.quality, poster },
+        };
+      }
+      const title = clean(rawTitle.replace(/\s+Photo Gallery\s*-\s*EPORNER\s*$/i, '').replace(/\s*-\s*EPORNER\s*$/i, ''), 300);
+      if (!title) return null;
+      // This gallery's pictures: sized thumbs in the folder named by
+      // the gallery's id; the full size drops the size suffix. Other
+      // galleries' thumbs live under their own ids.
+      const image_urls: string[] = [];
+      for (const m of html.matchAll(/https:\/\/static-eu-cdn\.eporner\.com\/gallery\/xG\/tb\/([A-Za-z0-9]{6,20})\/(\d{5,12})-([a-z0-9-]{1,80})_\d{2,4}x\d{2,4}\.jpg/gi)) {
+        if (m[1] !== ref.id) continue;
+        const full = `https://static-eu-cdn.eporner.com/gallery/xG/tb/${m[1]}/${m[2]}-${m[3]}.jpg`;
+        if (!image_urls.includes(full)) image_urls.push(full);
+        if (image_urls.length >= MAX_GALLERY_IMAGES) break;
+      }
+      if (!image_urls.length) return null;
+      return { id: ref.id, url: own?.url ?? ref.url, title, date: null, image_urls, performers };
+    },
+  },
+  profileUrl: (id) => `https://www.eporner.com/pornstar/${id}/`,
 };
 
 // TMDB: https://www.themoviedb.org/person/<id>-<slug>. The page answers a
@@ -1972,6 +2294,8 @@ export const WEB_SOURCES: Record<string, WebSourceDef> = {
   auntmia,
   babesandstars,
   iamxxx,
+  eroticbeauties,
+  eporner,
   tmdb,
   pornhub,
   instagram,
@@ -2078,6 +2402,71 @@ export async function getWebGallery(source: string, rawUrl: string): Promise<Web
   const page = def.gallery.parse(await fetchPage(def, ref), ref);
   if (!page) throw new WebSourceError('bad-response', `No picture set was found on that ${def.label} page`);
   return page;
+}
+
+/** The largest video file an import downloads, and how long it may take. */
+export const MAX_VIDEO_BYTES = 300 * 1024 * 1024;
+const VIDEO_DEADLINE_MS = 8 * 60_000;
+
+/**
+ * A set page's video file, streamed to disk (never held in memory): the
+ * URL the page offers is fetched at download time and its redirects are
+ * followed only while they stay on the source's own hosts or its CDN
+ * family (videoHosts) -- Eporner's /dload/ path answers with a redirect
+ * to a signed, short-lived URL there. Returns the bytes written, or null
+ * when the file refuses, overflows the cap or runs out of time; a
+ * partial file is removed.
+ */
+export async function downloadWebGalleryVideo(source: string, page: WebGalleryPage, destAbs: string): Promise<number | null> {
+  const def = WEB_SOURCES[source];
+  const video = page.video;
+  if (!def || !video) return null;
+  const start = urlOf(video.url, def.hosts);
+  if (!start) return null;
+  const override = baseOverride(source);
+  let url = override ? `${override}${start.pathname}` : start.toString();
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), VIDEO_DEADLINE_MS);
+  try {
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+      const res = await fetch(url, {
+        redirect: 'manual',
+        signal: ctl.signal,
+        headers: { 'User-Agent': BROWSER_UA, Accept: '*/*', Referer: page.url },
+      });
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get('location');
+        if (!loc || hop === MAX_REDIRECTS) return null;
+        const next = new URL(loc, url);
+        if (!override) {
+          const host = next.hostname.toLowerCase();
+          const ok = def.hosts.has(host) || [...(def.videoHosts ?? [])].some((d) => host === d || host.endsWith(`.${d}`));
+          if (!ok) return null;
+        }
+        url = next.toString();
+        continue;
+      }
+      if (!res.ok || !res.body) return null;
+      const stated = Number(res.headers.get('content-length'));
+      if (Number.isFinite(stated) && stated > MAX_VIDEO_BYTES) return null;
+      let bytes = 0;
+      const counter = new Transform({
+        transform(chunk: Buffer, _enc, cb) {
+          bytes += chunk.length;
+          if (bytes > MAX_VIDEO_BYTES) cb(new Error('video over the size cap'));
+          else cb(null, chunk);
+        },
+      });
+      await pipeline(Readable.fromWeb(res.body as Parameters<typeof Readable.fromWeb>[0]), counter, createWriteStream(destAbs));
+      return bytes;
+    }
+    return null;
+  } catch {
+    await unlink(destAbs).catch(() => undefined);
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**

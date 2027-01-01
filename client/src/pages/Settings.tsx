@@ -307,8 +307,8 @@ function ImportTab() {
       <div className="card">
         <h3>New profile from a link</h3>
         <p className="muted">
-          Paste a BabesAndStars gallery page or an IAmXXX post page: the set's pictures are saved as one post on the performer's profile, which is created
-          from the page when she has none.
+          Paste a picture set or video page from BabesAndStars, IAmXXX, EroticBeauties, Eporner, AuntMia or PornPics: the set's pictures — or the video — are
+          saved as one post on the performer's profile, which is created from the page when she has none.
         </p>
         <WebImportForm />
       </div>

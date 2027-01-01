@@ -17,7 +17,7 @@ import { tpdbStatus } from './tpdb.js';
 import { squareAvatar } from '../jobs/maintenance.js';
 import { cachePerformerImages, fetchPerformerImage, onPerformerImgHost, removePerformerImageFiles, performerImageFile } from '../media/performerImages.js';
 import { startWorkImageCaching, removeWorkImageFiles, uniqueImageStamp } from '../media/workImages.js';
-import { acceptsSavedPage, savedPageOnly, takesSavedImages, getWebGallery, getWebGalleryImage, getWebPerformer, hasGalleryDownload, isWebSource, MAX_GALLERIES, parseSavedPage, parseWebGalleryUrl, parseWebUrl, WEB_SOURCES, WebSourceError, type WebGallery, type WebGalleryPage, type WebMeta } from '../websources.js';
+import { acceptsSavedPage, savedPageOnly, takesSavedImages, downloadWebGalleryVideo, getWebGallery, getWebGalleryImage, getWebPerformer, hasGalleryDownload, isWebSource, MAX_GALLERIES, parseSavedPage, parseWebGalleryUrl, parseWebUrl, WEB_SOURCES, WebSourceError, type WebGallery, type WebGalleryPage, type WebMeta } from '../websources.js';
 import { hubIdentitySiblings, hubMetaRows, hubPersonForCreator, hubWorkRows } from '../hub.js';
 import { config } from '../config.js';
 
@@ -168,7 +168,7 @@ function performerJson(m: any): Record<string, unknown> {
   };
 }
 
-const SOURCE_ORDER = "CASE source WHEN 'tpdb' THEN 0 WHEN 'iafd' THEN 1 WHEN 'boobpedia' THEN 2 WHEN 'thenude' THEN 3 WHEN 'afdb' THEN 4 WHEN 'europornstar' THEN 5 WHEN 'pornteengirl' THEN 6 WHEN 'eurobabeindex' THEN 7 WHEN 'babepedia' THEN 8 WHEN 'indexxx' THEN 9 WHEN 'metart' THEN 10 WHEN 'metartmagazine' THEN 11 WHEN 'pornpics' THEN 12 WHEN 'auntmia' THEN 13 WHEN 'tmdb' THEN 14 WHEN 'pornhub' THEN 15 WHEN 'instagram' THEN 16 WHEN 'tiktok' THEN 17 WHEN 'babesandstars' THEN 19 WHEN 'iamxxx' THEN 20 ELSE 21 END";
+const SOURCE_ORDER = "CASE source WHEN 'tpdb' THEN 0 WHEN 'iafd' THEN 1 WHEN 'boobpedia' THEN 2 WHEN 'thenude' THEN 3 WHEN 'afdb' THEN 4 WHEN 'europornstar' THEN 5 WHEN 'pornteengirl' THEN 6 WHEN 'eurobabeindex' THEN 7 WHEN 'babepedia' THEN 8 WHEN 'indexxx' THEN 9 WHEN 'metart' THEN 10 WHEN 'metartmagazine' THEN 11 WHEN 'pornpics' THEN 12 WHEN 'auntmia' THEN 13 WHEN 'tmdb' THEN 14 WHEN 'pornhub' THEN 15 WHEN 'instagram' THEN 16 WHEN 'tiktok' THEN 17 WHEN 'babesandstars' THEN 19 WHEN 'iamxxx' THEN 20 WHEN 'eroticbeauties' THEN 22 WHEN 'eporner' THEN 23 ELSE 24 END";
 
 export function performerOf(creatorId: number): Record<string, unknown> | null {
   const m = db
@@ -1335,7 +1335,10 @@ const gallerySetsInFlight = new Set<string>();
  * Downloads a set's pictures into a staging folder, in the page's order.
  * A picture that will not download, is not an image, or falls outside the
  * byte budget or the deadline counts as failed, never fatal: the caller
- * decides what a partial (or empty) staging means for its post.
+ * decides what a partial (or empty) staging means for its post. A page
+ * carrying a video instead (an Eporner video page) stages that one file
+ * after the pictures, under its own size cap; a download whose bytes are
+ * not a video counts as failed the same way.
  */
 async function stageGalleryPictures(source: string, page: WebGalleryPage, dir: string): Promise<{ files: { abs: string; name: string }[]; failed: number }> {
   const deadline = Date.now() + GALLERY_SET_DEADLINE_MS;
@@ -1359,6 +1362,18 @@ async function stageGalleryPictures(source: string, page: WebGalleryPage, dir: s
     const abs = `${dir}/${name}`;
     await fsp.writeFile(abs, buf);
     files.push({ abs, name });
+  }
+  if (page.video) {
+    const abs = `${dir}/video.mp4`;
+    const got = await downloadWebGalleryVideo(source, page, abs);
+    const head = got ? await fsp.readFile(abs).then((b) => b.subarray(0, 64)).catch(() => null) : null;
+    const sniff = head ? sniffBuffer(head) : null;
+    if (got && sniff?.kind === 'video') {
+      files.push({ abs, name: `video${sniff.ext}` });
+    } else {
+      failed++;
+      if (got) await fsp.unlink(abs).catch(() => undefined);
+    }
   }
   return { files, failed };
 }
@@ -1423,7 +1438,7 @@ creators.post(
       if (!result.postId) {
         throw new HttpError(502, `The downloaded pictures could not be stored (${result.rejected.map((r) => r.reason).join('; ') || 'rejected'}); nothing was created`);
       }
-      res.json({ ok: true, already: false, post_id: result.postId, fetched: files.length, total: page.image_urls.length, failed, added: result.added });
+      res.json({ ok: true, already: false, post_id: result.postId, fetched: files.length, total: page.image_urls.length + (page.video ? 1 : 0), failed, added: result.added });
     } finally {
       gallerySetsInFlight.delete(key);
       await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined);
@@ -1433,16 +1448,19 @@ creators.post(
 
 // --- Import a picture set from a pasted link -------------------------------------
 // The gallery download above starts from a profile that is already linked.
-// This flow starts from the set's own page (a BabesAndStars gallery or an
-// IAmXXX post): a preview parses the page and names its performers, and
-// only the confirm saves anything -- it finds the performer's profile by
-// their link on that source, or creates the profile from the page's own
-// slug and name, registers the link, and downloads the set as one keyed
-// post (the same source key as the gallery download, so the two flows can
-// never store a set twice). A page that names no performer is never
-// guessed at: the editor picks the profile it belongs to, by hand.
+// This flow starts from the set's own page (a BabesAndStars or IAmXXX set,
+// an EroticBeauties or PornPics gallery, an AuntMia gallery, an Eporner
+// photo gallery or an Eporner video): a preview parses the page and names
+// its performers, and only the confirm saves anything -- it finds the
+// performer's profile by their link on that source, or creates the
+// profile from the page's own slug and name, registers the link, and
+// downloads the set as one keyed post (the same source key as the gallery
+// download, so the two flows can never store a set twice). A page that
+// names no performer is never guessed at: the editor picks the profile
+// it belongs to, by hand.
 
-const WEB_IMPORT_SOURCES = ['babesandstars', 'iamxxx'];
+const WEB_IMPORT_SOURCES = ['babesandstars', 'iamxxx', 'eroticbeauties', 'eporner', 'auntmia', 'pornpics'];
+const WEB_IMPORT_HINT = 'Paste a picture set or video page from BabesAndStars, IAmXXX, EroticBeauties, Eporner, AuntMia or PornPics';
 
 function detectWebImport(rawUrl: string): { source: string; ref: { id: string; url: string } } | null {
   for (const source of WEB_IMPORT_SOURCES) {
@@ -1494,7 +1512,7 @@ creators.post(
   ah(async (req, res) => {
     if (!adultUnlocked(req)) throw new HttpError(403, 'Performer sources are 18+ data: unlock 18+ to use them');
     const det = detectWebImport(str(req.body?.url, 2048).trim());
-    if (!det) throw new HttpError(400, 'Paste a BabesAndStars gallery page or an IAmXXX post page');
+    if (!det) throw new HttpError(400, WEB_IMPORT_HINT);
     const page = await fetchImportPage(det.source, det.ref.url);
     const existing = galleryPostOf(det.source, det.ref.id);
     const performers = (page.performers ?? []).map((p) => {
@@ -1509,7 +1527,13 @@ creators.post(
     res.json({
       source: det.source,
       label: WEB_SOURCES[det.source].label,
-      page: { url: page.url, title: page.title, image_count: page.image_urls.length, images: page.image_urls.slice(0, 6) },
+      page: {
+        url: page.url,
+        title: page.title,
+        image_count: page.image_urls.length,
+        images: page.image_urls.length ? page.image_urls.slice(0, 6) : page.video?.poster ? [page.video.poster] : [],
+        video: page.video ? { quality: page.video.quality, bytes: page.video.bytes, poster: page.video.poster } : null,
+      },
       performers,
       anchor_creator: anchor,
       already_post_id: existing?.id ?? null,
@@ -1524,7 +1548,7 @@ creators.post(
   ah(async (req, res) => {
     if (!adultUnlocked(req)) throw new HttpError(403, 'Performer sources are 18+ data: unlock 18+ to use them');
     const det = detectWebImport(str(req.body?.url, 2048).trim());
-    if (!det) throw new HttpError(400, 'Paste a BabesAndStars gallery page or an IAmXXX post page');
+    if (!det) throw new HttpError(400, WEB_IMPORT_HINT);
     const { source, ref } = det;
     const label = WEB_SOURCES[source].label;
     const existing = galleryPostOf(source, ref.id);
@@ -1585,7 +1609,8 @@ creators.post(
         else {
           try {
             refusePerformerTaken(c.id, source, chosen.id, `${source}:${chosen.id}`);
-            const profileUrl = source === 'babesandstars' ? `https://www.babesandstars.com/k/${chosen.id}/` : `https://www.iamxxx.com/${chosen.id}/`;
+            // Every import source builds its profile URL from the id.
+            const profileUrl = WEB_SOURCES[source].profileUrl!(chosen.id);
             const meta = await getWebPerformer(source, profileUrl);
             refusePerformerTaken(c.id, source, meta.source_id, `${source}:${meta.source_id}`);
             await storePerformerMeta(c, webStored(source, meta));
@@ -1616,7 +1641,7 @@ creators.post(
         if (!result.postId) {
           throw new HttpError(502, `The downloaded pictures could not be stored (${result.rejected.map((r) => r.reason).join('; ') || 'rejected'}); nothing was created`);
         }
-        res.json({ ok: true, already: false, post_id: result.postId, creator: creatorBrief(c), creator_created: created, link, fetched: files.length, total: page.image_urls.length, failed, added: result.added });
+        res.json({ ok: true, already: false, post_id: result.postId, creator: creatorBrief(c), creator_created: created, link, fetched: files.length, total: page.image_urls.length + (page.video ? 1 : 0), failed, added: result.added });
       } finally {
         await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined);
       }
