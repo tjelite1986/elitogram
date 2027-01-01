@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { get, post, type Tile } from '../api';
+import { del, get, post, type Tile } from '../api';
 import { Grid } from '../components/Grid';
-import { Avatar, errorText, timeAgo, useInfinite, usePageTitle, useSession } from '../ui';
+import { Avatar, errorText, timeAgo, useConfirm, useInfinite, usePageTitle, useSession, useToast } from '../ui';
 
 export function Liked() {
   usePageTitle('Liked');
@@ -11,6 +11,42 @@ export function Liked() {
     <div className="page">
       <h1>Liked posts</h1>
       <Grid {...grid} empty="Posts you like show up here." />
+    </div>
+  );
+}
+
+export function History() {
+  usePageTitle('History');
+  const grid = useInfinite<Tile>('/api/history');
+  const confirm = useConfirm();
+  const toast = useToast();
+  const clear = async () => {
+    const ok = await confirm({
+      title: 'Clear history?',
+      body: 'This removes every post from your viewing history. The posts themselves are not affected.',
+      confirmLabel: 'Clear history',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await del('/api/history');
+      grid.reload();
+      toast({ text: 'History cleared.' });
+    } catch (err) {
+      toast({ text: errorText(err), error: true });
+    }
+  };
+  return (
+    <div className="page">
+      <div className="row">
+        <h1 className="grow">History</h1>
+        {grid.items.length > 0 && (
+          <button className="btn secondary" onClick={() => void clear()}>
+            Clear history
+          </button>
+        )}
+      </div>
+      <Grid {...grid} empty="Posts you open show up here." />
     </div>
   );
 }

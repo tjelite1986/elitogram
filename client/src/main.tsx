@@ -14,7 +14,7 @@ import { Person } from './pages/Person';
 import { UserProfile } from './pages/UserProfile';
 import { Create, EditPost } from './pages/Create';
 import { Settings } from './pages/Settings';
-import { At, Hashtag, Hashtags, Liked, Login, Notifications } from './pages/Misc';
+import { At, Hashtag, Hashtags, History, Liked, Login, Notifications } from './pages/Misc';
 
 function Protected() {
   const { me, loaded } = useSession();
@@ -47,6 +47,7 @@ function App() {
         <Route path="tags" element={<Hashtags />} />
         <Route path="tags/:tag" element={<Hashtag />} />
         <Route path="liked" element={<Liked />} />
+        <Route path="history" element={<History />} />
         <Route path="create" element={<Create />} />
         <Route path="notifications" element={<Notifications />} />
         <Route path="settings" element={<Settings />} />
