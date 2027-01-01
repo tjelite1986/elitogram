@@ -51,6 +51,13 @@ export const config = {
   // The virtualenv's Python itself, for the curl-cffi impersonating
   // fetch (websources.ts); derived from downloaderPip when unset.
   downloaderPython: env('DOWNLOADER_PYTHON', ''),
+  // MetArt member session (G5): the value of the session cookie a member
+  // browser carries for metart.com, supplied by Thomas in the compose
+  // .env exactly like TPDB_API_KEY. It is only ever sent to the MetArt
+  // network's own API hosts, never logged, stored or returned; empty
+  // means "not configured" and MetArt picture sets then answer that they
+  // need a member session (the public API serves thumbnails only).
+  metartSessionCookie: env('METART_SESSION_COOKIE', ''),
   ffprobeBin: env('FFPROBE_BIN', 'ffprobe'),
   ffmpegBin: env('FFMPEG_BIN', 'ffmpeg'),
   vapidPublic: process.env.VAPID_PUBLIC_KEY || '',
