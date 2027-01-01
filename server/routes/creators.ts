@@ -1310,6 +1310,112 @@ creators.post(
   }),
 );
 
+// --- Link suggestions (P6: the Accounts surface) ----------------------------------
+// Suggestions are computed from data elitogram already holds, and only
+// from exact identities: a URL one of this creator's own linked sources
+// lists in its sites (her other profiles, as those sources report them),
+// or a source profile URL in the profile's own free-form links. A URL
+// counts only when it parses as that source's profile URL and the
+// performer it names is not linked to any other profile -- identity is
+// the source's own id, never a name match, so a suggestion can never
+// point at someone else's profile. Nothing is linked here: the client
+// shows each suggestion with a Link button that runs the ordinary
+// preview/attach flow, and only the editor's confirm stores anything.
+
+/** Which paste-a-link source a stored site URL belongs to, if any (the client dialog's map, server-side). */
+const SUGGESTION_HOSTS: Record<string, string> = {
+  'iafd.com': 'iafd',
+  'boobpedia.com': 'boobpedia',
+  'adultfilmdatabase.com': 'afdb',
+  'europornstar.com': 'europornstar',
+  'pornteengirl.com': 'pornteengirl',
+  'eurobabeindex.com': 'eurobabeindex',
+  'thenude.com': 'thenude',
+  'babepedia.com': 'babepedia',
+  'indexxx.com': 'indexxx',
+  'metart.com': 'metart',
+  'metartmagazine.com': 'metartmagazine',
+  'pornpics.com': 'pornpics',
+  'auntmia.com': 'auntmia',
+  'babesandstars.com': 'babesandstars',
+  'iamxxx.com': 'iamxxx',
+  'eroticbeauties.net': 'eroticbeauties',
+  'eporner.com': 'eporner',
+  'themoviedb.org': 'tmdb',
+  'pornhub.com': 'pornhub',
+};
+
+interface LinkSuggestion {
+  source: string;
+  label: string;
+  source_id: string;
+  name: string;
+  url: string;
+  via: string;
+}
+
+creators.get(
+  '/creators/:id/link-suggestions',
+  refuseScoped,
+  requirePerm('profiles'),
+  ah(async (req, res) => {
+    const c = loadCreatorById(req, intParam(req.params.id));
+    if (!c.adult) throw new HttpError(400, 'Performer sources can only be suggested for an 18+ profile');
+    const mine = db.prepare('SELECT * FROM creator_performer_meta WHERE creator_id = ?').all(c.id) as any[];
+    const linkedSources = new Set(mine.map((m) => m.source));
+    const taken = new Map<string, number>();
+    for (const row of db.prepare('SELECT source, source_id, creator_id FROM creator_performer_meta WHERE source_id IS NOT NULL').all() as any[]) {
+      taken.set(`${row.source}:${row.source_id}`, row.creator_id);
+    }
+    const out: LinkSuggestion[] = [];
+    const seen = new Set<string>();
+    const consider = (rawUrl: unknown, name: string, via: string): void => {
+      if (typeof rawUrl !== 'string' || !rawUrl) return;
+      let host = '';
+      try {
+        host = new URL(rawUrl).hostname.toLowerCase().replace(/^www\./, '');
+      } catch {
+        return;
+      }
+      const source = SUGGESTION_HOSTS[host];
+      if (!source || linkedSources.has(source)) return;
+      const ref = source === 'thenude' ? parseThenudeUrl(rawUrl) : parseWebUrl(source, rawUrl);
+      if (!ref) return;
+      const key = `${source}:${ref.id}`;
+      if (seen.has(key)) return;
+      const owner = taken.get(key);
+      if (owner !== undefined && owner !== c.id) return; // already another profile's link: it can never be this one's
+      seen.add(key);
+      out.push({ source, label: source === 'thenude' ? 'TheNude' : WEB_SOURCES[source].label, source_id: ref.id, name, url: ref.url, via });
+    };
+    for (const m of mine) {
+      let extras: any = {};
+      try {
+        extras = JSON.parse(m.extras || '{}');
+      } catch {
+        extras = {};
+      }
+      const via = `Listed by ${m.source === 'tpdb' ? 'ThePornDB' : m.source === 'thenude' ? 'TheNude' : (WEB_SOURCES[m.source]?.label ?? m.source)}`;
+      for (const s of Array.isArray(extras?.sites) ? extras.sites : []) {
+        if (s && typeof s.url === 'string') consider(s.url, typeof s.name === 'string' && s.name ? s.name : '', via);
+      }
+    }
+    let ownLinks: unknown = [];
+    try {
+      ownLinks = JSON.parse(c.links || '[]');
+    } catch {
+      ownLinks = [];
+    }
+    for (const l of Array.isArray(ownLinks) ? ownLinks : []) {
+      const url = typeof l === 'string' ? l : (l as any)?.url;
+      const label = typeof l === 'object' && l ? String((l as any).label ?? '') : '';
+      if (typeof url === 'string') consider(url, label, 'Listed on this profile');
+    }
+    out.sort((a, b) => a.label.localeCompare(b.label));
+    res.json({ suggestions: out });
+  }),
+);
+
 // --- Picture sets of a linked web source -----------------------------------------
 // A set the linked profile page lists, downloaded as ONE keyed post on the
 // creator: its pictures at full size, in the page's order. The key
@@ -1462,8 +1568,8 @@ creators.post(
 // names no performer is never guessed at: the editor picks the profile
 // it belongs to, by hand.
 
-const WEB_IMPORT_SOURCES = ['babesandstars', 'iamxxx', 'eroticbeauties', 'eporner', 'auntmia', 'pornpics', 'europornstar', 'metartmagazine'];
-const WEB_IMPORT_HINT = 'Paste a picture set or video page from BabesAndStars, IAmXXX, EroticBeauties, Eporner, AuntMia, PornPics, EuroPornstar or MetArt Magazine';
+const WEB_IMPORT_SOURCES = ['babesandstars', 'iamxxx', 'eroticbeauties', 'eporner', 'auntmia', 'pornpics', 'europornstar', 'metartmagazine', 'eurobabeindex', 'metart', 'pornteengirl', 'pornhub'];
+const WEB_IMPORT_HINT = 'Paste a picture set or video page from BabesAndStars, IAmXXX, EroticBeauties, Eporner, AuntMia, PornPics, EuroPornstar, MetArt Magazine, EuroBabeIndex, MetArt, PornTeenGirl or Pornhub';
 
 function detectWebImport(rawUrl: string): { source: string; ref: { id: string; url: string } } | null {
   for (const source of WEB_IMPORT_SOURCES) {

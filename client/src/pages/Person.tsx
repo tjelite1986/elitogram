@@ -37,6 +37,16 @@ export interface PerformerMeta {
   fetched_at: number | null;
 }
 
+/** A link suggestion from the server (P6): an exact source identity this profile's own data names. */
+export interface LinkSuggestion {
+  source: string;
+  label: string;
+  source_id: string;
+  name: string;
+  url: string;
+  via: string;
+}
+
 const SOURCE_NAMES: Record<string, string> = {
   tpdb: 'ThePornDB',
   thenude: 'TheNude',
@@ -195,6 +205,7 @@ export function Person() {
   const [selecting, setSelecting] = useState(false);
   const [performerOpen, setPerformerOpen] = useState(false);
   const [performerSource, setPerformerSource] = useState<string>('tpdb');
+  const [performerUrl, setPerformerUrl] = useState('');
   const [selected, setSelected] = useState<number[]>([]);
   const [unstacking, setUnstacking] = useState(false);
   const [onlyStacks, setOnlyStacks] = useState(false);
@@ -252,6 +263,27 @@ export function Person() {
   const confirm = useConfirm();
   const { can } = useSession();
   usePageTitle(c ? c.display_name || c.handle : handle);
+
+  // P6: link suggestions for the Accounts block on the Källor tab. The
+  // server derives them from this profile's own linked sources and
+  // free-form links; showing one links nothing -- the Link button opens
+  // the ordinary preview/confirm dialog.
+  const [suggestions, setSuggestions] = useState<LinkSuggestion[]>([]);
+  const canProfiles = can('profiles');
+  useEffect(() => {
+    if (tab !== 'profile' || !c?.id || !c.adult || !canProfiles) return;
+    let live = true;
+    get<{ suggestions: LinkSuggestion[] }>(`/api/creators/${c.id}/link-suggestions`)
+      .then((r) => {
+        if (live) setSuggestions(r.suggestions);
+      })
+      .catch(() => {
+        if (live) setSuggestions([]);
+      });
+    return () => {
+      live = false;
+    };
+  }, [tab, c?.id, c?.adult, canProfiles, bust]);
 
   const load = useCallback(async () => {
     try {
@@ -454,6 +486,51 @@ export function Person() {
             {c.tiktok_handle && <span>TikTok: @{c.tiktok_handle}{c.tiktok_autopoll ? ' (auto)' : ''}</span>}
           </div>
         )}
+        {(performers.length > 0 || suggestions.length > 0) && (
+          <div className="uvAccounts">
+            <h3>Accounts</h3>
+            {performers.length > 0 && (
+              <ul className="uvAccountList">
+                {performers.map((p) => (
+                  <li key={p.source}>
+                    <span className="uvAccountSource">{SOURCE_NAMES[p.source] ?? p.source}</span>
+                    <a href={p.url} target="_blank" rel="noreferrer">
+                      {p.name}
+                    </a>
+                    <span className="muted">{p.saved_page ? 'Linked · saved page' : 'Linked'}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {suggestions.length > 0 && (
+              <>
+                <p className="muted">Suggested links, from this profile's own sources. Nothing is linked until you confirm it in the dialog.</p>
+                <ul className="uvAccountList">
+                  {suggestions.map((s) => (
+                    <li key={`${s.source}:${s.source_id}`}>
+                      <span className="uvAccountSource">{s.label}</span>
+                      <a href={s.url} target="_blank" rel="noreferrer">
+                        {s.name || s.source_id}
+                      </a>
+                      <span className="muted">{s.via}</span>
+                      <button
+                        type="button"
+                        className="small"
+                        onClick={() => {
+                          setPerformerSource(s.source);
+                          setPerformerUrl(s.url);
+                          setPerformerOpen(true);
+                        }}
+                      >
+                        Link
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </div>
+        )}
         <div className="uvSources">
           {performers.map(p => (
             <button key={p.source} aria-expanded={shownSource === p.source} onClick={() => setSourceTab(shownSource === p.source ? 'all' : p.source)}>
@@ -605,9 +682,14 @@ export function Person() {
           c={c}
           linked={performers}
           initialSource={performerSource}
-          onClose={() => setPerformerOpen(false)}
+          initialUrl={performerUrl || undefined}
+          onClose={() => {
+            setPerformerOpen(false);
+            setPerformerUrl('');
+          }}
           onDone={() => {
             setPerformerOpen(false);
+            setPerformerUrl('');
             void load();
           }}
         />
@@ -1646,13 +1728,13 @@ interface FavChange {
  * birthplaces on performer links that already exist (preview first;
  * nothing is written until Apply, and conflicts are never overwritten).
  */
-function PerformerDialog({ c, linked, initialSource, onClose, onDone }: { c: Creator; linked: PerformerMeta[]; initialSource: string; onClose: () => void; onDone: () => void }) {
+function PerformerDialog({ c, linked, initialSource, initialUrl, onClose, onDone }: { c: Creator; linked: PerformerMeta[]; initialSource: string; initialUrl?: string; onClose: () => void; onDone: () => void }) {
   const [tab, setTab] = useState<'tpdb' | 'link' | 'import'>(initialSource === 'tpdb' ? 'tpdb' : 'link');
   const [linkSource, setLinkSource] = useState<string>(initialSource === 'tpdb' ? 'thenude' : initialSource);
   const [q, setQ] = useState(c.display_name && c.display_name !== c.handle ? c.display_name : c.handle);
   const [results, setResults] = useState<PerformerMeta[] | null>(null);
   const [picked, setPicked] = useState<PerformerMeta | null>(null);
-  const [tnUrl, setTnUrl] = useState('');
+  const [tnUrl, setTnUrl] = useState(initialUrl ?? '');
   const [tnCandidate, setTnCandidate] = useState<ThenudeCandidate | null>(null);
   const [tnPicked, setTnPicked] = useState<ThenudeCandidate | null>(null);
   const [favUrl, setFavUrl] = useState('');
@@ -1721,6 +1803,17 @@ function PerformerDialog({ c, linked, initialSource, onClose, onDone }: { c: Cre
       setBusy(false);
     }
   };
+
+  // Opened from an Accounts suggestion (P6): the URL is already chosen,
+  // so its preview runs at once; attaching still needs the editor's
+  // explicit confirm below, exactly like a pasted URL.
+  const autoPreviewed = useRef(false);
+  useEffect(() => {
+    if (autoPreviewed.current || !initialUrl) return;
+    autoPreviewed.current = true;
+    void runPreview(initialSource === 'thenude' ? 'thenude' : initialSource, initialUrl);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const previewThenude = async (e: React.FormEvent) => {
     e.preventDefault();
