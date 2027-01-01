@@ -571,16 +571,17 @@ const iafd: WebSourceDef = {
     }
     if (ids.has(ref.id)) return true;
     // Cross-form: the pasted URL names her by perfid while the saved page
-    // canonicalises to the uuid form (or the other way round), so no id
-    // can match. The page then has to name the same performer: her name,
-    // folded to the perfid's spelling, is the bridge -- nothing else is.
+    // canonicalises to the uuid form (IAFD's pages do exactly that), so
+    // no id can match. The page then has to name the same performer: her
+    // name, folded to the perfid's spelling, is the bridge -- nothing
+    // else is. The other way round stays strict: a page carrying only a
+    // perfid holds nothing that ties it to a pasted uuid, and a genuine
+    // page saved from a uuid URL carries the uuid canonical anyway.
     const isUuid = (v: string) => /^[0-9a-f-]{36}$/.test(v);
-    const perfid = isUuid(ref.id) ? [...ids].find((x) => !isUuid(x)) : ref.id;
-    const hasUuid = isUuid(ref.id) || [...ids].some((x) => isUuid(x));
-    if (!perfid || isUuid(perfid) || !hasUuid) return false;
+    if (isUuid(ref.id) || ![...ids].some((x) => isUuid(x))) return false;
     const h1 = /<h1\b[^<>]{0,200}>([^<>]{1,200})<\/h1>/i.exec(html);
     const name = h1 ? clean(h1[1], 120) : null;
-    return !!name && name.toLowerCase().replace(/[^a-z0-9]/g, '') === perfid.replace(/[^a-z0-9]/g, '');
+    return !!name && name.toLowerCase().replace(/[^a-z0-9]/g, '') === ref.id.replace(/[^a-z0-9]/g, '');
   },
   parseUrl(raw) {
     const u = urlOf(raw, IAFD_HOSTS);
