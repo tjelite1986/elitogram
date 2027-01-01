@@ -576,7 +576,8 @@ const iafd: WebSourceDef = {
     // folded to the perfid's spelling, is the bridge -- nothing else is.
     const isUuid = (v: string) => /^[0-9a-f-]{36}$/.test(v);
     const perfid = isUuid(ref.id) ? [...ids].find((x) => !isUuid(x)) : ref.id;
-    if (!perfid || isUuid(perfid) || ![...ids].some((x) => isUuid(x))) return false;
+    const hasUuid = isUuid(ref.id) || [...ids].some((x) => isUuid(x));
+    if (!perfid || isUuid(perfid) || !hasUuid) return false;
     const h1 = /<h1\b[^<>]{0,200}>([^<>]{1,200})<\/h1>/i.exec(html);
     const name = h1 ? clean(h1[1], 120) : null;
     return !!name && name.toLowerCase().replace(/[^a-z0-9]/g, '') === perfid.replace(/[^a-z0-9]/g, '');
