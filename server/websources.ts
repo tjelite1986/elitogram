@@ -5,12 +5,16 @@
  * performer profile pages the editor links by pasting the profile URL,
  * exactly like TheNude (server/thenude.ts).
  *
- * None of these sites has an API: the server validates the pasted URL
- * strictly (https, the source's own hosts, the source's profile path
- * shape), fetches the page itself and parses the labelled fields it
- * carries. Nothing is hotlinked -- picture URLs found on a page go
- * through the same local caching as the other sources
- * (server/media/performerImages.ts) before anything is shown.
+ * With one exception these sites have no API the adapter reads: the
+ * server validates the pasted URL strictly (https, the source's own
+ * hosts, the source's profile path shape), fetches the page itself and
+ * parses the labelled fields it carries. The exception is TMDB, whose
+ * official API answers instead of the page when a credential is
+ * configured (TMDB_API_KEY / TMDB_ACCESS_TOKEN in the environment);
+ * without one it is read from its pages like the rest. Nothing is
+ * hotlinked -- picture URLs found on a page go through the same local
+ * caching as the other sources (server/media/performerImages.ts) before
+ * anything is shown.
  *
  * Honesty rules, mirroring thenude.ts: every field is optional and only
  * stored when the page actually carries it; a birth date is stored in
@@ -391,6 +395,14 @@ export interface WebSourceDef {
    * body `parse` reads by its own means, instead of fetching the page.
    */
   load?: (ref: WebRef) => Promise<string>;
+  /**
+   * Set on a source that can answer a profile from an API instead of a
+   * page (TMDB): the meta the API gives, or null when the API path is
+   * unavailable -- not configured, refused, or an id it does not know.
+   * A null (or a throw) falls through to the page flow unchanged, so the
+   * API is only ever a faster first answer, never a different contract.
+   */
+  loadMeta?: (ref: WebRef) => Promise<WebMeta | null>;
   /**
    * Set on a source whose picture sets can be downloaded: the shape of a
    * set's own page URL (the id is the set's id there) and its parser.
@@ -2645,6 +2657,8 @@ const eporner: WebSourceDef = {
 // TMDB: https://www.themoviedb.org/person/<id>-<slug>. The page answers a
 // plain request, but the site puts a browser check in front of it after a
 // few of them, so a page saved in the editor's browser is accepted too.
+// With a TMDB credential configured, the official API answers first (the
+// loadMeta block below) and the page is only the fallback.
 const TMDB_HOSTS = new Set(['www.themoviedb.org', 'themoviedb.org']);
 const TMDB_IMG_HOSTS = new Set(['image.tmdb.org', 'media.themoviedb.org']);
 const TMDB_SITE_NAMES: Record<string, string> = {
@@ -2676,11 +2690,122 @@ function tmdbPersonLd(html: string): Record<string, unknown> | null {
   }
   return null;
 }
+// --- TMDB's official API ------------------------------------------------------
+// The site rate-refuses page fetches after a few of them, but TMDB runs a
+// free official API that answers the same profile as JSON. With a
+// credential configured the adapter reads the API first and falls back to
+// the page (and then a saved page) only when the API cannot answer;
+// without one, nothing changes. The credential comes from the environment
+// only, read at call time like TPDB_API_KEY, and is never logged, stored
+// or returned: TMDB_API_KEY is a v3 key (sent as the api_key query
+// parameter), TMDB_ACCESS_TOKEN a v4 read token (sent as a Bearer
+// header); the token wins when both are set. One request per attach or
+// refresh: append_to_response carries the credits and the external ids
+// along with the person, so nothing is fetched in parallel or retried.
+
+const tmdbApiKey = (): string | null => String(process.env.TMDB_API_KEY || '').trim() || null;
+const tmdbAccessToken = (): string | null => String(process.env.TMDB_ACCESS_TOKEN || '').trim() || null;
+export const tmdbApiConfigured = (): boolean => tmdbAccessToken() !== null || tmdbApiKey() !== null;
+
+const TMDB_GENDERS: Record<number, string> = { 1: 'Female', 2: 'Male', 3: 'Non-binary' };
+
+/** A TMDB API person answer (combined_credits and external_ids appended) -> the same WebMeta the page parser builds. */
+function tmdbApiMetaOf(person: any, ref: WebRef): WebMeta | null {
+  if (!person || typeof person !== 'object') return null;
+  const name = clean(person.name, 120);
+  if (!name) return null;
+  const meta = emptyMeta(ref, name);
+  const b = bornOf(clean(person.birthday, 60));
+  meta.born = b.born;
+  putExtra(meta, 'born_text', b.born ? null : b.bornText);
+  meta.birthplace = clean(person.place_of_birth);
+  meta.gender = (typeof person.gender === 'number' ? (TMDB_GENDERS[person.gender] ?? null) : null) ?? clean(person.gender, 30);
+  if (meta.gender === '-') meta.gender = null;
+  const aka: unknown[] = Array.isArray(person.also_known_as) ? person.also_known_as : [];
+  meta.aliases = aka
+    .map((a) => clean(a, 60))
+    .filter((a): a is string => !!a && a !== '-' && a.toLowerCase() !== name.toLowerCase())
+    .filter((a, i, list) => list.indexOf(a) === i)
+    .slice(0, 20);
+  putExtra(meta, 'professions', clean(person.known_for_department));
+  meta.bio = clean(typeof person.biography === 'string' ? stripTags(person.biography) : null, 4000);
+  const file = /^\/([A-Za-z0-9][A-Za-z0-9._-]{0,120}\.(?:jpe?g|png|webp))$/i.exec(typeof person.profile_path === 'string' ? person.profile_path : '');
+  const imgUrl = file ? ownImageUrl(`https://image.tmdb.org/t/p/original/${file[1]}`, ref.url, TMDB_IMG_HOSTS) : null;
+  if (imgUrl) {
+    meta.image_url = imgUrl;
+    meta.image_urls = [imgUrl];
+  }
+  // Her pages elsewhere: the ids TMDB keeps for her, as site links.
+  const ext: Record<string, unknown> = person.external_ids && typeof person.external_ids === 'object' ? person.external_ids : {};
+  if (typeof ext.imdb_id === 'string' && /^nm\d{1,10}$/.test(ext.imdb_id)) pushSite(meta, 'IMDb', `https://www.imdb.com/name/${ext.imdb_id}/`);
+  if (typeof ext.wikidata_id === 'string' && /^Q\d{1,12}$/.test(ext.wikidata_id)) pushSite(meta, 'Wikidata', `https://www.wikidata.org/wiki/${ext.wikidata_id}`);
+  const handle = (v: unknown): string | null => (typeof v === 'string' && /^[A-Za-z0-9._-]{1,64}$/.test(v) ? v : null);
+  const ig = handle(ext.instagram_id);
+  if (ig) pushSite(meta, 'Instagram', `https://www.instagram.com/${ig}`);
+  const tw = handle(ext.twitter_id);
+  if (tw) pushSite(meta, 'Twitter', `https://twitter.com/${tw}`);
+  const fb = handle(ext.facebook_id);
+  if (fb) pushSite(meta, 'Facebook', `https://www.facebook.com/${fb}`);
+  // Filmography: the websource meta model carries no works list (the
+  // works table is written only by ThePornDB's own on-demand fetch), so
+  // the credits land the way the page parser stores them -- the count in
+  // extras.credits and counts.movies -- plus the best-known titles.
+  const cast: any[] = Array.isArray(person.combined_credits?.cast) ? person.combined_credits.cast : [];
+  if (cast.length) {
+    putExtra(meta, 'credits', String(cast.length));
+    meta.counts.movies = cast.length;
+    const seen = new Set<string>();
+    const titles: string[] = [];
+    for (const row of [...cast].sort((x, y) => (Number(y?.popularity) || 0) - (Number(x?.popularity) || 0))) {
+      const title = clean(row?.title ?? row?.name, 120);
+      if (!title || seen.has(title.toLowerCase())) continue;
+      seen.add(title.toLowerCase());
+      const year = /^(\d{4})/.exec(String(row?.release_date ?? row?.first_air_date ?? ''))?.[1];
+      titles.push(year ? `${title} (${year})` : title);
+      if (titles.length >= 8) break;
+    }
+    putExtra(meta, 'known_for_titles', titles.length ? titles.join(', ') : null);
+  }
+  return meta;
+}
+
+/**
+ * One TMDB API request for this profile, mapped onto the page parser's
+ * meta; null whenever the API path cannot answer (no credential, a
+ * refusal, a body that is not the person), so the caller falls through
+ * to the page flow with its own error semantics.
+ */
+async function tmdbApiMeta(ref: WebRef): Promise<WebMeta | null> {
+  const token = tmdbAccessToken();
+  const key = token ? null : tmdbApiKey();
+  if (!token && !key) return null;
+  const { config } = await import('./config.js');
+  const url = `${config.tmdbApiBase}/3/person/${ref.id}?append_to_response=combined_credits,external_ids${key ? `&api_key=${encodeURIComponent(key)}` : ''}`;
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+      headers: { Accept: 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    });
+  } catch {
+    return null;
+  }
+  if (!res.ok) return null;
+  const text = await res.text().catch(() => '');
+  if (!text || text.length > MAX_PAGE_BYTES) return null;
+  try {
+    return tmdbApiMetaOf(JSON.parse(text), ref);
+  } catch {
+    return null;
+  }
+}
+
 const tmdb: WebSourceDef = {
   key: 'tmdb',
   label: 'TMDB',
   hosts: TMDB_HOSTS,
   fetchFirst: true,
+  loadMeta: tmdbApiMeta,
   parseUrl(raw) {
     return tmdbRef(urlOf(raw, TMDB_HOSTS));
   },
@@ -3104,6 +3229,12 @@ export async function getWebPerformer(source: string, rawUrl: string): Promise<W
   const ref = def.parseUrl(rawUrl);
   if (!ref) throw new WebSourceError('bad-url', `Paste a ${def.label} profile URL`);
   try {
+    // An API-backed source answers from its API when it can; anything
+    // else falls through to the page flow below, unchanged.
+    if (def.loadMeta) {
+      const apiMeta = await def.loadMeta(ref).catch(() => null);
+      if (apiMeta) return apiMeta;
+    }
     const html = def.load ? await def.load(ref) : await fetchPage(def, ref);
     const meta = def.parse(html, ref);
     if (!meta) throw new WebSourceError('bad-response', `No performer profile was found on that ${def.label} page`);

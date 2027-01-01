@@ -78,6 +78,15 @@ export const config = {
   // endpoints answer 503. TPDB_API_BASE exists so tests can point the
   // client at a local stub; production uses the default.
   tpdbApiBase: env('TPDB_API_BASE', 'https://api.theporndb.net').replace(/\/$/, ''),
+  // The Movie Database (TMDB performer links): with a credential in the
+  // environment the websources adapter reads TMDB's official API instead
+  // of the site's pages (server/websources.ts). The credential itself --
+  // TMDB_API_KEY (a v3 key) or TMDB_ACCESS_TOKEN (a v4 read token, which
+  // wins when both are set) -- is read at call time there and never
+  // logged, stored or returned; unset, TMDB links behave exactly as
+  // before (page fetch, then a saved page). TMDB_API_BASE exists so tests
+  // can point the client at a local stub; production uses the default.
+  tmdbApiBase: env('TMDB_API_BASE', 'https://api.themoviedb.org').replace(/\/$/, ''),
   // TheNude (second performer source; no API, pages are fetched and
   // parsed by server/thenude.ts). THENUDE_BASE exists so tests can point
   // the fetch at a local stub; production uses the default.
