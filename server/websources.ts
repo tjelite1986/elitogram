@@ -2955,7 +2955,8 @@ const pornhub: WebSourceDef = {
         if (!title) return null;
         const poster = /<meta property="og:image" content="([^"]{1,700})"/i.exec(html)?.[1] ?? null;
         const performers: { id: string; name: string }[] = [];
-        const up = /<div class="usernameWrap">\s*<a\b[^<>]{0,200}?href="\/(pornstar|model)\/([a-z0-9_-]{1,100})"[^<>]{0,200}?>([^<>]{1,120})<\/a>/i.exec(html);
+        const uwAt = html.indexOf('usernameWrap');
+        const up = uwAt >= 0 ? /href="\/(pornstar|model)\/([a-z0-9_-]{1,100})"[^<>]{0,200}?>([^<>]{1,120})<\/a>/i.exec(html.slice(uwAt, uwAt + 3000)) : null;
         if (up) {
           const name = clean(up[3], 120);
           if (name) performers.push({ id: up[1] === 'model' ? `model/${up[2].toLowerCase()}` : up[2].toLowerCase(), name });
