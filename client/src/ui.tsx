@@ -333,7 +333,7 @@ export function Caption({ text }: { text: string }) {
 
 // --- Infinite lists --------------------------------------------------------------
 
-export function useInfinite<T>(url: string | null) {
+export function useInfinite<T>(url: string | null, opts?: { headers?: Record<string, string> }) {
   const [items, setItems] = useState<T[]>([]);
   const [next, setNext] = useState<string | number | null>(null);
   const [loading, setLoading] = useState(false);
@@ -351,7 +351,7 @@ export function useInfinite<T>(url: string | null) {
       try {
         const sep = url.includes('?') ? '&' : '?';
         const key = typeof cursor === 'number' ? 'offset' : 'cursor';
-        const page = await get<Page<T>>(cursor !== null ? `${url}${sep}${key}=${encodeURIComponent(String(cursor))}` : url);
+        const page = await get<Page<T>>(cursor !== null ? `${url}${sep}${key}=${encodeURIComponent(String(cursor))}` : url, undefined, opts?.headers);
         if (my !== gen.current) return;
         setItems((prev) => (reset ? page.items : [...prev, ...page.items]));
         setNext(page.next);
@@ -364,7 +364,7 @@ export function useInfinite<T>(url: string | null) {
         if (my === gen.current) setLoading(false);
       }
     },
-    [url],
+    [url, opts?.headers],
   );
 
   useEffect(() => {

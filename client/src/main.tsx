@@ -11,6 +11,7 @@ import { Videos } from './pages/Videos';
 import { PostPage } from './pages/PostPage';
 import { CollectionDetail, Collections } from './pages/Collections';
 import { People } from './pages/People';
+import { Review } from './pages/Review';
 import { Person } from './pages/Person';
 import { UserProfile } from './pages/UserProfile';
 import { Create, EditPost } from './pages/Create';
@@ -41,6 +42,7 @@ function App() {
         <Route path="p/:id" element={<PostPage />} />
         <Route path="p/:id/edit" element={<EditPost />} />
         <Route path="people" element={<People />} />
+        <Route path="review" element={<Review />} />
         <Route path="u/:handle" element={<Person />} />
         <Route path="user/:username" element={<UserProfile />} />
         <Route path="me" element={<MeRedirect />} />
