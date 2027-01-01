@@ -19,8 +19,8 @@ async function handle<T>(res: Response): Promise<T> {
   return body as T;
 }
 
-export function get<T = any>(url: string, signal?: AbortSignal): Promise<T> {
-  return fetch(url, { credentials: 'same-origin', signal }).then((r) => handle<T>(r));
+export function get<T = any>(url: string, signal?: AbortSignal, headers?: Record<string, string>): Promise<T> {
+  return fetch(url, { credentials: 'same-origin', signal, headers }).then((r) => handle<T>(r));
 }
 
 export function send<T = any>(method: 'POST' | 'PATCH' | 'DELETE', url: string, body?: unknown): Promise<T> {
