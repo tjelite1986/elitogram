@@ -9,6 +9,7 @@ import { Explore } from './pages/Explore';
 import { ExploreFeed } from './pages/ExploreFeed';
 import { Videos } from './pages/Videos';
 import { PostPage } from './pages/PostPage';
+import { CollectionDetail, Collections } from './pages/Collections';
 import { People } from './pages/People';
 import { Person } from './pages/Person';
 import { UserProfile } from './pages/UserProfile';
@@ -48,6 +49,8 @@ function App() {
         <Route path="tags/:tag" element={<Hashtag />} />
         <Route path="liked" element={<Liked />} />
         <Route path="history" element={<History />} />
+        <Route path="collections" element={<Collections />} />
+        <Route path="collections/:id" element={<CollectionDetail />} />
         <Route path="create" element={<Create />} />
         <Route path="notifications" element={<Notifications />} />
         <Route path="settings" element={<Settings />} />

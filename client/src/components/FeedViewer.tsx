@@ -4,6 +4,7 @@ import { authorName, type Post } from '../api';
 import { Icon } from '../icons';
 import { Avatar, ClampedCaption, shouldIgnoreKey, useMuted, usePager } from '../ui';
 import { Carousel } from './Carousel';
+import { PostActionsButton } from './PostActions';
 import { authorLink, useLike } from './PostCard';
 
 interface Props {
@@ -135,6 +136,7 @@ function ViewerPost({ post, active, dialog }: { post: Post; active: boolean; dia
               <Icon name={muted ? 'muted' : 'sound'} />
             </button>
           )}
+          <PostActionsButton post={post} media={post.media[index]} className="viewer-action" />
         </div>
       </div>
     </>

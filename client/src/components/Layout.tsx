@@ -17,6 +17,7 @@ export function Layout() {
     { to: '/create', icon: 'plus', label: 'Create' },
     { to: '/liked', icon: 'heart', label: 'Liked' },
     { to: '/history', icon: 'clock', label: 'History' },
+    { to: '/collections', icon: 'bookmark', label: 'Collections' },
     { to: '/tags', icon: 'hash', label: 'Hashtags' },
   ];
   return (
